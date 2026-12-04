@@ -171,6 +171,10 @@ fn heard(mut audio: loopcraft_dsp::AudioBuffer) -> loopcraft_dsp::AudioBuffer {
 /// The system's audio devices, supplied by hosts that can choose among them. `apply` opens the
 /// output as the preferences ask (falling back where the device will not) and answers with what
 /// was actually opened, for display; an error leaves the app running silent.
+///
+/// A host may keep the output playing by itself: open it again when it would not open or its
+/// device fails, and deliver each outcome through [`Self::poll`] as it comes (the desktop host
+/// does, as a minimised window may draw no frame to do it in).
 pub trait AudioSettingsHost {
     fn outputs(&self) -> Vec<String>;
     fn inputs(&self) -> Vec<String>;
@@ -181,7 +185,8 @@ pub trait AudioSettingsHost {
     fn start_apply(&mut self, prefs: &loopcraft_engine::prefs::Prefs) -> Option<Result<String, String>> {
         Some(self.apply(prefs))
     }
-    /// Finishes a background [`Self::start_apply`] once the device has opened or failed.
+    /// Finishes a background [`Self::start_apply`] once the device has opened or failed, and
+    /// afterwards says, one outcome per call, when the output stopped or came back.
     fn poll(&mut self) -> Option<Result<String, String>> {
         None
     }

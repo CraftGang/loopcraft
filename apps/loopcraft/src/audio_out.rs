@@ -14,7 +14,7 @@
 //! Converters and USB transfer are in it only where the driver counts them.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -233,67 +233,99 @@ fn describe(name: &str, config: &cpal::StreamConfig, block: u32, notes: &[String
     text
 }
 
-/// The output thread: owns the stream from opening until the host drops `stop`'s sender.
+/// Seconds between attempts to open an output that would not open: a sound server that starts
+/// after the app (PipeWire at login), a device that went away and comes back.
+const REOPEN: Duration = Duration::from_secs(2);
+
+/// How often a playing output looks at whether its device failed.
+const WATCH: Duration = Duration::from_millis(50);
+
+/// Waits `time` for the host to let go; whether it did (or the open was superseded).
+fn stopped(stop: &Receiver<()>, cancelled: &AtomicBool, time: Duration) -> bool {
+    !matches!(stop.recv_timeout(time), Err(RecvTimeoutError::Timeout)) || cancelled.load(Ordering::Relaxed)
+}
+
+/// The output thread: keeps the output playing until the host drops `stop`'s sender. An output
+/// that will not open is tried again every [`REOPEN`]; one whose device fails is closed and opened
+/// again at once (on the system default device if its own is gone). Every outcome goes to `ready`
+/// and wakes the interface. Here, not in the interface, as a minimised window may draw no frame
+/// (Wayland sends it none): the sound comes back whether or not the app is looked at.
 fn run(
     req: &Request,
     renderer: &Arc<Mutex<Renderer>>,
     signals: &Arc<Signals>,
     cancelled: &AtomicBool,
-    ready: &Sender<Result<(String, u32), String>>,
+    ready: &Sender<Outcome>,
     stop: &Receiver<()>,
     waker: Option<&Waker>,
 ) {
-    let (stream, name, config, notes) = match open(req, renderer, signals, cancelled) {
-        Ok(opened) => opened,
-        Err(e) => {
-            if !cancelled.load(Ordering::Relaxed) {
-                let _ = ready.send(Err(e));
-                if let Some(wake) = waker {
-                    wake();
+    let deliver = |outcome: Outcome| {
+        if cancelled.load(Ordering::Relaxed) {
+            return false;
+        }
+        let delivered = ready.send(outcome).is_ok();
+        if let Some(wake) = waker {
+            wake();
+        }
+        delivered
+    };
+    loop {
+        // (The stream before this one is closed: nothing else writes these.)
+        signals.failed.store(false, Ordering::Relaxed);
+        signals.block.store(0, Ordering::Relaxed);
+        signals.delay.store(0, Ordering::Relaxed);
+        let (stream, name, config, notes) = match open(req, renderer, signals, cancelled) {
+            Ok(opened) => opened,
+            Err(e) => {
+                if !deliver(Err(e)) || stopped(stop, cancelled, REOPEN) {
+                    return;
                 }
+                continue;
             }
+        };
+        // A device says how many frames it wants per callback only by calling: wait briefly for the first.
+        for _ in 0..25 {
+            if cancelled.load(Ordering::Relaxed) || signals.block.load(Ordering::Relaxed) != 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !deliver(Ok((describe(&name, &config, signals.block.load(Ordering::Relaxed), &notes), config.sample_rate))) {
             return;
         }
-    };
-    // A device says how many frames it wants per callback only by calling: wait briefly for the first.
-    for _ in 0..25 {
-        if cancelled.load(Ordering::Relaxed) || signals.block.load(Ordering::Relaxed) != 0 {
-            break;
+        while !signals.failed.load(Ordering::Relaxed) {
+            if stopped(stop, cancelled, WATCH) {
+                return;
+            }
         }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    if cancelled.load(Ordering::Relaxed) {
         drop(stream);
-        return;
+        if !deliver(Err("the output stopped; opening it again".into())) {
+            return;
+        }
     }
-    let delivered = ready.send(Ok((describe(&name, &config, signals.block.load(Ordering::Relaxed), &notes), config.sample_rate))).is_ok();
-    if let Some(wake) = waker {
-        wake();
-    }
-    if delivered {
-        let _ = stop.recv();
-    }
-    drop(stream);
 }
 
-/// An output currently opening on a background thread.
-struct Pending {
+/// What the output thread reports: the output it opened (its description and rate), or why there
+/// is none.
+type Outcome = Result<(String, u32), String>;
+
+/// The output thread for one request, and what it last reported.
+struct Worker {
     request: Request,
     signals: Arc<Signals>,
     cancelled: Arc<AtomicBool>,
     stop: Sender<()>,
-    ready: Receiver<Result<(String, u32), String>>,
+    ready: Receiver<Outcome>,
     thread: JoinHandle<()>,
+    /// The latest outcome taken from `ready`; `None` until the first.
+    state: Option<Outcome>,
 }
 
-/// The open output: what was asked for, what it reported and its rate, and its thread.
-struct Open {
-    request: Request,
-    opened: String,
-    rate: u32,
-    signals: Arc<Signals>,
-    stop: Sender<()>,
-    thread: JoinHandle<()>,
+impl Worker {
+    /// Whether its output is open and playing.
+    fn playing(&self) -> bool {
+        matches!(self.state, Some(Ok(_))) && !self.signals.failed.load(Ordering::Relaxed)
+    }
 }
 
 pub struct AudioHost {
@@ -301,57 +333,37 @@ pub struct AudioHost {
     /// The chosen input device's name, read by `audio_in` when a take starts.
     input: Arc<Mutex<String>>,
     waker: Option<Waker>,
-    open: Option<Open>,
-    pending: Option<Pending>,
+    worker: Option<Worker>,
 }
 
 impl AudioHost {
     pub fn new(renderer: Arc<Mutex<Renderer>>, input: Arc<Mutex<String>>) -> Self {
-        AudioHost { renderer, input, waker: None, open: None, pending: None }
+        AudioHost { renderer, input, waker: None, worker: None }
     }
 
-    /// Wakes the UI thread when a background open completes so Settings and status update.
+    /// Wakes the UI thread when the output opens, fails or comes back, so Settings and status update.
     pub fn with_waker(mut self, wake: impl Fn() + Send + Sync + 'static) -> Self {
         self.waker = Some(Arc::new(wake));
         self
     }
 
-    fn cancel_pending(&mut self) {
-        if let Some(pending) = self.pending.take() {
-            // Do not join: a backend blocked in `snd_pcm_open` / PulseAudio connection must not
-            // freeze a settings change or app exit. The thread checks `cancelled` if it unblocks.
-            // Under the renderer lock, so an open that is between its check and its install
-            // either sees this flag or installed before it: a superseded open never retunes the
-            // renderer after the fact.
-            let held = self.renderer.lock().unwrap_or_else(PoisonError::into_inner);
-            pending.cancelled.store(true, Ordering::Relaxed);
-            drop(held);
-            drop(pending.stop);
-            drop(pending.ready);
-            drop(pending.thread);
-        }
-    }
-
+    /// Lets the output thread go. One that plays is waited for, so that a device only one stream
+    /// may hold is free for the next. Any other is not: a backend blocked in `snd_pcm_open` or a
+    /// PulseAudio connection, or a stream whose server is gone, must not freeze a settings change
+    /// or app exit. Such a thread sees `cancelled` when it unblocks.
     fn close(&mut self) {
-        self.cancel_pending();
-        if let Some(open) = self.open.take() {
-            drop(open.stop);
-            let _ = open.thread.join();
-        }
-    }
-
-    fn finish_pending(&mut self, pending: Pending, outcome: Result<(String, u32), String>) -> Result<String, String> {
-        match outcome {
-            Ok((opened, rate)) => {
-                self.open =
-                    Some(Open { request: pending.request, opened: opened.clone(), rate, signals: pending.signals, stop: pending.stop, thread: pending.thread });
-                Ok(opened)
-            }
-            Err(e) => {
-                drop(pending.stop);
-                let _ = pending.thread.join();
-                Err(e)
-            }
+        let Some(worker) = self.worker.take() else { return };
+        let playing = worker.playing();
+        // Under the renderer lock, so an open that is between its check and its install either
+        // sees this flag or installed before it: a superseded open never retunes the renderer
+        // after the fact.
+        let held = self.renderer.lock().unwrap_or_else(PoisonError::into_inner);
+        worker.cancelled.store(true, Ordering::Relaxed);
+        drop(held);
+        drop(worker.stop);
+        drop(worker.ready);
+        if playing {
+            let _ = worker.thread.join();
         }
     }
 }
@@ -368,14 +380,14 @@ impl AudioSettingsHost for AudioHost {
     fn start_apply(&mut self, prefs: &Prefs) -> Option<Result<String, String>> {
         *self.input.lock().unwrap_or_else(PoisonError::into_inner) = prefs.input_device.clone();
         let request = Request { device: prefs.output_device.clone(), buffer: prefs.buffer_size, rate: prefs.sample_rate };
-        // Only the input changed, and the output is still running: leave it playing.
-        if let Some(open) = self.open.as_ref().filter(|o| o.request == request && !o.signals.failed.load(Ordering::Relaxed)) {
-            let opened = open.opened.clone();
-            self.cancel_pending();
-            return Some(Ok(opened));
-        }
-        if self.pending.as_ref().is_some_and(|p| p.request == request) {
-            return self.poll();
+        if let Some(worker) = self.worker.as_ref().filter(|w| w.request == request) {
+            match &worker.state {
+                // Only the input changed, and the output is playing: leave it so.
+                Some(Ok((opened, _))) if worker.playing() => return Some(Ok(opened.clone())),
+                // Still opening: it delivers through `poll`.
+                None => return self.poll(),
+                _ => {}
+            }
         }
         self.close();
         let (stop, stop_rx) = mpsc::channel();
@@ -390,47 +402,52 @@ impl AudioSettingsHost for AudioHost {
             Ok(thread) => thread,
             Err(e) => return Some(Err(e.to_string())),
         };
-        self.pending = Some(Pending { request, signals, cancelled, stop, ready: ready_rx, thread });
+        self.worker = Some(Worker { request, signals, cancelled, stop, ready: ready_rx, thread, state: None });
         None
     }
 
+    /// One outcome at a time, in order: an output that stopped is said before the one that is back.
     fn poll(&mut self) -> Option<Result<String, String>> {
-        let pending = self.pending.take()?;
-        match pending.ready.try_recv() {
-            Ok(outcome) => Some(self.finish_pending(pending, outcome)),
-            Err(TryRecvError::Empty) => {
-                self.pending = Some(pending);
-                None
-            }
+        let worker = self.worker.as_mut()?;
+        let outcome = match worker.ready.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => {
-                let _ = pending.thread.join();
-                Some(Err("the audio output could not be opened".into()))
+                let worker = self.worker.take()?;
+                let _ = worker.thread.join();
+                return Some(Err("the audio output could not be opened".into()));
             }
-        }
+        };
+        worker.state = Some(outcome.clone());
+        Some(outcome.map(|(opened, _)| opened))
     }
 
     fn apply(&mut self, prefs: &Prefs) -> Result<String, String> {
         if let Some(result) = self.start_apply(prefs) {
             return result;
         }
-        let Some(pending) = self.pending.take() else {
+        let Some(worker) = self.worker.as_mut() else {
             return Err("the audio output could not be opened".into());
         };
-        let outcome = match pending.ready.recv() {
-            Ok(outcome) => outcome,
-            Err(_) => {
-                let _ = pending.thread.join();
-                return Err("the audio output could not be opened".into());
+        let Ok(outcome) = worker.ready.recv() else {
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.thread.join();
             }
+            return Err("the audio output could not be opened".into());
         };
-        self.finish_pending(pending, outcome)
+        worker.state = Some(outcome.clone());
+        outcome.map(|(opened, _)| opened)
     }
 
     fn latency(&self) -> Option<Latency> {
-        let open = self.open.as_ref().filter(|open| !open.signals.failed.load(Ordering::Relaxed))?;
-        let block = open.signals.block.load(Ordering::Relaxed);
-        let delay = Some(open.signals.delay.load(Ordering::Relaxed)).filter(|d| *d != 0).unwrap_or(block);
-        Some(Latency { frames: delay.saturating_add(block / 2), rate: open.rate })
+        let worker = self.worker.as_ref().filter(|w| w.playing())?;
+        let rate = match &worker.state {
+            Some(Ok((_, rate))) => *rate,
+            _ => return None,
+        };
+        let block = worker.signals.block.load(Ordering::Relaxed);
+        let delay = Some(worker.signals.delay.load(Ordering::Relaxed)).filter(|d| *d != 0).unwrap_or(block);
+        Some(Latency { frames: delay.saturating_add(block / 2), rate })
     }
 }
 
@@ -478,93 +495,80 @@ mod tests {
         assert_eq!(rate_of(&renderer), 48000.0);
     }
 
-    #[test]
-    fn cancelling_a_pending_open_sets_its_flag() {
-        let (stop_tx, _stop_rx) = mpsc::channel();
-        let (_ready_tx, ready_rx) = mpsc::channel();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let mut host = AudioHost::new(Arc::new(renderer_at(48000.0)), Arc::new(Mutex::new(String::new())));
-        host.pending = Some(Pending {
-            request: Request::default(),
-            signals: Arc::new(Signals::default()),
-            cancelled: cancelled.clone(),
-            stop: stop_tx,
-            ready: ready_rx,
-            thread: std::thread::spawn(|| {}),
-        });
-        host.cancel_pending();
-        assert!(cancelled.load(Ordering::Relaxed));
-        assert!(host.pending.is_none());
+    /// A worker for `request` on `thread`, reporting through `ready`.
+    fn worker(request: Request, cancelled: &Arc<AtomicBool>, ready: Receiver<Outcome>, thread: JoinHandle<()>) -> Worker {
+        let (stop, _) = mpsc::channel();
+        Worker { request, signals: Arc::new(Signals::default()), cancelled: cancelled.clone(), stop, ready, thread, state: None }
     }
 
     #[test]
-    fn dropping_a_blocked_pending_open_does_not_block() {
-        let (stop_tx, _stop_rx) = mpsc::channel();
+    fn closing_an_opening_worker_sets_its_flag() {
+        let (_ready_tx, ready_rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut host = AudioHost::new(Arc::new(renderer_at(48000.0)), Arc::new(Mutex::new(String::new())));
+        host.worker = Some(worker(Request::default(), &cancelled, ready_rx, std::thread::spawn(|| {})));
+        host.close();
+        assert!(cancelled.load(Ordering::Relaxed));
+        assert!(host.worker.is_none());
+    }
+
+    #[test]
+    fn dropping_a_blocked_worker_does_not_block() {
         let (_ready_tx, ready_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let cancelled = Arc::new(AtomicBool::new(false));
         let thread = std::thread::spawn(move || {
             let _ = release_rx.recv();
         });
-        let renderer =
-            Arc::new(Mutex::new(Renderer::new(Arc::new(loopcraft_project::Project::default()), Arc::new(loopcraft_audio::SampleBank::new()), 48000.0)));
-        let mut host = AudioHost::new(renderer, Arc::new(Mutex::new(String::new())));
-        host.pending = Some(Pending {
-            request: Request::default(),
-            signals: Arc::new(Signals::default()),
-            cancelled: cancelled.clone(),
-            stop: stop_tx,
-            ready: ready_rx,
-            thread,
-        });
+        let mut host = AudioHost::new(Arc::new(renderer_at(48000.0)), Arc::new(Mutex::new(String::new())));
+        let mut blocked = worker(Request::default(), &cancelled, ready_rx, thread);
+        // Its stream's server went away and closing it hangs: it is not waited for either.
+        blocked.state = Some(Ok(("Speakers".into(), 48000)));
+        blocked.signals.failed.store(true, Ordering::Relaxed);
+        host.worker = Some(blocked);
         let started = std::time::Instant::now();
         drop(host);
         assert!(cancelled.load(Ordering::Relaxed));
-        assert!(started.elapsed() < Duration::from_secs(1), "drop waited on a hung audio open");
+        assert!(started.elapsed() < Duration::from_secs(1), "drop waited on a hung audio output");
         let _ = release_tx.send(());
     }
 
     #[test]
-    fn poll_and_start_apply_handle_pending_error_and_disconnected_workers() {
-        let renderer =
-            Arc::new(Mutex::new(Renderer::new(Arc::new(loopcraft_project::Project::default()), Arc::new(loopcraft_audio::SampleBank::new()), 48000.0)));
+    fn poll_delivers_every_outcome_in_turn_and_start_apply_leaves_a_playing_output_alone() {
+        let renderer = Arc::new(renderer_at(48000.0));
         let mut host = AudioHost::new(renderer.clone(), Arc::new(Mutex::new(String::new())));
         let prefs = Prefs { output_device: "DAC".into(), sample_rate: 48000, buffer_size: 256, ..Prefs::default() };
         let req = Request { device: "DAC".into(), buffer: 256, rate: 48000 };
+        let cancelled = Arc::new(AtomicBool::new(false));
 
-        // While a matching request is pending, start_apply delegates to poll and keeps it pending.
-        let (stop_tx, _stop_rx) = mpsc::channel();
+        // While a matching request is still opening, start_apply delegates to poll and keeps it.
         let (ready_tx, ready_rx) = mpsc::channel();
-        host.pending = Some(Pending {
-            request: req.clone(),
-            signals: Arc::new(Signals::default()),
-            cancelled: Arc::new(AtomicBool::new(false)),
-            stop: stop_tx,
-            ready: ready_rx,
-            thread: std::thread::spawn(|| {}),
-        });
+        host.worker = Some(worker(req.clone(), &cancelled, ready_rx, std::thread::spawn(|| {})));
         assert!(host.start_apply(&prefs).is_none());
-        assert!(host.pending.is_some());
+        assert!(host.worker.is_some());
 
-        // When the worker reports an error, poll surfaces it and joins the thread.
-        assert!(ready_tx.send(Err("device busy".into())).is_ok());
+        // The worker reports each outcome as it comes, one per poll: the failure, the output back,
+        // a stop, and it back again. It stays: it keeps the output playing.
+        for outcome in [Err("device busy".to_string()), Ok(("DAC".to_string(), 48000)), Err("stopped".to_string()), Ok(("DAC".to_string(), 48000))] {
+            assert!(ready_tx.send(outcome).is_ok());
+        }
         assert_eq!(host.poll(), Some(Err("device busy".into())));
-        assert!(host.pending.is_none() && host.open.is_none());
+        assert_eq!(host.poll(), Some(Ok("DAC".into())));
+        assert_eq!(host.poll(), Some(Err("stopped".into())));
+        assert_eq!(host.poll(), Some(Ok("DAC".into())));
+        assert_eq!(host.poll(), None);
+        assert_eq!(host.latency().map(|l| l.rate), Some(48000));
+        // Only the input changes: the playing output is left as it is.
+        let input = Prefs { input_device: "Mic".into(), ..prefs.clone() };
+        assert_eq!(host.start_apply(&input), Some(Ok("DAC".into())));
+        assert!(!cancelled.load(Ordering::Relaxed));
 
         // When the worker disconnects without replying, poll reports failure cleanly.
-        let (stop_tx, _stop_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         drop(ready_tx);
-        host.pending = Some(Pending {
-            request: req,
-            signals: Arc::new(Signals::default()),
-            cancelled: Arc::new(AtomicBool::new(false)),
-            stop: stop_tx,
-            ready: ready_rx,
-            thread: std::thread::spawn(|| {}),
-        });
+        host.worker = Some(worker(req, &Arc::new(AtomicBool::new(false)), ready_rx, std::thread::spawn(|| {})));
         assert_eq!(host.poll(), Some(Err("the audio output could not be opened".into())));
-        assert!(host.pending.is_none());
+        assert!(host.worker.is_none());
 
         // A pre-cancelled open request exits immediately without opening a stream.
         let cancelled = AtomicBool::new(true);
@@ -573,6 +577,19 @@ mod tests {
         let (_stop_tx, stop_rx) = mpsc::channel();
         run(&Request::default(), &renderer, &signals, &cancelled, &ready_tx, &stop_rx, None);
         assert!(ready_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn waiting_ends_when_the_host_lets_go_or_cancels() {
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let flag = AtomicBool::new(false);
+        assert!(!stopped(&stop_rx, &flag, Duration::from_millis(1)), "still wanted");
+        flag.store(true, Ordering::Relaxed);
+        assert!(stopped(&stop_rx, &flag, Duration::from_millis(1)), "superseded");
+        drop(stop_tx);
+        let started = std::time::Instant::now();
+        assert!(stopped(&stop_rx, &AtomicBool::new(false), REOPEN));
+        assert!(started.elapsed() < REOPEN, "the host letting go ends the wait between attempts");
     }
 }
 
