@@ -16,8 +16,10 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use loopcraft_audio::hosted::{Note, Plugin as Played, Touch};
+use vst3::Steinberg::Linux::{FileDescriptor, IEventHandler, IEventHandlerTrait, IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait, TimerInterval};
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, Event, Event_, Event__type0, IAudioProcessor, IAudioProcessorTrait, IComponent,
     IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IEventList,
@@ -26,11 +28,11 @@ use vst3::Steinberg::Vst::{
     SymbolicSampleSizes_, ViewType,
 };
 use vst3::Steinberg::{
-    FUnknown, IBStream, IBStream_, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
-    IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID, ViewRect, int32, int64, kInvalidArgument, kNotImplemented, kPlatformTypeHWND,
-    kResultFalse, kResultOk, kResultTrue, tresult,
+    FIDString, FUnknown, IBStream, IBStream_, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory,
+    IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID, ViewRect, int32, int64, kInvalidArgument, kNotImplemented,
+    kPlatformTypeHWND, kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk, kResultTrue, tresult,
 };
-use vst3::{Class, ComPtr, ComWrapper, Interface};
+use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 
 use crate::{guard, main_thread};
 
@@ -497,13 +499,149 @@ impl IParameterChangesTrait for Changes {
     }
 }
 
-/// The host's side of an editor's window: a resize the editor asks for.
+/// The kind of window VST3 editors are embedded in here.
+const PLATFORM: FIDString = if cfg!(windows) { kPlatformTypeHWND } else { kPlatformTypeX11EmbedWindowID };
+
+/// A timer an editor asked for on Linux: what it calls, how often, and when next.
+struct Timer {
+    handler: ComPtr<ITimerHandler>,
+    every: Duration,
+    next: Instant,
+}
+
+/// What a run loop has due ([`Frame::due`]): each watched file with something for its handler,
+/// and whether that is its end; then each timer whose time has come.
+type Due = (Vec<(ComPtr<IEventHandler>, FileDescriptor, bool)>, Vec<ComPtr<ITimerHandler>>);
+
+/// The host's side of an editor's window: a resize the editor asks for and, on Linux, its run
+/// loop (`IRunLoop`, which an editor finds through its frame): the files it watches and the
+/// timers it sets, run on the main thread by [`Instance::idle`].
 struct Frame {
     window: *mut c_void,
+    watched: Mutex<Vec<(ComPtr<IEventHandler>, FileDescriptor)>>,
+    timers: Mutex<Vec<Timer>>,
+}
+
+impl Frame {
+    fn new(window: *mut c_void) -> Frame {
+        Frame { window, watched: Mutex::new(Vec::new()), timers: Mutex::new(Vec::new()) }
+    }
+
+    /// What is due now: the watched files that have something for their handler (and whether
+    /// that is their end), and the timers whose time has come (set for their next time). Its
+    /// locks are released before the handlers run.
+    fn due(&self) -> Due {
+        use crate::editor::Ready;
+        let watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let fds: Vec<FileDescriptor> = watched.iter().map(|(_, fd)| *fd).collect();
+        let ready = crate::editor::readable(&fds);
+        let ready = watched
+            .into_iter()
+            .zip(ready)
+            .filter_map(|((handler, fd), ready)| match ready {
+                Ready::Nothing => None,
+                Ready::Data => Some((handler, fd, false)),
+                Ready::Ended => Some((handler, fd, true)),
+            })
+            .collect();
+        let now = Instant::now();
+        let mut timers = self.timers.lock().unwrap_or_else(PoisonError::into_inner);
+        let fired = timers
+            .iter_mut()
+            .filter(|t| t.next <= now)
+            .map(|t| {
+                t.next = now + t.every;
+                t.handler.clone()
+            })
+            .collect();
+        (ready, fired)
+    }
+
+    /// Whether `handler` still watches a file: one a handler before it let go of is not called.
+    fn watches(&self, handler: &ComPtr<IEventHandler>) -> bool {
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(h, _)| h.as_ptr() == handler.as_ptr())
+    }
+
+    /// Whether `handler` is still a timer's.
+    fn times(&self, handler: &ComPtr<ITimerHandler>) -> bool {
+        self.timers.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|t| t.handler.as_ptr() == handler.as_ptr())
+    }
+
+    /// Stops watching for `handler`: its file ended, and it was told.
+    fn forget(&self, handler: &ComPtr<IEventHandler>) {
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).retain(|(h, fd)| {
+            let keep = h.as_ptr() != handler.as_ptr();
+            if !keep {
+                crate::editor::unwatch(*fd);
+            }
+            keep
+        });
+    }
+
+    /// When its next timer is due.
+    fn next(&self) -> Option<Instant> {
+        self.timers.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|t| t.next).min()
+    }
+
+    /// Lets go of every handler and timer: the editor is gone.
+    fn stop(&self) {
+        for (_, fd) in std::mem::take(&mut *self.watched.lock().unwrap_or_else(PoisonError::into_inner)) {
+            crate::editor::unwatch(fd);
+        }
+        self.timers.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 impl Class for Frame {
-    type Interfaces = (IPlugFrame,);
+    type Interfaces = (IPlugFrame, IRunLoop);
+}
+
+/// A reference of our own to the object behind `ptr`, which the editor handed us.
+fn kept<I: Interface>(ptr: *mut I) -> Option<ComPtr<I>> {
+    // SAFETY: a COM pointer from the editor, valid for the call; `to_com_ptr` takes a reference.
+    unsafe { ComRef::from_raw(ptr) }.map(|r| r.to_com_ptr())
+}
+
+impl IRunLoopTrait for Frame {
+    unsafe fn registerEventHandler(&self, handler: *mut IEventHandler, fd: FileDescriptor) -> tresult {
+        let Some(handler) = kept(handler) else { return kInvalidArgument };
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).push((handler, fd));
+        crate::editor::watch(fd);
+        kResultTrue
+    }
+
+    unsafe fn unregisterEventHandler(&self, handler: *mut IEventHandler) -> tresult {
+        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        watched.retain(|(h, fd)| {
+            let keep = h.as_ptr() != handler;
+            if !keep {
+                crate::editor::unwatch(*fd);
+            }
+            keep
+        });
+        kResultTrue
+    }
+
+    unsafe fn registerTimer(&self, handler: *mut ITimerHandler, milliseconds: TimerInterval) -> tresult {
+        let Some(handler) = kept(handler) else { return kInvalidArgument };
+        let every = Duration::from_millis(milliseconds.max(1));
+        let next = Instant::now() + every;
+        self.timers.lock().unwrap_or_else(PoisonError::into_inner).push(Timer { handler, every, next });
+        crate::editor::schedule(next);
+        kResultTrue
+    }
+
+    unsafe fn unregisterTimer(&self, handler: *mut ITimerHandler) -> tresult {
+        let mut timers = self.timers.lock().unwrap_or_else(PoisonError::into_inner);
+        timers.retain(|t| t.handler.as_ptr() != handler);
+        kResultTrue
+    }
 }
 
 impl IPlugFrameTrait for Frame {
@@ -529,7 +667,7 @@ impl IPlugFrameTrait for Frame {
 /// An editor showing: its view, the frame it talks to and the window it is in.
 pub(crate) struct Editor {
     view: ComPtr<IPlugView>,
-    _frame: ComWrapper<Frame>,
+    frame: ComWrapper<Frame>,
     window: crate::editor::Window,
 }
 
@@ -801,7 +939,7 @@ impl Instance {
     }
 
     pub fn has_editor(&self) -> bool {
-        crate::editor::EMBEDS && self.controller.is_some()
+        crate::editor::WINDOWS && self.controller.is_some()
     }
 
     /// Shows its editor in a window of ours. Main thread.
@@ -821,27 +959,29 @@ impl Instance {
         let (supported, rect, resizable) = self.call(|| unsafe {
             let mut rect = ViewRect { left: 0, top: 0, right: 640, bottom: 480 };
             view.getSize(&mut rect);
-            (view.isPlatformTypeSupported(kPlatformTypeHWND) == kResultTrue, rect, view.canResize() == kResultTrue)
+            (view.isPlatformTypeSupported(PLATFORM) == kResultTrue, rect, view.canResize() == kResultTrue)
         })?;
         if !supported {
             return Err(format!("{} cannot show its editor in a window of ours", self.name));
         }
         let (width, height) = (((rect.right - rect.left).clamp(16, 8192)) as u32, ((rect.bottom - rect.top).clamp(16, 8192)) as u32);
         let window = crate::editor::Window::open(title, width, height, resizable)?;
-        let frame = ComWrapper::new(Frame { window: window.handle() });
+        let frame = ComWrapper::new(Frame::new(window.handle()));
         let frame_ptr = frame.as_com_ref::<IPlugFrame>().map_or(ptr::null_mut(), |f| f.as_ptr());
         // SAFETY: the view is given its frame and embedded in our window, as VST3 orders it.
         let attached = self.call(|| unsafe {
             view.setFrame(frame_ptr);
-            view.attached(window.handle(), kPlatformTypeHWND)
-        })?;
-        if attached != kResultOk {
+            view.attached(window.handle(), PLATFORM)
+        });
+        if attached != Ok(kResultOk) {
             // SAFETY: as above.
             let _ = self.call(|| unsafe { view.setFrame(ptr::null_mut()) });
-            return Err(format!("{} would not show its editor in a window of ours", self.name));
+            // What it set its run loop to before it failed goes with it.
+            frame.stop();
+            return Err(attached.err().unwrap_or_else(|| format!("{} would not show its editor in a window of ours", self.name)));
         }
         window.show();
-        *self.editor.lock().unwrap_or_else(PoisonError::into_inner) = Some(Editor { view, _frame: frame, window });
+        *self.editor.lock().unwrap_or_else(PoisonError::into_inner) = Some(Editor { view, frame, window });
         Ok(())
     }
 
@@ -857,15 +997,40 @@ impl Instance {
             editor.view.removed();
             editor.view.setFrame(ptr::null_mut());
         });
+        editor.frame.stop();
         drop(editor);
     }
 
-    /// An editor closed by the user goes. Main thread.
-    pub(crate) fn idle(&self) {
+    /// Runs what its editor's run loop has due, and an editor closed by the user goes; when its
+    /// run loop's next timer is due. Main thread.
+    pub(crate) fn idle(&self) -> Option<Instant> {
+        let due = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|e| e.frame.due());
+        if let Some((files, timers)) = due {
+            let frame = || self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|e| e.frame.clone());
+            for (handler, fd, ended) in files {
+                // One that a handler before it let go of is not called.
+                if !frame().is_some_and(|f| f.watches(&handler)) {
+                    continue;
+                }
+                // SAFETY: a handler the editor registered, called on the main thread as VST3 asks.
+                let _ = self.call(|| unsafe { handler.onFDIsSet(fd) });
+                if ended && let Some(f) = frame() {
+                    f.forget(&handler);
+                }
+            }
+            for handler in timers {
+                if !frame().is_some_and(|f| f.times(&handler)) {
+                    continue;
+                }
+                // SAFETY: as above.
+                let _ = self.call(|| unsafe { handler.onTimer() });
+            }
+        }
         let closed = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|e| e.window.closed() || self.crash().is_some());
         if closed {
             self.close_editor();
         }
+        self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|e| e.frame.next())
     }
 }
 
