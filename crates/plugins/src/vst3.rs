@@ -557,9 +557,9 @@ impl Frame {
         (ready, fired)
     }
 
-    /// Whether `handler` still watches a file: one a handler before it let go of is not called.
-    fn watches(&self, handler: &ComPtr<IEventHandler>) -> bool {
-        self.watched.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(h, _)| h.as_ptr() == handler.as_ptr())
+    /// Whether `handler` still watches `fd`: one a handler before it let go of is not called.
+    fn watches(&self, handler: &ComPtr<IEventHandler>, fd: FileDescriptor) -> bool {
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(h, f)| h.as_ptr() == handler.as_ptr() && *f == fd)
     }
 
     /// Whether `handler` is still a timer's.
@@ -567,12 +567,13 @@ impl Frame {
         self.timers.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|t| t.handler.as_ptr() == handler.as_ptr())
     }
 
-    /// Stops watching for `handler`: its file ended, and it was told.
-    fn forget(&self, handler: &ComPtr<IEventHandler>) {
-        self.watched.lock().unwrap_or_else(PoisonError::into_inner).retain(|(h, fd)| {
-            let keep = h.as_ptr() != handler.as_ptr();
+    /// Stops watching `fd` for `handler`: that file ended, and it was told. The other files the
+    /// handler watches stay watched.
+    fn forget(&self, handler: &ComPtr<IEventHandler>, fd: FileDescriptor) {
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).retain(|(h, f)| {
+            let keep = h.as_ptr() != handler.as_ptr() || *f != fd;
             if !keep {
-                crate::editor::unwatch(*fd);
+                crate::editor::unwatch(*f);
             }
             keep
         });
@@ -613,7 +614,7 @@ impl IRunLoopTrait for Frame {
         let Some(handler) = kept(handler) else { return kInvalidArgument };
         self.watched.lock().unwrap_or_else(PoisonError::into_inner).push((handler, fd));
         crate::editor::watch(fd);
-        kResultTrue
+        kResultOk
     }
 
     unsafe fn unregisterEventHandler(&self, handler: *mut IEventHandler) -> tresult {
@@ -625,7 +626,7 @@ impl IRunLoopTrait for Frame {
             }
             keep
         });
-        kResultTrue
+        kResultOk
     }
 
     unsafe fn registerTimer(&self, handler: *mut ITimerHandler, milliseconds: TimerInterval) -> tresult {
@@ -634,13 +635,13 @@ impl IRunLoopTrait for Frame {
         let next = Instant::now() + every;
         self.timers.lock().unwrap_or_else(PoisonError::into_inner).push(Timer { handler, every, next });
         crate::editor::schedule(next);
-        kResultTrue
+        kResultOk
     }
 
     unsafe fn unregisterTimer(&self, handler: *mut ITimerHandler) -> tresult {
         let mut timers = self.timers.lock().unwrap_or_else(PoisonError::into_inner);
         timers.retain(|t| t.handler.as_ptr() != handler);
-        kResultTrue
+        kResultOk
     }
 }
 
@@ -1009,13 +1010,13 @@ impl Instance {
             let frame = || self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|e| e.frame.clone());
             for (handler, fd, ended) in files {
                 // One that a handler before it let go of is not called.
-                if !frame().is_some_and(|f| f.watches(&handler)) {
+                if !frame().is_some_and(|f| f.watches(&handler, fd)) {
                     continue;
                 }
                 // SAFETY: a handler the editor registered, called on the main thread as VST3 asks.
                 let _ = self.call(|| unsafe { handler.onFDIsSet(fd) });
                 if ended && let Some(f) = frame() {
-                    f.forget(&handler);
+                    f.forget(&handler, fd);
                 }
             }
             for handler in timers {
@@ -1278,4 +1279,38 @@ impl Drop for Vst3 {
 #[cfg(test)]
 pub(crate) fn remember(module: &Arc<Module>) {
     MODULES.lock().unwrap_or_else(PoisonError::into_inner).push((module.path.clone(), Arc::downgrade(module)));
+}
+
+#[cfg(test)]
+mod run_loop_tests {
+    use super::*;
+
+    /// An editor's handler that does nothing with what it is told.
+    struct Quiet;
+
+    impl Class for Quiet {
+        type Interfaces = (IEventHandler,);
+    }
+
+    impl IEventHandlerTrait for Quiet {
+        unsafe fn onFDIsSet(&self, _fd: FileDescriptor) {}
+    }
+
+    #[test]
+    fn a_file_that_ends_lets_go_of_that_file_only() {
+        let frame = Frame::new(ptr::null_mut());
+        let quiet = ComWrapper::new(Quiet);
+        let handler = quiet.to_com_ptr::<IEventHandler>().unwrap();
+        // SAFETY: a live handler, kept by the frame for as long as it watches.
+        unsafe {
+            assert_eq!(frame.registerEventHandler(handler.as_ptr(), 1001), kResultOk);
+            assert_eq!(frame.registerEventHandler(handler.as_ptr(), 1002), kResultOk);
+        }
+        frame.forget(&handler, 1001);
+        assert!(!frame.watches(&handler, 1001));
+        assert!(frame.watches(&handler, 1002), "the handler's other file is still watched");
+        // SAFETY: as above.
+        assert_eq!(unsafe { frame.unregisterEventHandler(handler.as_ptr()) }, kResultOk);
+        assert!(!frame.watches(&handler, 1002));
+    }
 }
