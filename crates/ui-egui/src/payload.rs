@@ -12,7 +12,9 @@ use crate::LoopcraftApp;
 pub(crate) enum DragPayload {
     /// A file on disk: its path and kind.
     File(String, String),
+    /// An instrument or an effect from the plugin database.
     Plugin(PluginKind),
+    /// A pattern of the project, by index.
     Pattern(usize),
 }
 
@@ -24,11 +26,17 @@ pub(crate) fn channel_for(path: &str, kind: &str) -> Value {
 }
 
 /// Takes the file at `path` into the project by its kind: a project opens, a MIDI file opens its
-/// import dialog, a SoundFont gets a player channel and audio a sampler.
-#[allow(dead_code)] // P3(browser-w4): br.A3
+/// import dialog, a SoundFont gets a player channel and audio a sampler. `kind` is
+/// `library::kind_of`'s, for a file opened in the browser or dropped on the window.
 pub(crate) fn open_file(app: &mut LoopcraftApp, path: &str, kind: &str) {
-    let _ = (app, path, kind);
-    todo!("br.A3")
+    let (command, params) = match kind {
+        // Opening replaces the project: unsaved work is asked about first, as File ▸ Open does.
+        "project" => return app.invoke_with("file.open", json!({"path": path})),
+        "midi" => return app.invoke_with("file.importMidi", json!({"path": path})),
+        "soundfont" => ("channel.add", channel_for(path, kind)),
+        _ => ("file.importSample", json!({"path": path})),
+    };
+    app.exec(command, params);
 }
 
 /// What letting go of a drag does, by where: the command and its parameters, or nothing.
