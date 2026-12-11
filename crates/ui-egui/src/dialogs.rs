@@ -110,8 +110,10 @@ impl FileDialog {
 /// the export that waits for its path.
 pub(crate) enum Then {
     /// Sets `params["path"]` and runs the command again through `invoke_with`, so the dirty guard
-    /// and the commands that ask more (`file.importMidi`) run as for a path given at once.
-    Run(&'static str, Value),
+    /// and the commands that ask more (`file.importMidi`) run as for a path given at once. The
+    /// `bool` is `confirmed`: the guard (jobs, unsaved work) was passed before the pick, so the
+    /// run is not asked twice.
+    Run(&'static str, Value, bool),
     /// Sets `params["path"]` to the folder and runs the command.
     Folder(&'static str, Value),
     /// Finishes an export with the picked path.
@@ -478,8 +480,10 @@ fn answer_pick(app: &mut LoopcraftApp, ui: &Ui) {
 fn run_then(app: &mut LoopcraftApp, then: Then, path: PathBuf) {
     let text = path.to_string_lossy().into_owned();
     match then {
-        Then::Run(id, mut params) => {
+        Then::Run(id, mut params, confirmed) => {
             set_param(&mut params, "path", json!(text));
+            // `invoke_with` takes this word once, for this call only.
+            app.pending.confirmed = confirmed;
             app.invoke_with(id, params);
         }
         Then::Folder(id, mut params) => {

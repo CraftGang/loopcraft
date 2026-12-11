@@ -1615,7 +1615,7 @@ mod tests {
             LoopcraftApp::new(Session::default()).install_on(&ctx, Arc::new(craft::window::system::NoWindows)).expect("the runtime installs on a bare context");
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             // Fonts installed before the first pass are active on pass 0 (including custom families).
-            let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap("LoopCraft".into(), egui::FontId::proportional(14.0), egui::Color32::WHITE));
+            let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap("LoopCraft".into(), egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color()));
             assert!(galley.size().x > 0.0);
         });
         assert!(!output.textures_delta.set.is_empty());
