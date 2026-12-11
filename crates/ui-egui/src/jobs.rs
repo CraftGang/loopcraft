@@ -3,21 +3,33 @@
 //! bar, what it is at, how long it has been at it and Cancel (`jobs.<id>.cancel`); one that has
 //! ended says so, with its folder (`jobs.done.<id>.reveal` shows the file there) or why it failed,
 //! until it is dismissed (`jobs.done.<id>.dismiss`). The jobs themselves are the session's
-//! (`jobs` in `inspect`, `job.list`): this carries them on once a frame and draws them.
+//! (`jobs` in `inspect`, `job.list`): this carries them on once a frame and lists them.
 
-use egui::{Rect, Sense, pos2, vec2};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use craft::timeline::ui::{RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderQueueStyle, RenderStatus};
+use craft::ui::contract::Bind;
 use loopcraft_engine::jobs::Finished;
 use serde_json::Value;
 
-use crate::theme as t;
-use crate::widgets;
-use crate::{LoopcraftApp, browser};
+use crate::LoopcraftApp;
 
-const WIDTH: f32 = 400.0;
-const ROW: f32 = 50.0;
-const PAD: f32 = 8.0;
 /// Seconds a job that ended well stays up by itself; one that failed stays until dismissed.
 const SHOWN_SECS: f64 = 20.0;
+
+/// The errors of reveal jobs, which end on another thread: `show` takes them into the status line.
+struct Reveals {
+    sender: Sender<String>,
+    receiver: Receiver<String>,
+}
+
+impl Default for Reveals {
+    fn default() -> Self {
+        let (sender, receiver) = channel();
+        Reveals { sender, receiver }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -29,6 +41,8 @@ pub(crate) struct State {
     started: Vec<(u64, f64)>,
     /// What was asked for while jobs ran and waits for them (opening another project, leaving).
     pub after: Option<(String, Value)>,
+    /// What the reveal jobs report.
+    reveals: Reveals,
 }
 
 /// The file a finished job is shown by: the one it wrote, or the first of several.
@@ -36,24 +50,13 @@ fn file_of(result: &Value) -> Option<&str> {
     result["path"].as_str().or_else(|| result["files"][0].as_str())
 }
 
-/// Shows the render-queue strip while there is a row, over the workspace region `ui.max_rect()`.
-#[allow(dead_code)] // P3(browser-w7): br.A7
+/// Carries the jobs on and shows the render-queue strip while there is a row, over the workspace
+/// region `ui.max_rect()`.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
-    let _ = (app, ui);
-    todo!("br.A7")
-}
-
-/// Shows `path` in the file manager as a job of the frame's host; an error comes back as
-/// `Show in file manager: {e}` in the strip's state, and under an isolated scope nothing runs.
-#[allow(dead_code)] // P3(browser-w7): br.A7
-pub(crate) fn reveal(app: &mut LoopcraftApp, ui: &egui::Ui, path: &std::path::Path) {
-    let _ = (app, ui, path);
-    todo!("br.A7")
-}
-
-pub(crate) fn show_old(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect) {
-    // P3(browser-w7): br.A7
     app.session.poll_jobs();
+    while let Ok(text) = app.jobs.reveals.receiver.try_recv() {
+        app.status = text;
+    }
     let now = app.now;
     let running = if app.session.jobs.busy() { app.session.jobs() } else { Vec::new() };
     let jobs = &app.session.jobs;
@@ -67,108 +70,101 @@ pub(crate) fn show_old(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: R
     {
         app.invoke_with(&id, params);
     }
-    let rows = running.len() + app.jobs.notices.len();
-    if rows == 0 {
+    if running.is_empty() && app.jobs.notices.is_empty() {
         return;
     }
     // A worker's progress shows as it goes, and where there are no threads a frame is what moves a job.
     if running.is_empty() {
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     } else {
-        ctx.request_repaint();
+        ui.ctx().request_repaint();
     }
-    let size = vec2(WIDTH, rows as f32 * ROW + PAD);
-    let panel = Rect::from_min_size(workspace.max - size - vec2(12.0, 12.0), size);
-    egui::Area::new(egui::Id::new("jobs")).order(egui::Order::Foreground).fixed_pos(panel.min).show(ctx, |ui| {
-        ui.allocate_exact_size(size, Sense::hover());
-        // The panel takes the clicks that land on it.
-        ui.interact(panel, egui::Id::new("jobs.panel"), Sense::CLICK);
-        let p = ui.painter().clone();
-        p.rect_filled(panel.translate(vec2(0.0, 3.0)).expand(2.0), 6.0, egui::Color32::from_black_alpha(46));
-        p.rect_filled(panel, 4.0, t::WINDOW());
-        p.rect_stroke(panel, 4.0, t::line(t::BORDER()), egui::StrokeKind::Inside);
-        let mut rows = (0..).map(|n| Rect::from_min_size(panel.min + vec2(PAD, PAD + n as f32 * ROW), vec2(WIDTH - PAD * 2.0, ROW - PAD)));
-        // A row's two lines, the lower one with room for buttons `keys` wide at its right.
-        let lines = |row: Rect, keys: f32| {
-            let (top, bottom) = row.split_top_bottom_at_y(row.top() + 18.0);
-            let bottom = bottom.shrink2(vec2(0.0, 1.0));
-            (top, Rect::from_min_max(bottom.min, pos2(bottom.right() - keys - 6.0, bottom.bottom())), bottom)
-        };
-        let key = |bottom: Rect, from_right: f32, width: f32| {
-            Rect::from_min_max(pos2(bottom.right() - from_right - width, bottom.top()), pos2(bottom.right() - from_right, bottom.bottom()))
-        };
 
-        for (job, row) in running.iter().zip(&mut rows) {
-            let began = match app.jobs.started.iter().find(|(id, _)| *id == job.id) {
-                Some((_, began)) => *began,
-                None => {
-                    app.jobs.started.push((job.id, now));
-                    now
-                }
-            };
-            let (top, bar, bottom) = lines(row, 64.0);
-            widgets::hit(app, ui, &format!("jobs.{}", job.id), top, Sense::hover(), &job.label);
-            let elapsed = (now - began).max(0.0) as u32;
-            let percent = if job.stage == "Rendering" { format!(" {:.0}%", job.progress * 100.0) } else { String::new() };
-            let state = format!("{}{percent}  {}:{:02}", job.stage, elapsed / 60, elapsed % 60);
-            p.text(top.right_center(), egui::Align2::RIGHT_CENTER, &state, t::font(11.0), t::TEXT_DIM());
-            widgets::label(&p, Rect::from_min_max(top.min, top.max - vec2(130.0, 0.0)), &job.label, 12.0, t::TEXT());
-            let bar = bar.shrink2(vec2(0.0, 6.0));
-            widgets::sunken(&p, bar, 3.0, t::INSET_DARK());
-            let done = Rect::from_min_size(bar.min, vec2(bar.width() * job.progress.clamp(0.0, 1.0), bar.height())).shrink(1.0);
-            if done.width() > 0.0 {
-                p.rect_filled(done, 2.0, t::ACCENT());
-            }
-            if widgets::text_button(
-                app,
-                ui,
-                &format!("jobs.{}.cancel", job.id),
-                key(bottom, 0.0, 64.0),
-                "Cancel",
-                false,
-                "Stop this render: nothing is written and the project is left as it is",
-            ) {
-                let _ = app.session.cancel_jobs(Some(job.id));
-            }
+    let mut items = Vec::with_capacity(running.len() + app.jobs.notices.len());
+    for job in &running {
+        if !app.jobs.started.iter().any(|(id, _)| *id == job.id) {
+            app.jobs.started.push((job.id, now));
         }
+        let began = app.jobs.started.iter().find(|(id, _)| *id == job.id).map_or(now, |(_, began)| *began);
+        let elapsed = (now - began).max(0.0) as u32;
+        let percent = if job.stage == "Rendering" { format!(" {:.0}%", job.progress * 100.0) } else { String::new() };
+        let detail = format!("{}{percent}  {}:{:02}", job.stage, elapsed / 60, elapsed % 60);
+        items.push(
+            RenderQueueItem::new(
+                RenderItemId::new(job.id),
+                job.label.clone(),
+                "",
+                "",
+                RenderStatus::working(Some(job.progress.clamp(0.0, 1.0) as f32), detail),
+            )
+            .automation_key(format!("jobs.{}", job.id)),
+        );
+    }
+    for (ended, _) in &app.jobs.notices {
+        let id = RenderItemId::new(ended.id);
+        let key = format!("jobs.done.{}", ended.id);
+        items.push(match &ended.result {
+            Ok(result) => {
+                let file = file_of(result);
+                let folder = file.and_then(|file| Path::new(file).parent()).map(|folder| folder.to_string_lossy().into_owned());
+                let detail = result["warning"].as_str().map(str::to_string).or(folder).unwrap_or_default();
+                RenderQueueItem::new(id, ended.label.clone(), detail, "", RenderStatus::Done).revealable(file.is_some()).automation_key(key)
+            }
+            Err(why) => RenderQueueItem::new(id, ended.label.clone(), "", "", RenderStatus::failed(why.clone(), None)).automation_key(key),
+        });
+    }
 
-        let mut dismissed = None;
-        for ((ended, _), row) in app.jobs.notices.clone().iter().zip(&mut rows) {
-            let id = format!("jobs.done.{}", ended.id);
-            // (the heading and its colour, what is told under it, the file to show)
-            let (title, color, detail, file) = match &ended.result {
-                Ok(result) => {
-                    let folder = file_of(result).and_then(|file| std::path::Path::new(file).parent()).map(|folder| folder.to_string_lossy().into_owned());
-                    let detail = result["warning"].as_str().map(str::to_string).or(folder).unwrap_or_default();
-                    (format!("{}: done", ended.label), t::TEXT(), detail, file_of(result))
+    let body = ui.max_rect();
+    let out = RenderQueueList::new("Background jobs", &items, Bind::kept()).style(RenderQueueStyle::Strip).corner(body).show(ui);
+    for event in out.events {
+        match event {
+            RenderQueueEvent::Cancel(id) => {
+                if let Some(job) = running.iter().find(|job| RenderItemId::new(job.id) == id) {
+                    let _ = app.session.cancel_jobs(Some(job.id));
                 }
-                Err(why) => (format!("{} failed", ended.label), t::RECORD(), why.clone(), None),
-            };
-            // The web build has no file manager to show anything in.
-            let file = file.filter(|_| !cfg!(target_arch = "wasm32"));
-            let (top, text, bottom) = lines(row, if file.is_some() { 204.0 } else { 64.0 });
-            widgets::hit(app, ui, &id, top, Sense::hover(), &detail);
-            widgets::label(&p, top, &title, 12.0, color);
-            widgets::hit(app, ui, &format!("{id}.detail"), text, Sense::hover(), &detail);
-            widgets::label(&p, text, &detail, 11.0, t::TEXT_DIM());
-            if let Some(file) = file
-                && widgets::text_button(
-                    app,
-                    ui,
-                    &format!("{id}.reveal"),
-                    key(bottom, 70.0, 134.0),
-                    browser::REVEAL,
-                    false,
-                    "Open the folder with the file selected",
-                )
-                && let Err(e) = browser::reveal(file)
-            {
-                app.status = format!("{}: {e}", browser::REVEAL);
             }
-            if widgets::text_button(app, ui, &format!("{id}.dismiss"), key(bottom, 0.0, 64.0), "Dismiss", false, "Take this notice away") {
-                dismissed = Some(ended.id);
+            RenderQueueEvent::Reveal(id) => {
+                let file = app
+                    .jobs
+                    .notices
+                    .iter()
+                    .find(|(ended, _)| RenderItemId::new(ended.id) == id)
+                    .and_then(|(ended, _)| ended.result.as_ref().ok())
+                    .and_then(file_of)
+                    .map(PathBuf::from);
+                if let Some(file) = file {
+                    reveal(app, ui, &file);
+                }
             }
+            RenderQueueEvent::Remove(id) => app.jobs.notices.retain(|(ended, _)| RenderItemId::new(ended.id) != id),
+            _ => {}
         }
-        app.jobs.notices.retain(|(ended, _)| Some(ended.id) != dismissed);
-    });
+    }
+}
+
+/// Shows `path` in the file manager as a job of the frame's host; an error comes back as
+/// `Show in file manager: {e}` in the strip's state, and under an isolated scope nothing runs.
+pub(crate) fn reveal(app: &mut LoopcraftApp, ui: &egui::Ui, path: &Path) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // A test's state does not include the desktop: nothing may open a real file manager.
+        if loopcraft_engine::scope::isolated() {
+            return;
+        }
+        let path = path.to_path_buf();
+        let sender = app.jobs.reveals.sender.clone();
+        let ctx = ui.ctx().clone();
+        let job: Box<dyn FnOnce() + Send> = Box::new(move || {
+            if let Err(e) = craft::platform::open::reveal(&path) {
+                let _ = sender.send(format!("Show in file manager: {e}"));
+                ctx.request_repaint();
+            }
+        });
+        match craft::ui::runtime::env::Env::of(ui).view().host() {
+            Some(host) => host.jobs().spawn("reveal", job),
+            None => craft::host::default_jobs().spawn("reveal", job),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (app, ui, path);
 }
