@@ -884,6 +884,8 @@ impl LoopcraftApp {
     pub fn attach_plugin_host(&mut self, host: Box<dyn PluginHost>) {
         let _ = host;
         todo!("sp.A6")
+    }
+
     /// Installs the app's fonts and active theme on `ctx` before the first pass so the first
     /// rendered frame draws the workspace immediately instead of presenting a blank frame.
     pub fn with_context(mut self, ctx: &egui::Context) -> Self {
