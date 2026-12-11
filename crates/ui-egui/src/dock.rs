@@ -98,7 +98,7 @@ impl Desk {
     /// editors' alignment. What needs the pass's report of the floating windows waits for `settle`.
     pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let room = ui.max_rect();
-        workspace::desk(ui.painter(), room);
+        workspace::desk(ui, room);
         if app.session.view.layout != app.desk.layout {
             let fresh = Desk::from_view(&app.session.view);
             Arc::make_mut(&mut app.desk.workspace).replace(Arc::unwrap_or_clone(fresh.workspace));
