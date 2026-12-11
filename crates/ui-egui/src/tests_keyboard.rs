@@ -191,7 +191,7 @@ fn clips_are_placed_selected_moved_and_removed_with_the_playlists_cursor() {
     let (none, shift, alt, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND);
     let tick = |ticks: i64| Tick(ticks);
     let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start, c.len)).collect::<Vec<_>>();
-    rig.h.get_by_label_contains("Playlist,").focus();
+    rig.h.get_by_role_and_label(Role::Group, "Playlist").focus();
     rig.frames(3);
     // The cursor starts on the first track at the song's start; Enter places the selected pattern there.
     assert_eq!((at(&rig), rig.value("playlist.grid").as_deref()), ("playlist.grid".to_string(), Some("track 1, bar 1 beat 1")));

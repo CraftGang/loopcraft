@@ -449,7 +449,7 @@ mod tests {
 
         /// Where the playlist draws it: the clip spans the curve's two bars, its levels the clip's height.
         fn in_playlist(&self, tick: f32, level: f32) -> Pos2 {
-            let clip = self.rect("playlist.clip0");
+            let clip = self.rect("playlist.clip.0");
             pos2(clip.left() + tick * clip.width() / 768.0, clip.bottom() - level * clip.height())
         }
     }
