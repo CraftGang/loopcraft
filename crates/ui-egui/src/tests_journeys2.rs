@@ -30,6 +30,7 @@ fn noise(i: u32) -> f32 {
 /// The browser's Files tab with the sandbox's folder of sounds (`<dir>/sounds`) added and open.
 fn open_sounds(rig: &mut Rig, dir: &std::path::Path) {
     chord(rig, "alt", "F8");
+    diag_browser(rig);
     rig.click("browser.tab.files");
     answer(rig, &dir.join("sounds"));
     rig.click("browser.addFolder");
@@ -807,6 +808,7 @@ fn by_keys(rig: &mut Rig, bar: &str, entry: &str, letter: &str) {
         rig.key("ArrowRight");
     }
     rig.key("ArrowDown");
+    diag(&format!("by_keys {bar}: after ArrowDown on={:?} rows shown {:?}", on(rig), rig.keys(&format!("menu.{bar}.")).iter().take(8).collect::<Vec<_>>()));
     for _ in 0..12 {
         if on(rig) == entry {
             break;
@@ -1360,6 +1362,9 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
                 jab(&mut rig, "ui.key", json!({"key": "Z", "ctrl": true}), 2);
             }
             let left = rig.app().session.history().0;
+            if !left.is_empty() {
+                diag(&format!("{pass}, {name}: undo stalls with focus on {:?}, front window {:?}", rig.focused(), rig.app().desk.front_window()));
+            }
             assert!(left.is_empty(), "{pass}, {name}: Ctrl+Z does not get past {:?} ({})", left.last(), rig.app().status);
             assert!(project(&rig) == original, "{pass}, {name}: undoing {steps} steps is not the project it began with");
         }

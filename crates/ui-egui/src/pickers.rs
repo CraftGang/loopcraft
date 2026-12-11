@@ -316,7 +316,7 @@ fn overlay(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut shown = Dialog::new(title)
         .opened(Bind::bound(&mut open))
         .overlay(|overlay| overlay.dismiss(Dismiss::new().outside(Outside::Close)))
-        .automation_key("picker")
+        .automation_key("picker.panel")
         .show(ui, |ui, _| match picker {
             Picker::Plugin => plugin_picker::show(app, ui),
             Picker::Project => {
