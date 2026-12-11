@@ -511,7 +511,19 @@ mod tests {
             p.add_channel(Channel { plugin: Plugin { sample: sample.to_string(), ..Plugin::new(PluginKind::Sampler) }, ..Channel::default() });
             serde_json::to_vec(&p).unwrap()
         };
-        let package = |sample: &str| zip::write(&[(PROJECT_ENTRY, project(sample)), (sample, encode_wav(&tone(220.0), WavFormat::Pcm16))]).unwrap();
+        // The writer refuses names that leave their folder, so a hostile entry is written under a
+        // placeholder of the same length and renamed in the local header and the directory.
+        let package = |sample: &str| {
+            let placeholder = "Q".repeat(sample.len());
+            let mut bytes = zip::write(&[(PROJECT_ENTRY, project(sample)), (placeholder.as_str(), encode_wav(&tone(220.0), WavFormat::Pcm16))]).unwrap();
+            let (from, to) = (placeholder.as_bytes(), sample.as_bytes());
+            let mut at = 0;
+            while let Some(found) = bytes[at..].windows(from.len()).position(|w| w == from) {
+                bytes[at + found..at + found + from.len()].copy_from_slice(to);
+                at += found + from.len();
+            }
+            bytes
+        };
         let open = |s: &mut Session, name: &str, bytes: &[u8]| {
             let path = dir.join(name);
             std::fs::write(&path, bytes).unwrap();
