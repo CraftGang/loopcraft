@@ -182,14 +182,14 @@ pub trait PluginHost {
 /// A plugin whose editor window is open, named so that the window stays on it: a channel's
 /// instrument by the channel's id, an effect by its mixer track and slot, which
 /// `plugin::follow_windows` follows as the project changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::PlainData)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::PlainData, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PluginTarget {
     Channel(u32),
     Effect(usize, usize),
 }
 
 /// The panels of the desk's dock: the four workspace windows, the browser and the plugin editors.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::PlainData)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::PlainData, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Panel {
     Playlist,
     PianoRoll,
