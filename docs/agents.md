@@ -179,7 +179,7 @@ marker: remove it), `audioedit.play`, `.stop`, `.zoomIn`, `.zoomOut`, `.fit`, `.
 `.gain`, `.threshold`, `.silence`, `.ratio`, `.semitones`, `.quality`, `.rate`, `.effect`,
 `.preset`, `.tail`, and `audioedit.info` (what is open and the selection's level). The batch
 dialog, from a folder's `Process…` in the browser: `audiobatch.trim`, `.mono`, `.normalize`,
-`audioedit.batchRate`, `audiobatch.out`, `audiobatch.go`, `audiobatch.cancel`.
+`audiobatch.rate`, `audiobatch.out`, `audiobatch.go`, `audiobatch.cancel`.
 
 Jobs move on a worker thread in the desktop app and the headless MCP server. Where there are no
 threads (the web) and in the snapshot harness they move with the frames: a third of a second of
