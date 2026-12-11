@@ -331,7 +331,9 @@ fn tiled(open: &mut impl FnMut(Panel) -> bool) -> Option<Node<Panel>> {
         (Some(rack), Some(mixer)) => Some(Node::split(Axis::Y, SplitSize::Ratio(RACK_SHARE), rack, mixer)),
         (one, _) => one,
     };
-    let main = (!main.is_empty()).then(|| Node::tabs(main, 0));
+    // A window opened with the view comes to the front of its tab group, the piano roll over the playlist.
+    let front = main.iter().position(|panel| *panel == Panel::PianoRoll).unwrap_or(0);
+    let main = (!main.is_empty()).then(|| Node::tabs(main, front));
     match (main, side) {
         (Some(main), Some(side)) => Some(Node::split(Axis::X, SplitSize::FixedSecond(SIDE_WIDTH), main, side)),
         (main, side) => main.or(side),
