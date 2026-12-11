@@ -32,7 +32,12 @@ const DESK_FILE: &[u8] = include_bytes!("../themes/loopcraft-desk.json");
 /// narrow letters, so Roboto Condensed leads the interface family; the medium weight of headers
 /// and displays comes from the framework's text roles on the same variable face.
 pub fn fonts<'a>(scripts: &'a dyn LanguageScripts) -> UiFonts<'a> {
-    UiFonts::new(scripts).app_face("Roboto Condensed", egui::FontData::from_static(UI_FONT), &[FontRef::proportional()]).craft_faces(CRAFT_FONTS)
+    UiFonts::new(scripts)
+        .app_face("Roboto Condensed", egui::FontData::from_static(UI_FONT), &[FontRef::proportional()])
+        // The star that marks a favourite, which the app's face lacks.
+        .egui_face("emoji-icon-font", &[FontRef::proportional()])
+        .egui_face("NotoEmoji-Regular", &[FontRef::proportional()])
+        .craft_faces(CRAFT_FONTS)
 }
 
 /// The root env the preferences ask for: the library theme and its mode, contrast, motion, scale,

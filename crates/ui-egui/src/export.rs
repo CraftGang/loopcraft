@@ -269,6 +269,13 @@ mod tests {
         rig.files().queue(Picked::Paths(vec![stems.clone()]));
         rig.click("export.go");
         rig.frames(3);
+        eprintln!(
+            "DIAG export_items_open_the_dialog_and_export_asks_for_the_path_then_runs_the_command: busy {}, stems exists {}, status {:?}, dialog open {}",
+            rig.app().session.jobs.busy(),
+            stems.exists(),
+            rig.app().status,
+            rig.app().session.view.export.is_some()
+        );
         assert!(rig.app().session.jobs.busy() && !stems.exists(), "started, not yet made");
         while rig.app().session.jobs.busy() {
             rig.h.state_mut().session.poll_jobs();
