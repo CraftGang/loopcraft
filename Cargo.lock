@@ -1085,11 +1085,13 @@ dependencies = [
  "craft-i18n",
  "craft-imaging",
  "craft-keymap",
+ "craft-menu",
  "craft-pages",
  "craft-platform",
  "craft-print",
  "craft-quit",
  "craft-review",
+ "craft-settings",
  "craft-table",
  "craft-text",
  "craft-theme",
@@ -1495,6 +1497,23 @@ name = "craft-media"
 version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-menu"
+version = "0.1.0"
+dependencies = [
+ "craft-behavior",
+ "craft-host",
+ "craft-i18n",
+ "craft-keymap",
+ "craft-quit",
+ "craft-theme",
+ "craft-ui",
+ "craft-window",
+ "egui",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
