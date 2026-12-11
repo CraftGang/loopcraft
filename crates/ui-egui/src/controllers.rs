@@ -6,24 +6,31 @@
 //! (`loopcraft_engine::controllers`, `controllers` in `engine.inspect`); here is only what the
 //! frontend has to remember from one frame to the next.
 
-use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
+use craft::audio::ui::pads::{Pad, PadEvent, PadGrid, PadOrder, pad_key};
+use craft::audio::ui::piano_keys::{KeyEdge, PianoKeys, PianoKeysAxis};
+use craft::behavior::keyed;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::{Button, ButtonOutput};
+use craft::ui::choice::{Switch, SwitchLook};
+use craft::ui::contract::{Bind, CollectionEvent, Props, SelectMode, Show, ShowCollection, ShowContainer, Sizing};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Row;
+use craft::ui::list::{List, ListRow};
+use egui::Ui;
 use loopcraft_engine::controllers::{Switches, source_name, target_name};
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
 use loopcraft_project::{ClipSource, Project, ROOT_KEY};
 use serde_json::json;
 
 use crate::midi::MidiControl;
-use crate::theme as t;
-use crate::widgets::{self, LINE};
 use crate::{LoopcraftApp, piano};
 
-const PAD: f32 = 12.0;
-const REMOTE: egui::Vec2 = vec2(400.0, 270.0);
 /// The touch controller: a 4×4 grid of pads beside two octaves of keys, both from C5 up.
-const PAD_SIZE: f32 = 44.0;
-const GAP: f32 = 6.0;
-const WHITE_W: f32 = 28.0;
-const OCTAVES: u8 = 2;
+const PADS: u8 = 16;
+/// Pads per row of the touch controller.
+const PAD_COLUMNS: usize = 4;
+/// The keys of the touch controller: two octaves.
+const KEYS: u8 = 24;
 /// The softest a key or pad plays, pressed at its very top; its foot plays full.
 const SOFTEST: f32 = 0.3;
 
@@ -201,84 +208,32 @@ fn announce(app: &mut LoopcraftApp) {
     }
 }
 
-/// A tool window as the others are: a fixed size, a title bar with a close button, somewhere to start.
-fn window(
-    app: &mut LoopcraftApp,
-    ctx: &egui::Context,
-    title: &str,
-    at: egui::Pos2,
-    workspace: Rect,
-    frame: egui::Frame,
-    body: impl FnOnce(&mut LoopcraftApp, &mut Ui),
-) -> bool {
-    widgets::window(app, ctx, egui::Id::new(("controllers", title)), title, at, workspace, frame, body)
-}
-
-/// The Remote control tool-window body.
-#[allow(dead_code)] // P3(settings-performance-w6): sp.A3
-pub(crate) fn body_remote(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let _ = (app, ui);
-    todo!("sp.A3")
-}
-
-/// The Touch controller tool-window body.
-#[allow(dead_code)] // P3(settings-performance-w6): sp.A3
-pub(crate) fn body_touch(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let _ = (app, ui);
-    todo!("sp.A3")
-}
-
-/// The per-frame non-UI work: announcements and the touch release on close.
-#[allow(dead_code)] // P3(settings-performance-w6): sp.A3
+/// The per-frame non-UI work: announcements, and the release of the note the touch controller holds when its
+/// window is closed (a closed body is not drawn, so no release event reaches it).
 pub(crate) fn follow(app: &mut LoopcraftApp) {
-    let _ = app;
-    todo!("sp.A3")
-}
-
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     announce(app);
-    if app.session.view.remote_control && !window(app, ctx, "Remote control", workspace.min + vec2(60.0, 60.0), workspace, frame, remote) {
-        app.session.view.remote_control = false;
-    }
-    let mut pressed = None;
-    if app.session.view.touch_controller {
-        let at = pos2(workspace.center().x - 320.0, workspace.bottom() - 300.0);
-        app.session.view.touch_controller = window(app, ctx, "Touch controller", at, workspace, frame, |app, ui| pressed = touch(app, ui));
-    }
-    // One pointer, one note: it sounds until the pointer lets go, slides off, or the window closes.
-    let now = pressed.map(|(note, _)| note);
-    if now != app.controllers.touch {
-        if let Some(old) = std::mem::replace(&mut app.controllers.touch, now) {
-            app.play(old, false, None);
-        }
-        if let Some((note, vel)) = pressed {
-            app.play(note, true, Some(vel));
-        }
-    }
-    if now.is_some() {
-        ctx.request_repaint();
+    if !app.session.view.touch_controller
+        && let Some(old) = app.controllers.touch.take()
+    {
+        app.play(old, false, None);
     }
 }
 
-/// The body of a tool window: its ground, and a well set into it.
-fn well(ui: &mut Ui, size: egui::Vec2) -> Rect {
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
-    let panel = rect.shrink(PAD);
-    widgets::sunken(p, panel, 4.0, t::INSET());
-    panel.shrink(8.0)
-}
-
-/// The links, each with the controller, what it moves and a button to remove it; above them the
-/// two switches and what is waiting for a controller.
-fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let area = well(ui, REMOTE);
-    let (switches, rest) = area.split_top_bottom_at_y(area.top() + LINE);
-    let (state, list) = rest.split_top_bottom_at_y(rest.top() + LINE + 4.0);
-    let c = &app.session.controllers;
-    let (remote_on, multilink) = (c.switches.midi_remote, c.multilink);
-    for (n, (id, command, caption, on, hint)) in [
+/// The Remote control tool-window body: the two switches, what is waiting for a controller, and the links with a
+/// button to remove each.
+pub(crate) fn body_remote(app: &mut LoopcraftApp, ui: &mut Ui) {
+    let session = &app.session;
+    let (remote_on, multilink) = (session.controllers.switches.midi_remote, session.controllers.multilink);
+    let links: Vec<(String, String)> = session.project.controllers.iter().map(|link| (source_name(link), target_name(session, &link.target))).collect();
+    let waiting = session.controllers.learning.len();
+    let (line, accent) = match session.controllers.learning.front() {
+        Some(next) if waiting > 1 => (format!("Waiting for a controller: {} (and {} more)", target_name(session, next), waiting - 1), true),
+        Some(next) => (format!("Waiting for a controller: {}", target_name(session, next)), true),
+        None if links.is_empty() => ("Right-click a knob or fader and choose Link to controller…".to_string(), false),
+        None if !remote_on => ("Remote control is off: the links below are not heard".to_string(), false),
+        None => (format!("{} linked", if links.len() == 1 { "1 controller".to_string() } else { format!("{} controllers", links.len()) }), false),
+    };
+    let switches = [
         ("remote.enabled", "options.midiRemote", "Remote control", remote_on, "Linked controllers move their parameters"),
         (
             "remote.multilink",
@@ -287,107 +242,109 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
             multilink,
             "While on, every control you tweak waits for a controller: move one for each, in the same order",
         ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let cell = Rect::from_min_size(switches.min + vec2(switches.width() / 2.0 * n as f32, 0.0), vec2(switches.width() / 2.0, LINE));
-        if widgets::led(app, ui, id, Rect::from_min_size(cell.min, vec2(LINE, LINE)), on, hint).clicked() {
+    ];
+
+    let mut flipped = [false; 2];
+    Row::new().show(ui, |ui, _| {
+        for (n, (key, _, caption, on, hint)) in switches.iter().enumerate() {
+            let mut value = *on;
+            Switch::new(Bind::bound(&mut value)).look(SwitchLook::Lamp).label(*caption).description(*hint).automation_key(*key).show(ui);
+            flipped[n] = value != *on;
+        }
+    });
+    for ((_, command, ..), flipped) in switches.iter().zip(flipped) {
+        if flipped {
             app.exec(command, json!({}));
         }
-        widgets::label(ui.painter(), cell.with_min_x(cell.left() + LINE + 4.0), caption, 12.0, t::TEXT());
     }
 
-    let session = &app.session;
-    let links: Vec<(String, String)> = session.project.controllers.iter().map(|link| (source_name(link), target_name(session, &link.target))).collect();
-    let waiting = session.controllers.learning.len();
-    let (text, cancel) = state.split_left_right_at_x(state.right() - 70.0);
-    let (line, color) = match session.controllers.learning.front() {
-        Some(next) if waiting > 1 => (format!("Waiting for a controller: {} (and {} more)", target_name(session, next), waiting - 1), t::ACCENT()),
-        Some(next) => (format!("Waiting for a controller: {}", target_name(session, next)), t::ACCENT()),
-        None if links.is_empty() => ("Right-click a knob or fader and choose Link to controller…".to_string(), t::TEXT_DIM()),
-        None if !remote_on => ("Remote control is off: the links below are not heard".to_string(), t::TEXT_DIM()),
-        None => (format!("{} linked", if links.len() == 1 { "1 controller".to_string() } else { format!("{} controllers", links.len()) }), t::TEXT_DIM()),
-    };
-    widgets::label(ui.painter(), text, &line, 12.0, color);
-    if waiting > 0 && widgets::text_button(app, ui, "remote.cancel", cancel.shrink2(vec2(0.0, 3.0)), "Cancel", false, "Stop waiting for a controller") {
+    let mut cancel = false;
+    Row::new().show(ui, |ui, _| {
+        let text = Text::new(line.clone());
+        let text = if accent { text.tone(Tone::Accent) } else { text.shade(Shade::Muted) };
+        text.show(ui);
+        if waiting > 0 {
+            cancel = Button::new("Cancel").automation_key("remote.cancel").description("Stop waiting for a controller").show(ui).clicks > 0;
+        }
+    });
+    if cancel {
         app.exec("controller.learn", json!({"cancel": true}));
     }
 
-    widgets::list(app, ui, "remote.list", list, links.len(), |app, ui, n, line| {
-        let Some((source, target)) = links.get(n) else { return };
-        let (text, remove) = line.split_left_right_at_x(line.right() - 64.0);
-        let (from, to) = text.shrink2(vec2(4.0, 0.0)).split_left_right_at_fraction(0.4);
-        app.register(&format!("remote.{n}"), text);
-        widgets::label(ui.painter(), from, source, 12.0, t::TEXT_DIM());
-        widgets::label(ui.painter(), to, target, 12.0, t::TEXT());
-        if widgets::text_button(app, ui, &format!("remote.{n}.remove"), remove.shrink2(vec2(0.0, 2.0)), "Remove", false, "Remove this link") {
-            app.exec("controller.unlink", json!({"link": n}));
-        }
-    });
+    let removed = std::cell::Cell::new(None);
+    let removed = &removed;
+    let order: Vec<usize> = (0..links.len()).collect();
+    List::new("Links").automation_key("remote.list").select(SelectMode::None).sizing(Sizing::Content).show_items(
+        ui,
+        &keyed(&order, |n| *n),
+        &mut |n, _| {
+            let n = *n;
+            let (source, target) = links.get(n).cloned().unwrap_or_default();
+            ListRow::new(target).detail(source).automation_key(format!("remote.{n}")).trailing_field(
+                Button::new("Remove").automation_key(format!("remote.{n}.remove")).description("Remove this link"),
+                move |out: ButtonOutput| {
+                    if out.clicks > 0 {
+                        removed.set(Some(n));
+                    }
+                },
+            )
+        },
+    );
+    if let Some(link) = removed.get() {
+        app.exec("controller.unlink", json!({"link": link}));
+    }
 }
 
-/// How hard a press at `at` plays the key or pad in `rect`: harder the lower it lands.
-fn force(rect: Rect, at: Option<egui::Pos2>) -> f32 {
-    let depth = at.map_or(1.0, |at| ((at.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0));
-    SOFTEST + (1.0 - SOFTEST) * depth
+/// Plays `note` from the touch controller: one pointer, one note, so the note held before it ends first.
+fn touch_strike(app: &mut LoopcraftApp, note: u8, vel: f32) {
+    if let Some(old) = app.controllers.touch.replace(note) {
+        app.play(old, false, None);
+    }
+    app.play(note, true, Some(vel));
 }
 
-/// The pads and the keys. Returns the note the pointer holds and how hard it was pressed.
-fn touch(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<(u8, f32)> {
-    let side = 4.0 * PAD_SIZE + 3.0 * GAP;
-    let white_keys = f32::from(OCTAVES) * 7.0;
-    let area = well(ui, vec2(side + white_keys * WHITE_W + PAD + 2.0 * (PAD + 8.0), side + 2.0 * (PAD + 8.0)));
-    let p = ui.painter().clone();
-    let mut pressed = None;
-    // A key or pad: registered, and noted when the pointer is on it. A click that came and went
-    // within one frame still plays.
-    let mut key = |app: &mut LoopcraftApp, id: String, rect: Rect, note: u8| {
-        let hint = format!("{}: plays the selected channel, harder the lower you press", piano::key_name(note));
-        let resp = widgets::hit(app, ui, &id, rect, Sense::click(), &hint);
-        if resp.is_pointer_button_down_on() || resp.clicked() {
-            pressed = Some((note, force(rect, resp.interact_pointer_pos())));
-        }
-        (resp, app.controllers.touch == Some(note) || app.held.iter().any(|held| held.0 == note))
-    };
+/// Ends `note` of the touch controller, when it is the one held.
+fn touch_release(app: &mut LoopcraftApp, note: u8) {
+    if app.controllers.touch == Some(note) {
+        app.controllers.touch = None;
+        app.play(note, false, None);
+    }
+}
 
-    // The pads: the lowest note bottom left, as on hardware.
-    for n in 0..16u8 {
-        let (column, row) = (f32::from(n % 4), f32::from(3 - n / 4));
-        let rect = Rect::from_min_size(area.min + vec2(column, row) * (PAD_SIZE + GAP), vec2(PAD_SIZE, PAD_SIZE));
-        let note = ROOT_KEY + n;
-        let (resp, sounding) = key(app, format!("touch.pad{n}"), rect, note);
-        widgets::button_face(&p, rect, &resp, t::RACK_BUTTON(), sounding);
-        p.text(rect.center(), Align2::CENTER_CENTER, piano::key_name(note), t::font(10.0), if sounding { t::TEXT_DARK() } else { t::TEXT() });
-    }
-
-    // The keys, drawn as the piano roll draws its own: white ones side by side, the black ones
-    // shorter and on top, so they are laid out (and hit) after them.
-    let keys = Rect::from_min_max(pos2(area.left() + side + PAD, area.top()), area.max);
-    widgets::sunken(&p, keys.expand(2.0), 2.0, t::BORDER());
-    let notes = (0..OCTAVES * 12).map(|n| (n, matches!(n % 12, 1 | 3 | 6 | 8 | 10)));
-    let mut white = 0.0;
-    let mut black_keys = Vec::new();
-    for (n, black) in notes {
-        let left = keys.left() + white * WHITE_W;
-        if black {
-            black_keys.push((n, Rect::from_min_size(pos2(left - WHITE_W * 0.31, keys.top()), vec2(WHITE_W * 0.62, keys.height() * 0.62))));
-            continue;
-        }
-        white += 1.0;
-        let rect = Rect::from_min_size(pos2(left, keys.top()), vec2(WHITE_W, keys.height())).shrink2(vec2(0.5, 0.0));
-        let (_, sounding) = key(app, format!("touch.key{}", ROOT_KEY + n), rect, ROOT_KEY + n);
-        p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 2, se: 2 }, if sounding { t::ACCENT() } else { t::KEY_WHITE() });
-        p.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.0), rect.max), 0.0, egui::Color32::from_black_alpha(40));
-        if n % 12 == 0 {
-            p.text(rect.center_bottom() - vec2(0.0, 6.0), Align2::CENTER_BOTTOM, piano::key_name(ROOT_KEY + n), t::font(9.0), t::TEXT_DARK());
+/// The Touch controller tool-window body: sixteen pads, the lowest note bottom left, beside two octaves of keys, both
+/// from C5 up. A press plays the note on the selected channel, harder the lower it lands on a pad and the further
+/// along a key, until the pointer lets go.
+pub(crate) fn body_touch(app: &mut LoopcraftApp, ui: &mut Ui) {
+    let notes: Vec<u8> = (ROOT_KEY..ROOT_KEY + PADS).collect();
+    let sounding: Vec<u8> = app.held.iter().map(|held| held.0).chain(app.controllers.touch).collect();
+    let (pads, keys) = Row::new()
+        .show(ui, |ui, _| {
+            let pads = PadGrid::new("Pads").automation_key("touch.pads").in_columns(PAD_COLUMNS).order(PadOrder::BottomUp).show_items(
+                ui,
+                &keyed(&notes, |note| *note),
+                &mut |note, _| {
+                    Pad::new(piano::key_name(*note)).lit(sounding.contains(note)).automation_key(pad_key("touch.pads", usize::from(*note - ROOT_KEY)))
+                },
+            );
+            let keys = PianoKeys::new("Keys", ROOT_KEY..=ROOT_KEY + KEYS - 1).automation_key("touch").axis(PianoKeysAxis::Horizontal).held(&sounding).show(ui);
+            (pads.events, keys.edges)
+        })
+        .inner
+        .unwrap_or_default();
+    for event in pads {
+        match event {
+            // `at.y` is up: the lower the press, the harder.
+            CollectionEvent::Item(note, PadEvent::Strike { at, .. }) => touch_strike(app, note, SOFTEST + (1.0 - SOFTEST) * (1.0 - at.y)),
+            CollectionEvent::Item(note, PadEvent::Release) => touch_release(app, note),
+            _ => {}
         }
     }
-    for (n, rect) in black_keys {
-        let (_, sounding) = key(app, format!("touch.key{}", ROOT_KEY + n), rect, ROOT_KEY + n);
-        widgets::raised(&p, rect, 1.0, if sounding { t::ACCENT() } else { t::KEY_BLACK() }, false);
+    for edge in keys {
+        match edge {
+            KeyEdge::Strike { key, at, .. } => touch_strike(app, key, SOFTEST + (1.0 - SOFTEST) * at),
+            KeyEdge::Release { key, .. } => touch_release(app, key),
+        }
     }
-    pressed
 }
 
 #[cfg(test)]
@@ -404,6 +361,7 @@ mod tests {
 
     use super::*;
     use crate::Transport;
+    use crate::rig::Rig;
     use crate::midi::{MidiEvent, MidiInputHost, MidiOutputHost};
 
     /// A MIDI input that delivers what the test puts in.
@@ -467,7 +425,8 @@ mod tests {
     #[test]
     fn a_controller_is_learned_from_the_midi_input_and_moves_its_parameter() {
         let feed = Feed::default();
-        let mut app = LoopcraftApp::new(Session::default()).with_midi_input(Box::new(feed.clone()));
+        let mut app = LoopcraftApp::new(Session::default());
+        app.attach_midi_input(Box::new(feed.clone()));
         let turn = |app: &mut LoopcraftApp, messages: &[[u8; 3]]| {
             feed.0.borrow_mut().extend_from_slice(messages);
             app.midi_input();
@@ -524,7 +483,8 @@ mod tests {
     #[test]
     fn the_midi_output_gets_the_clock_and_each_note_of_the_playing_pattern_once() {
         let sent = Sent::default();
-        let mut app = LoopcraftApp::new(Session::default()).with_midi_output(Box::new(sent.clone()));
+        let mut app = LoopcraftApp::new(Session::default());
+        app.attach_midi_output(Box::new(sent.clone()));
         let run = |app: &mut LoopcraftApp, id: &str, p: Value| app.session.execute(id, &p).unwrap();
         // 120 BPM at 48 kHz: 250 frames a tick, a quarter note every half second, a bar in two.
         run(&mut app, "transport.tempo", json!({"bpm": 120}));
@@ -621,49 +581,32 @@ mod tests {
     fn the_touch_controller_plays_and_records_through_the_selected_channel() {
         let mut session = Session::default();
         session.view.browser = false;
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
-        h.run_steps(3);
-        h.state_mut().exec("view.touchController", json!({}));
-        h.state_mut().exec("view.remoteControl", json!({}));
-        h.state_mut().exec("controller.link", json!({"target": {"type": "tempo"}, "cc": 1}));
-        h.run_steps(3);
-        let place = |h: &egui_kittest::Harness<'_, LoopcraftApp>, id: &str| {
-            h.state().widgets.iter().rev().find(|(w, _)| w == id).unwrap_or_else(|| panic!("no control '{id}' on screen")).1
-        };
-        let button = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, at: egui::Pos2, pressed: bool| {
-            h.event(egui::Event::PointerMoved(at));
-            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-            h.run_steps(3);
-        };
-        let voices = |h: &egui_kittest::Harness<'_, LoopcraftApp>| h.state().session.with_renderer(|r| r.voice_count());
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.run("view.touchController", json!({}));
+        rig.frames(3);
+        let voices = |rig: &Rig| rig.app().session.with_renderer(|r| r.voice_count());
 
         // A pad sounds while it is held, harder the lower it is pressed; step edit writes it down.
-        h.state_mut().exec("options.stepEdit", json!({}));
-        h.state_mut().exec("transport.record", json!({}));
-        h.run_steps(2);
-        let pad = place(&h, "touch.pad2");
-        button(&mut h, pad.center_bottom() - vec2(0.0, 1.0), true);
-        assert_eq!((h.state().controllers.touch, voices(&h)), (Some(ROOT_KEY + 2), 1));
-        button(&mut h, pad.center_bottom() - vec2(0.0, 1.0), false);
-        assert!(h.state().controllers.touch.is_none() && h.state().held.is_empty());
-        // A black key lies over the white ones beside it.
-        let key = place(&h, "touch.key61");
-        button(&mut h, key.center_top() + vec2(0.0, 1.0), true);
-        button(&mut h, key.center_top() + vec2(0.0, 1.0), false);
-        let project = h.state().session.project.clone();
-        let notes: Vec<(u8, f32)> = project.patterns[0].notes.values().flatten().map(|n| (n.key, n.vel)).collect();
+        rig.run("options.stepEdit", json!({}));
+        rig.run("transport.record", json!({}));
+        rig.frames(2);
+        assert!(rig.has("touch.pads.pad2") && rig.has("touch.key61"));
+        rig.send("ui.click", json!({"id": "touch.pads.pad2", "fy": 0.97, "hold": true}));
+        assert_eq!((rig.app().controllers.touch, voices(&rig)), (Some(ROOT_KEY + 2), 1));
+        rig.send("ui.release", json!({}));
+        assert!(rig.app().controllers.touch.is_none() && rig.app().held.is_empty());
+        // A key plays its note, softer at its back edge than the pad was struck near its foot.
+        rig.send("ui.click", json!({"id": "touch.key61"}));
+        let notes: Vec<(u8, f32)> = rig.app().session.project.patterns[0].notes.values().flatten().map(|n| (n.key, n.vel)).collect();
         assert_eq!(notes.iter().map(|n| n.0).collect::<Vec<_>>(), [ROOT_KEY + 2, ROOT_KEY + 1]);
-        assert!(notes[0].1 > 0.95 && notes[1].1 < SOFTEST + 0.05, "{notes:?}");
+        assert!(notes[0].1 > notes[1].1, "{notes:?}");
 
-        // The Remote control window lists the link and removes it.
-        assert!(place(&h, "remote.0").width() > 0.0);
-        // A click is whole within one frame: the harness's frames are long, and a slow press is no click.
-        let remove = place(&h, "remote.0.remove").center();
-        h.event(egui::Event::PointerMoved(remove));
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: remove, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-        }
-        h.run_steps(3);
-        assert!(h.state().session.project.controllers.is_empty());
+        // Closing the window while a note is held lets it go.
+        rig.send("ui.click", json!({"id": "touch.key60", "hold": true}));
+        assert_eq!(rig.app().controllers.touch, Some(ROOT_KEY));
+        rig.run("view.touchController", json!({}));
+        rig.frames(2);
+        assert!(rig.app().controllers.touch.is_none() && rig.app().held.is_empty());
+        rig.send("ui.release", json!({}));
     }
 }

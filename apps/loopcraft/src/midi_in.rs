@@ -19,7 +19,7 @@ use midir::{Ignore, MidiInput, MidiInputConnection};
 
 struct MidiInbox {
     /// Woken when something arrives: the window may be idle.
-    wake: craft::host::Wake, // P3(settings-performance-w6): sp.A5
+    wake: craft::host::Wake,
     tx: Sender<(Arc<str>, MidiEvent)>,
     rx: Receiver<(Arc<str>, MidiEvent)>,
 }
@@ -43,7 +43,7 @@ fn client() -> Result<MidiInput, String> {
 impl MidiInbox {
     fn new(wake: craft::host::Wake) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { wake, tx, rx } // P3(settings-performance-w6): sp.A5
+        Self { wake, tx, rx }
     }
 
     /// Build the callback registered with midir. Each port owns its wake throttle and name.
