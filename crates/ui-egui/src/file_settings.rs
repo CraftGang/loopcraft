@@ -211,7 +211,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("browser.removeFolder", json!({"path": path}));
     }
     if ask.add_folder {
-        app.pick(FileDialog::ExportFolder, Then::Run("browser.addFolder", json!({})));
+        app.pick(FileDialog::ExportFolder, Then::Run("browser.addFolder", json!({}), false));
     }
     if let Some(name) = ask.restore {
         app.invoke_with("file.restoreBackup", json!({"name": name}));

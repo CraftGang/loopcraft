@@ -195,6 +195,21 @@ impl Desk {
         write_back(app, &before, &opened_before, room);
     }
 
+    /// The control channel's dock methods (`ui.dock.apply`): the framework's method over the desk's
+    /// workspace and specs, then what it changed written back to the view as a drag's change is
+    /// (`write_back`), so `session.view` stays the one carrier of what floats and is open. `None`
+    /// for a method that is not a dock method.
+    pub(crate) fn dock_method(app: &mut LoopcraftApp, method: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
+        let before = states(&app.desk.workspace);
+        let opened_before: Vec<Panel> = app.desk.workspace.layout().panels().into_iter().copied().collect();
+        let result = craft::automation::dock::dock_method(Arc::make_mut(&mut app.desk.workspace), &*app.desk.specs, false, method, params)?;
+        // Before the dock first shows there is no room to write frames back from; its first pass does.
+        if let Some(room) = app.desk.room {
+            write_back(app, &before, &opened_before, room);
+        }
+        Some(result)
+    }
+
     /// Whether `panel` is open, docked or floating.
     pub(crate) fn is_open(&self, panel: Panel) -> bool {
         self.workspace.layout().contains(&panel)
