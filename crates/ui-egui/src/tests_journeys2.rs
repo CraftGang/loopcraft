@@ -1371,6 +1371,7 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
 #[test]
 fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     use crate::Panel;
+    crate::tests_journeys::diag_panics();
     let dir = crate::rig::sandbox("journey19");
     let mut session = loopcraft_engine::Session::default();
     session.execute("file.openDemo", &json!({})).unwrap();

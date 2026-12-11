@@ -23,6 +23,7 @@ pub(super) fn start(name: &str, setup: impl FnOnce(&mut Session)) -> (Rig, std::
 
 /// As [`start`], the app set up as its host would (`with_custom_chrome`).
 pub(super) fn start_with(name: &str, setup: impl FnOnce(&mut Session), host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> (Rig, std::path::PathBuf) {
+    diag_panics();
     let dir = sandbox(name);
     std::fs::create_dir_all(dir.join("sounds")).unwrap();
     let mut session = Session::default();
@@ -32,6 +33,24 @@ pub(super) fn start_with(name: &str, setup: impl FnOnce(&mut Session), host: imp
     session.view.browser = false;
     setup(&mut session);
     (Rig::hosted(session, PACE, host), dir)
+}
+
+/// DIAG: a panic's message written straight to stderr, past the test harness's capture, so it
+/// survives a later abort of the test binary.
+pub(super) fn diag_panics() {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let thread = std::thread::current();
+            let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_string();
+            let message = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+            let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+            let line = format!("DIAG {test}: panicked at {at}: {}\n", message.replace('\n', " | "));
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+            previous(info);
+        }));
+    });
 }
 
 /// The answer of the next file dialog the app opens: `path`, as the user would pick it (a save
