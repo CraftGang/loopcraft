@@ -198,14 +198,14 @@ pub const CORE: &[Command] = &[
         "track, name?, muted?, color? (#rrggbb), locked? (to the content it holds), height? (points, 16–280, or small, normal, large)",
         playlist_track,
     ),
-    cmd(
+    gesture_relative(cmd(
         "playlist.trackHeight",
         "Track height",
         "",
         "",
-        "height (points, 16–280, or small, normal, large), track? (every track when omitted)",
+        "height? (points, 16–280, or small, normal, large), notches? (whole steps of 6 points from the height, or from each track's own; under a drag key, the total since the drag began), track? (every track when omitted)",
         playlist_track_height,
-    ),
+    )),
     cmd("playlist.resetEmptyTracks", "Reset empty playlist tracks", "Tools/Reset empty playlist tracks", "", "", playlist_reset_empty),
     cmd(
         "automation.add",
@@ -874,16 +874,34 @@ fn track_height(p: &Value) -> Result<Option<f32>> {
     points.map(|h| Some(h.clamp(TRACK_HEIGHT.0, TRACK_HEIGHT.1))).ok_or_else(bad)
 }
 
+/// What a notch of Alt+wheel adds to a track's height, in points.
+const HEIGHT_NOTCH: f32 = 6.0;
+
 fn playlist_track_height(s: &mut Session, p: &Value) -> Result<Value> {
-    let tall = track_height(p)?.ok_or_else(|| Error::BadParam("'height' is required".into()))?;
+    let tall = track_height(p)?;
+    let notches = match p.get("notches") {
+        None => None,
+        Some(n) => Some(n.as_f64().filter(|n| n.is_finite()).ok_or_else(|| Error::BadParam(format!("notches {n} is not a number")))?.trunc() as f32),
+    };
+    if tall.is_none() && notches.is_none() {
+        return Err(Error::BadParam("'height' or 'notches' is required".into()));
+    }
+    // A turn's notches count from each track's own height, which under the turn's drag key is the
+    // height the turn found it at.
+    let to = |own: f32| (tall.unwrap_or(own) + HEIGHT_NOTCH * notches.unwrap_or(0.0)).clamp(TRACK_HEIGHT.0, TRACK_HEIGHT.1);
     let tracks = &mut s.edit().tracks;
     if p.get("track").is_some() {
         let i = need(p, "track")? as usize;
-        tracks.get_mut(i).ok_or_else(|| missing("track", i))?.height = tall;
-    } else {
-        tracks.iter_mut().for_each(|track| track.height = tall);
+        let track = tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
+        track.height = to(track.height);
+        return Ok(json!({"height": track.height}));
     }
-    Ok(json!({"height": tall}))
+    tracks.iter_mut().for_each(|track| track.height = to(track.height));
+    match (tall, notches) {
+        // Every track at one height.
+        (Some(tall), None) => Ok(json!({"height": tall})),
+        _ => Ok(json!({"heights": tracks.iter().map(|track| track.height).collect::<Vec<_>>()})),
+    }
 }
 
 // ---- mixer ----
