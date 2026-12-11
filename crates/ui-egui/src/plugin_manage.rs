@@ -127,9 +127,8 @@ fn built_ins(app: &mut LoopcraftApp, ui: &mut Ui) {
             })
             .collect(),
     );
-    let out = list("Built-in plugins", "Built-in (★ listed first)")
-        .automation_key("plugins.list")
-        .show_items(ui, &lines, &mut |key, icx| row(&lines.0[*key], icx));
+    let out =
+        list("Built-in plugins", "Built-in (★ listed first)").automation_key("plugins.list").show_items(ui, &lines, &mut |key, icx| row(&lines.0[*key], icx));
     toggles(app, &out.events, |n| PluginKind::ALL.get(n).map(|kind| ("kind", json!(kind.id()))));
 }
 

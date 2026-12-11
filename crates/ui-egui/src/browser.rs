@@ -21,8 +21,8 @@ use craft::i18n::{TimePrecision, utc_stamp};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
-    Bind, CollectionEvent, LeadSource, ListDrag, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SizeLimits, Sizing, Tracked, Trigger,
-    bind_tracked,
+    Bind, CollectionEvent, LeadSource, ListDrag, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SizeLimits, Sizing, Tracked,
+    Trigger, bind_tracked,
 };
 use craft::ui::display::Text;
 use craft::ui::docking::PanelSpec;
@@ -109,10 +109,8 @@ const STAR: TrailingPart = TrailingPart::new(0);
 
 /// The dock spec of the browser panel: least width 150.
 pub(crate) fn spec() -> PanelSpec {
-
     PanelSpec::new("Browser").limits(SizeLimits::at_least(vec2(LEAST_WIDTH, 0.0)))
 }
-
 
 /// The tone of a section's glyphs: the closest semantic tone to the colour production gave it.
 fn tone(section: Section) -> Tone {
@@ -351,11 +349,14 @@ fn details(app: &LoopcraftApp, ui: &mut Ui) {
     let Some(about) = &app.browser.about else { return };
     let title = Path::new(&about.path).file_stem().and_then(|stem| stem.to_str()).unwrap_or(&about.path).to_string();
     let lines = [("Title", title.as_str()), ("Date", about.date.as_str()), ("Size", about.size.as_str()), ("Path", about.path.as_str())];
-    let _ = FieldGroup::new("Selected file").tooltip("The selected file: its title, date, size and where it is").automation_key("browser.about").show(ui, |ui, _| {
-        for (label, value) in lines {
-            let _ = Field::new(label).value(value).show(ui, |_, _| {});
-        }
-    });
+    let _ = FieldGroup::new("Selected file").tooltip("The selected file: its title, date, size and where it is").automation_key("browser.about").show(
+        ui,
+        |ui, _| {
+            for (label, value) in lines {
+                let _ = Field::new(label).value(value).show(ui, |_, _| {});
+            }
+        },
+    );
 }
 
 /// What the panel over the footer says about the row `cursor` of `tree`: the file's facts, or
@@ -550,7 +551,13 @@ mod tests {
         // A click gives the tree the keys (and closes the section clicked). Up and Down walk the
         // rows; Right and Left open and close a folder.
         rig.click("browser.folder.project");
-        let at = |rig: &Rig| (rig.app().browser.cursor.clone().unwrap_or_default(), rig.app().browser.closed.contains(&"project"), rig.app().browser.closed.contains(&"patterns"));
+        let at = |rig: &Rig| {
+            (
+                rig.app().browser.cursor.clone().unwrap_or_default(),
+                rig.app().browser.closed.contains(&"project"),
+                rig.app().browser.closed.contains(&"patterns"),
+            )
+        };
         assert_eq!(at(&rig), ("browser.folder.project".to_string(), true, false));
         for (key, cursor, project, patterns) in [
             ("ArrowRight", "browser.folder.project", false, false),
@@ -570,7 +577,9 @@ mod tests {
         // A tenth of a second of 16-bit mono, for the drags further down.
         let (rate, frames) = (48_000u32, 4_800u32);
         let mut wav = [&b"RIFF"[..], &(36 + frames * 2).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &1u16.to_le_bytes()].concat();
-        wav.extend([&rate.to_le_bytes()[..], &(rate * 2).to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &(frames * 2).to_le_bytes()].concat());
+        wav.extend(
+            [&rate.to_le_bytes()[..], &(rate * 2).to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &(frames * 2).to_le_bytes()].concat(),
+        );
         wav.extend((0..frames).flat_map(|i| (((i as f32 * 0.05).sin() * 9000.0) as i16).to_le_bytes()));
         for name in ["Boom.wav", "Tick.wav"] {
             std::fs::write(dir.join(name), &wav).unwrap();

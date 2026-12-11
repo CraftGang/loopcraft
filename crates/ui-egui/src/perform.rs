@@ -38,8 +38,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut asked: Vec<(&'static str, Value)> = Vec::new();
 
     // The bar.
-    let quantize_entries: Vec<Entry<Quantize>> =
-        Quantize::ALL.iter().enumerate().map(|(i, q)| Entry::new(*q, q.label()).key(i.to_string())).collect();
+    let quantize_entries: Vec<Entry<Quantize>> = Quantize::ALL.iter().enumerate().map(|(i, q)| Entry::new(*q, q.label()).key(i.to_string())).collect();
     let channel_entries: Vec<Entry<u8>> = (0..=16u8)
         .map(|channel| {
             let label = if channel == 0 { "MIDI pads: off".to_string() } else { format!("MIDI pads: ch {channel}") };
@@ -130,7 +129,10 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
                         };
                         Some(LauncherSlot {
                             key: clip,
-                            hint: format!("{name}: press to launch it at the next line, let go to stop it if it is a gate clip; right-click for its launch mode").into(),
+                            hint: format!(
+                                "{name}: press to launch it at the next line, let go to stop it if it is a gate clip; right-click for its launch mode"
+                            )
+                            .into(),
                             name: name.into(),
                             mode: mode.label().into(),
                             color: Srgba::from(Rgba::rgb(rgb[0], rgb[1], rgb[2])),

@@ -11,8 +11,8 @@ use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarKind, StatusMessage};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, CollectionResponse, ColumnSpec, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, Sizing,
+    ActivateOn, Bind, CollectionEvent, CollectionResponse, ColumnSpec, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -242,15 +242,17 @@ fn entries(ui: &mut Ui, entries: &VecDeque<Entry>, picked: Option<usize>, reveal
     let key_of = |n: usize| count.checked_sub(n + 1);
     let reveal = revealing.and_then(|key| key.strip_prefix("scripts.")).and_then(|n| n.parse::<usize>().ok()).and_then(key_of);
     let selection = picked.and_then(key_of).map(Selection::single).unwrap_or_default();
-    let list = List::<usize>::new("Lines run")
+    let mut list = List::<usize>::new("Lines run")
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
         .header(false)
         .columns(columns)
         .selection(Bind::given(selection))
         .empty("Nothing has run yet. Run a line above, a script from Tools > Scripts, or record a macro there.")
-        .reveal(reveal)
         .automation_key("scripts.list");
+    if let Some(key) = reveal {
+        list = list.reveal(key);
+    }
     list.show_items(ui, &source, &mut |key, icx| {
         let n = count.saturating_sub(key + 1);
         let Some(entry) = entries.get(*key) else { return ListRow::new("") };

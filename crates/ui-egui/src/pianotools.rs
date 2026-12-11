@@ -306,10 +306,9 @@ fn rows(tool: &Tool) -> Vec<Param> {
                     ParamKind::choice(names.iter().map(|name| option(name, piano::title(name))).collect(), names.first().map(|name| name.to_string()))
                 }
                 Input::Switch => ParamKind::bool(false),
-                Input::Maybe => ParamKind::choice(
-                    vec![option("keep", "Keep".into()), option("on", "On".into()), option("off", "Off".into())],
-                    Some("keep".to_string()),
-                ),
+                Input::Maybe => {
+                    ParamKind::choice(vec![option("keep", "Keep".into()), option("on", "On".into()), option("off", "Off".into())], Some("keep".to_string()))
+                }
                 Input::Fixed => return None,
             };
             Some(Param::new(*key, *caption, kind))
@@ -384,7 +383,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
     app.session.view.piano.dialog = Some(Dialog { params: params.clone(), ..shown });
     let Some(params) = filed else { return };
     // A command that refuses its parameters keeps the dialog open on the reason (in the status).
-    let done = if on_clips(tool) { app.clip_command(tool.command, Value::Object(params)).is_some() } else { app.note_tool(tool.command, Value::Object(params)) };
+    let done =
+        if on_clips(tool) { app.clip_command(tool.command, Value::Object(params)).is_some() } else { app.note_tool(tool.command, Value::Object(params)) };
     let answer = if done { Ok(()) } else { Err(Label::from(app.status.clone())) };
     if let Some(form) = app.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
         form.answer_ok(answer);

@@ -12,9 +12,9 @@ use egui::Ui;
 use loopcraft_engine::midiio::{Dialog, Mode, Patterns, Split};
 use serde_json::json;
 
+use crate::LoopcraftApp;
 use crate::export::{lamp, pick};
 use crate::widgets;
-use crate::LoopcraftApp;
 
 /// Opens the dialog on the MIDI file at `path`: set to make a project of it when the open one is
 /// untouched, to add it otherwise. A file that cannot be read says why in the hint bar.
@@ -29,10 +29,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let Some(mut dialog) = app.session.view.midi_import.clone() else { return };
     let split = dialog.options.split;
     let mut open = true;
-    let buttons = [
-        FooterButton::new("Cancel", DialogRole::Cancel).key("cancel"),
-        FooterButton::new("Import", DialogRole::Accept).key("go").stays_open(true),
-    ];
+    let buttons = [FooterButton::new("Cancel", DialogRole::Cancel).key("cancel"), FooterButton::new("Import", DialogRole::Accept).key("go").stays_open(true)];
     let shown = widgets::tool_window("midiImport", "Import MIDI file", &mut open).buttons(buttons).show(ui, |ui, _| body(ui, &mut dialog));
     if !open || (shown.picked == Some(1) && import(app, &dialog)) {
         app.session.view.midi_import = None;
@@ -62,7 +59,8 @@ fn body(ui: &mut Ui, dialog: &mut Dialog) {
     Text::new(dialog.summary.clone()).shade(Shade::Faint).show(ui);
     let (o, parts) = (&mut dialog.options, &dialog.parts);
     FieldGroup::new("Import options").show(ui, |ui, _| {
-        let modes = [(Mode::NewProject, "new", "New project"), (Mode::AppendChannels, "append", "Add to project"), (Mode::IntoPattern, "pattern", "Into pattern")];
+        let modes =
+            [(Mode::NewProject, "new", "New project"), (Mode::AppendChannels, "append", "Add to project"), (Mode::IntoPattern, "pattern", "Into pattern")];
         let hint = "A project of its own, channels and clips added to this one, or notes for the selected channel in the selected pattern";
         pick(ui, "midiImport", "mode", "Import as", &mut o.mode, &modes, hint, true);
         let arranged = o.mode != Mode::IntoPattern;
@@ -73,7 +71,8 @@ fn body(ui: &mut Ui, dialog: &mut Dialog) {
             (Some(Split::ByChannel), "channel", "By channel"),
             (Some(Split::Single), "single", "Merged"),
         ];
-        let hint = "What becomes a channel: each track of the file, each MIDI channel, or all of it. Auto goes by track, and by channel for a file of one track";
+        let hint =
+            "What becomes a channel: each track of the file, each MIDI channel, or all of it. Auto goes by track, and by channel for a file of one track";
         pick(ui, "midiImport", "split", "Channels", &mut o.split, &splits, hint, true);
 
         // (A count of bars that is none of these, set by a command, lights none of them.)

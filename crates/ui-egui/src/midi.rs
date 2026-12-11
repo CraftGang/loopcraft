@@ -193,5 +193,4 @@ mod tests {
         assert_eq!((control(&[0xB0, 64, 63]).pedal(), control(&[0xB0, 64, 0]).pedal()), (Some(false), Some(false)));
         assert_eq!((control(&[0xB0, 1, 127]).pedal(), control(&[0xE0, 0, 64]).pedal()), (None, None));
     }
-
 }

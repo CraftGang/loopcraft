@@ -6,7 +6,9 @@ use std::borrow::Cow;
 
 use craft::behavior::{DisplayOrder, EditEvent, ItemSource, Selection, SelectionChange};
 use craft::theme::Srgba;
-use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{
+    ActivateOn, Bind, CollectionEvent, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger,
+};
 use craft::ui::list::{List, ListRow};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::PopupList;
@@ -75,7 +77,6 @@ pub fn picker(app: &mut LoopcraftApp, ui: &mut Ui, opener: &Response) {
     let current = app.session.pattern;
     let list = opener.id.with("pattern.picker.list");
     let shown = PopupList::new("Patterns", Bind::kept()).overlay(|overlay| overlay.opened_by(opener, Trigger::Click)).list(list).show(ui, |ui, _| {
-
         let out = List::<usize>::new("Patterns")
             .id(list)
             .select(SelectMode::Single)

@@ -22,11 +22,7 @@ pub(super) fn start(name: &str, setup: impl FnOnce(&mut Session)) -> (Rig, std::
 }
 
 /// As [`start`], the app set up as its host would (`with_custom_chrome`).
-pub(super) fn start_with(
-    name: &str,
-    setup: impl FnOnce(&mut Session),
-    host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static,
-) -> (Rig, std::path::PathBuf) {
+pub(super) fn start_with(name: &str, setup: impl FnOnce(&mut Session), host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> (Rig, std::path::PathBuf) {
     let dir = sandbox(name);
     std::fs::create_dir_all(dir.join("sounds")).unwrap();
     let mut session = Session::default();

@@ -110,8 +110,7 @@ pub(crate) fn pick<T>(ui: &mut Ui, prefix: &str, key: &str, caption: &str, value
 where
     T: Clone + PartialEq + Send + Sync + 'static,
 {
-    let entries: Vec<Entry<T>> =
-        choices.iter().map(|(choice, id, name)| Entry::new(choice.clone(), *name).full_key(format!("{prefix}.{key}.{id}"))).collect();
+    let entries: Vec<Entry<T>> = choices.iter().map(|(choice, id, name)| Entry::new(choice.clone(), *name).full_key(format!("{prefix}.{key}.{id}"))).collect();
     Field::new(caption).id_salt(key).enabled(applies).show(ui, |ui, _| {
         Segmented::new(caption, Bind::bound(&mut *value), &entries).look(SegmentedLook::Buttons).description(hint).show(ui);
     });
@@ -120,12 +119,7 @@ where
 /// One on/off row: a caption and a lamp keyed `<prefix>.<key>`.
 pub(crate) fn lamp(ui: &mut Ui, prefix: &str, key: &str, caption: &str, value: &mut bool, hint: &str, applies: bool) {
     Field::new(caption).id_salt(key).enabled(applies).show(ui, |ui, _| {
-        Switch::new(Bind::bound(&mut *value))
-            .look(SwitchLook::Lamp)
-            .label(caption)
-            .automation_key(format!("{prefix}.{key}"))
-            .description(hint)
-            .show(ui);
+        Switch::new(Bind::bound(&mut *value)).look(SwitchLook::Lamp).label(caption).automation_key(format!("{prefix}.{key}")).description(hint).show(ui);
     });
 }
 
@@ -156,8 +150,13 @@ fn estimate(app: &LoopcraftApp, o: &RenderOptions) -> Result<String, &'static st
 /// The dialog's rows; what is clicked is applied to `o`.
 fn body(ui: &mut Ui, o: &mut RenderOptions, estimate: &Result<String, &'static str>) {
     FieldGroup::new("Export options").show(ui, |ui, _| {
-        let formats =
-            [(Format::Wav, "wav", "WAV"), (Format::Flac, "flac", "FLAC"), (Format::Mp3, "mp3", "MP3"), (Format::Ogg, "ogg", "OGG"), (Format::Midi, "midi", "MIDI")];
+        let formats = [
+            (Format::Wav, "wav", "WAV"),
+            (Format::Flac, "flac", "FLAC"),
+            (Format::Mp3, "mp3", "MP3"),
+            (Format::Ogg, "ogg", "OGG"),
+            (Format::Midi, "midi", "MIDI"),
+        ];
         let hint = "WAV and FLAC hold the sound exactly, MP3 and OGG a small copy of it, a MIDI file the notes";
         pick(ui, "export", "format", "Format", &mut o.format, &formats, hint, true);
         let (audio, mp3) = (o.format != Format::Midi, o.format == Format::Mp3);

@@ -220,7 +220,6 @@ pub(crate) fn format_shortcut(modifiers: Modifiers, key: egui::Key) -> String {
 }
 
 impl LoopcraftApp {
-
     /// Before the frame: the input requests at the front of the queue start in the frame about to
     /// run. One that waits for its control to be revealed, and everything behind a held request,
     /// stays for [`Self::serve_control`], so requests run in the order they came.

@@ -274,22 +274,18 @@ pub(crate) fn body_remote(app: &mut LoopcraftApp, ui: &mut Ui) {
     let removed = std::cell::Cell::new(None);
     let removed = &removed;
     let order: Vec<usize> = (0..links.len()).collect();
-    List::new("Links").automation_key("remote.list").select(SelectMode::None).sizing(Sizing::Content).show_items(
-        ui,
-        &keyed(&order, |n| *n),
-        &mut |n, _| {
-            let n = *n;
-            let (source, target) = links.get(n).cloned().unwrap_or_default();
-            ListRow::new(target).detail(source).automation_key(format!("remote.{n}")).trailing_field(
-                Button::new("Remove").automation_key(format!("remote.{n}.remove")).description("Remove this link"),
-                move |out: ButtonOutput| {
-                    if out.clicks > 0 {
-                        removed.set(Some(n));
-                    }
-                },
-            )
-        },
-    );
+    List::new("Links").automation_key("remote.list").select(SelectMode::None).sizing(Sizing::Content).show_items(ui, &keyed(&order, |n| *n), &mut |n, _| {
+        let n = *n;
+        let (source, target) = links.get(n).cloned().unwrap_or_default();
+        ListRow::new(target).detail(source).automation_key(format!("remote.{n}")).trailing_field(
+            Button::new("Remove").automation_key(format!("remote.{n}.remove")).description("Remove this link"),
+            move |out: ButtonOutput| {
+                if out.clicks > 0 {
+                    removed.set(Some(n));
+                }
+            },
+        )
+    });
     if let Some(link) = removed.get() {
         app.exec("controller.unlink", json!({"link": link}));
     }
@@ -343,6 +339,7 @@ pub(crate) fn body_touch(app: &mut LoopcraftApp, ui: &mut Ui) {
         match edge {
             KeyEdge::Strike { key, at, .. } => touch_strike(app, key, SOFTEST + (1.0 - SOFTEST) * at),
             KeyEdge::Release { key, .. } => touch_release(app, key),
+            _ => {}
         }
     }
 }
@@ -361,8 +358,8 @@ mod tests {
 
     use super::*;
     use crate::Transport;
-    use crate::rig::Rig;
     use crate::midi::{MidiEvent, MidiInputHost, MidiOutputHost};
+    use crate::rig::Rig;
 
     /// A MIDI input that delivers what the test puts in.
     #[derive(Clone, Default)]

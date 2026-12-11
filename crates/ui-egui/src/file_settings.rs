@@ -189,10 +189,8 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
                 .activate(ActivateOn::Click)
                 .show_items(ui, &Rows(saved.len()), &mut |key, _| {
                     let Some(backup) = saved.get(*key) else { return ListRow::new("") };
-                    let when = backup
-                        .saved
-                        .split_once(' ')
-                        .map_or_else(|| backup.saved.clone(), |(date, time)| format!("{date}  {} UTC", time.replace('-', ":")));
+                    let when =
+                        backup.saved.split_once(' ').map_or_else(|| backup.saved.clone(), |(date, time)| format!("{date}  {} UTC", time.replace('-', ":")));
                     ListRow::new(backup.project.clone()).trailing(when).automation_key(format!("files.backup{key}"))
                 });
             for event in out.events {
