@@ -211,11 +211,10 @@ another in force from its tick on, which is always a bar line of the signature b
 After any of these, and after a change of the project's signature, the later signature markers
 keep their tick while it is still a bar line and else move on to the next one. The lane's controls
 are `playlist.tempoLane` (the key in the tool strip), `playlist.tempo` (right-click:
-`playlist.tempo.menu.signature`, `.tempo`, `.edit`), `playlist.tempo.signature` (the project's own,
-fixed at the start of the song: no drag; click it, or double-click it to type a signature) and
-`playlist.tempo.signature.marker.<i>` (the `<i>`th signature marker: drag it along the lane to move
-it by bars, double-click it to type a signature, right-click: `playlist.tempo.signature.menu.edit`,
-`.delete`).
+`playlist.tempo.menu.signature`, `.tempo`, `.edit`), `playlist.tempo.signature.marker.18446744073709551615`
+(the project's own, fixed at the start of the song) and `playlist.tempo.signature.marker.<marker>` (drag it
+along the lane to move it by bars, double-click it to type a signature, right-click:
+`playlist.tempo.signature.menu.edit`, `.delete`).
 
 ### Performance mode
 
