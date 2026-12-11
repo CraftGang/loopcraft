@@ -1212,19 +1212,33 @@ impl LoopcraftApp {
     /// The desk's body: the dock with its panels, then the tool windows, the render strip and the
     /// dialogs over it. Every pass of the root window.
     fn desk_body(&mut self, ui: &mut egui::Ui) {
+        #[cfg(test)]
+        tests_stack::diag_probe("desk_body");
         dock::Desk::show(self, ui);
         export::show(self, ui);
         midiimport::show(self, ui);
+        #[cfg(test)]
+        tests_stack::diag_probe("desk_body before pickers");
         pickers::show(self, ui);
         workspace::show(self, ui);
+        #[cfg(test)]
+        tests_stack::diag_probe("desk_body before composer");
         composer::show(self, ui);
         pianotools::show(self, ui);
+        #[cfg(test)]
+        tests_stack::diag_probe("desk_body before audioedit");
         audioedit::show(self, ui);
+        #[cfg(test)]
+        tests_stack::diag_probe("desk_body before autoedit");
         autoedit::show(self, ui);
         welcome::show(self, ui);
         jobs::show(self, ui);
+        #[cfg(test)]
+        tests_stack::diag_probe("desk_body before dialogs");
         // Also runs the updater, and sends the close and the link it asks for.
         dialogs::show(self, ui);
+        #[cfg(test)]
+        tests_stack::diag_probe("desk_body before settle");
         // Last: the desk reads this pass's front-to-back report of the floating windows, which
         // must follow every window above, and resolves Escape, closing the unfocused editors and
         // the window keys' toggles from it.
@@ -1234,6 +1248,8 @@ impl LoopcraftApp {
     /// One pass of the root window: the typing keyboard, then the window shell with the desk bar
     /// (the title bar under custom chrome, else the options bar) over the desk.
     fn frame(&mut self, ui: &mut egui::Ui) {
+        #[cfg(test)]
+        tests_stack::diag_probe("frame");
         self.typing_keyboard(ui.ctx());
         let chrome = self.chrome;
         let shown = AppShell::new(WindowKey::main())

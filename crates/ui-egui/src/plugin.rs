@@ -138,6 +138,8 @@ pub(crate) fn editor_body(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTar
         return installed(app, ui, &tag, hosted);
     }
     let _ = Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("plugin editor_body stack");
         presets(app, ui, place, plugin, &tag);
         display(app, ui, &project, place, plugin, &tag);
         parameters(app, ui, &project, target, place, plugin, &tag);
@@ -380,6 +382,8 @@ fn knob_grid(
             }
             placed = at + 1;
             let (id, d) = if kit { pads::knob(tag, i, listed) } else { (format!("{tag}.{}", listed.id), *listed) };
+            #[cfg(test)]
+            crate::tests_stack::diag_probe("plugin knob_grid cell");
             let turned = cell(ui, &id, &d, plugin.get(i), false);
             if d.choices.is_empty() {
                 let driven = automation_target(project, place, i);

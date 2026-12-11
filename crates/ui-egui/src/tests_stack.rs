@@ -14,9 +14,55 @@ use crate::{LoopcraftApp, PluginTarget};
 /// A quarter of the stack of the smallest main thread we run on.
 const STACK: usize = 256 * 1024;
 
+// DIAG: the stack depth at named points of the frame, below the test thread's start. Written
+// straight to the process's stderr (no capture), since an overflow aborts before the capture shows.
+thread_local! {
+    static DIAG_BASE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DIAG_DEEPEST: std::cell::RefCell<std::collections::HashMap<String, usize>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+#[inline(never)]
+fn diag_here() -> usize {
+    let here = 0u8;
+    std::hint::black_box(&here) as *const u8 as usize
+}
+
+/// DIAG: records the depth at `at` and prints it the first time and whenever it grows by 1 KB.
+#[inline(never)]
+pub(crate) fn diag_probe(at: &str) {
+    let base = DIAG_BASE.with(std::cell::Cell::get);
+    if base == 0 {
+        return;
+    }
+    let depth = base.saturating_sub(diag_here());
+    let grew = DIAG_DEEPEST.with(|deepest| {
+        let mut deepest = deepest.borrow_mut();
+        let was = deepest.get(at).copied();
+        if was.is_none_or(|was| depth >= was + 1024) {
+            deepest.insert(at.to_string(), depth);
+            true
+        } else {
+            false
+        }
+    });
+    if grew {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "DIAG a_frame_with_every_window_open_fits_a_small_stack: {at}: {} KB", depth / 1024);
+    }
+}
+
+/// DIAG: reports a phase of the test unconditionally.
+fn diag_phase(at: &str) {
+    use std::io::Write as _;
+    let depth = DIAG_BASE.with(std::cell::Cell::get).saturating_sub(diag_here());
+    let _ = writeln!(std::io::stderr(), "DIAG a_frame_with_every_window_open_fits_a_small_stack: phase {at} (at {} KB)", depth / 1024);
+}
+
 #[test]
 fn a_frame_with_every_window_open_fits_a_small_stack() {
     let work = || {
+        DIAG_BASE.with(|base| base.set(diag_here()));
+        diag_phase("start");
         scratch_data();
         let build = || {
             let mut session = Session::default();
@@ -37,10 +83,14 @@ fn a_frame_with_every_window_open_fits_a_small_stack() {
         let session = build();
         let channels = session.project.channels.clone();
         // The same demo with nothing open: what a full frame is measured against.
+        diag_phase("built");
         let mut empty = Rig::hosted(build(), 0.25, LoopcraftApp::with_custom_chrome);
+        diag_phase("empty rig made");
         empty.frames(3);
+        diag_phase("empty frames drawn");
         let baseline = empty.nodes();
         let mut rig = Rig::hosted(session, 0.25, LoopcraftApp::with_custom_chrome);
+        diag_phase("full rig made");
         let app = rig.h.state_mut();
         for (command, params) in [
             ("transport.mode", json!({"mode": "song"})),
@@ -66,6 +116,7 @@ fn a_frame_with_every_window_open_fits_a_small_stack() {
         let mut most = 0;
         for tab in prefs::Tab::ALL {
             rig.h.state_mut().session.view.settings = Some(tab);
+            diag_phase(&format!("settings tab {tab:?}"));
             rig.frames(3);
             most = most.max(rig.nodes());
         }
