@@ -282,7 +282,7 @@ fn with_tool<'a>(lane: ClipLane<'a>, tool: Tool) -> ClipLane<'a> {
 }
 
 /// The clip-lane value lines of one track's data, lent for as long as the data lives.
-fn line_fn(data: &clips::ClipLaneData) -> Box<dyn Fn(ClipId) -> Option<ValueLineInfo<'_>> + '_> {
+fn line_fn<'a>(data: &'a clips::ClipLaneData) -> Box<dyn Fn(ClipId) -> Option<ValueLineInfo<'a>> + 'a> {
     Box::new(move |id| data.line_of(id))
 }
 

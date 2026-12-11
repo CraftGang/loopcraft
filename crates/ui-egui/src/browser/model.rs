@@ -270,7 +270,7 @@ pub(crate) struct Tree {
 
 impl Tree {
     fn new(browser: &Browser, closed: &[&'static str]) -> Tree {
-        Tree { nodes: Vec::new(), query: browser.query.trim().to_lowercase(), closed: closed.to_vec(), tags: library::tags(), filter: browser.filter.clone() }
+        Tree { nodes: Vec::new(), query: browser.query.trim().to_lowercase(), closed: closed.to_vec(), tags: library::tags(), filter: browser.filter.to_vec() }
     }
 
     /// The rows, top to bottom.

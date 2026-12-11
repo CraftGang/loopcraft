@@ -330,7 +330,7 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui, well: &Well<'_>, found: bool) {
         }
     });
     if load {
-        app.pick(FileDialog::ImportAudio, Then::Run(well.load.0, well.load.1.clone()));
+        app.pick(FileDialog::ImportAudio, Then::Run(well.load.0, well.load.1.clone(), false));
     }
     if let (true, Some(params)) = (edit, &well.edit) {
         app.exec("audio.edit", params.clone());

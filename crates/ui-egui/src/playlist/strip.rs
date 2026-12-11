@@ -15,8 +15,8 @@ use loopcraft_project::Project;
 use serde_json::json;
 
 use super::Tool;
+use crate::LoopcraftApp;
 use crate::glyphs::{self, Icon};
-use crate::{LoopcraftApp, widgets};
 
 /// Each tool with its automation name and hint.
 pub(super) const TOOLS: [(Tool, &str, &str); 6] = [
@@ -73,15 +73,12 @@ pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             ("playlist.zoom.fit", "FIT", "Zoom to fit the song", "playlist.zoomFit"),
             ("playlist.zoom.selection", "SEL", "Zoom to the selected clips or time", "playlist.zoomSelection"),
         ] {
-            if Button::new(caption).tooltip(widgets::shortcut_hint(label, command)).automation_key(key).show(ui).clicked() {
+            if Button::new(caption).tooltip(label).automation_key(key).show(ui).clicked() {
                 app.exec(command, json!({"clips": selected}));
             }
         }
         let lane = ToggleButton::new("BPM", Bind::given(app.session.view.arrange.tempo_lane))
-            .tooltip(widgets::shortcut_hint(
-                "Tempo and time signature lane: the tempo along the song and its changes of signature, under the ruler",
-                "playlist.tempoLane",
-            ))
+            .tooltip("Tempo and time signature lane: the tempo along the song and its changes of signature, under the ruler")
             .automation_key("playlist.tempoLane")
             .show(ui);
         if lane.events.committed().is_some() {
@@ -101,7 +98,7 @@ fn arrangements(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     let (current, count) = (project.arrangement, project.arrangements.len());
     Menu::new("Arrangements").rows_key(Some(KEY.into())).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
         for (n, arrangement) in project.arrangements.iter().enumerate() {
-            if MenuItem::new(arrangement.name.as_str()).radio_mark(n == current).automation_key(n.to_string()).show(ui).ran {
+            if MenuItem::new(arrangement.name.clone()).radio_mark(n == current).automation_key(n.to_string()).show(ui).ran {
                 app.exec("arrangement.select", json!({"arrangement": n}));
             }
         }
@@ -142,14 +139,14 @@ pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
         .show_items(ui, &keyed(&rows, |row| *row), &mut |row, _| match *row {
             Source::Pattern(i) => {
                 let pattern = project.patterns.get(i);
-                ListRow::new(pattern.map_or("?", |p| p.name.as_str()))
+                ListRow::new(pattern.map_or_else(|| "?".to_owned(), |p| p.name.clone()))
                     .stripe(colour(pattern.map_or([90, 90, 90], |p| p.color)), StrokeWidth::Thick)
                     .tooltip("Pattern: click to select it, then click the grid to place it")
                     .automation_key(format!("pattern{i}"))
             }
             Source::Automation(i) => {
                 let clip = project.automation.get(i);
-                ListRow::new(clip.map_or("?", |a| a.name.as_str()))
+                ListRow::new(clip.map_or_else(|| "?".to_owned(), |a| a.name.clone()))
                     .stripe(colour(clip.map_or([90, 90, 90], |a| a.color)), StrokeWidth::Thick)
                     .tooltip("Automation clip: click to select it, then click the grid to place it; right-click to delete")
                     .automation_key(format!("automation{i}"))

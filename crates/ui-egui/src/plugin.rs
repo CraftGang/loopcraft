@@ -291,10 +291,8 @@ fn link_row(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, (insert, slo
     };
     let mut what = Some(what);
     let _ = Row::new().fill_width().align(RowAlign::Start).show(ui, |ui, _| {
-        let button = Button::new("Link to…")
-            .automation_key(format!("{tag}.link"))
-            .tooltip("Link to…: click, then move a knob or fader. Right-click unlinks")
-            .show(ui);
+        let button =
+            Button::new("Link to…").automation_key(format!("{tag}.link")).tooltip("Link to…: click, then move a knob or fader. Right-click unlinks").show(ui);
         if button.clicked() {
             app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "learn": !waiting}));
         } else if button.context {

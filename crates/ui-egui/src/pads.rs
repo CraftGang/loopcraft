@@ -207,7 +207,7 @@ fn menu(app: &mut LoopcraftApp, ui: &mut Ui, opener: &egui::Response, (channel, 
         });
     });
     if load {
-        app.pick(FileDialog::ImportAudio, Then::Run("pads.load", here));
+        app.pick(FileDialog::ImportAudio, Then::Run("pads.load", here, false));
     }
     if copy {
         app.pad_copied = Some((id, pad));

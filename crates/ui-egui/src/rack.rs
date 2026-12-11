@@ -208,7 +208,7 @@ fn apply(app: &mut LoopcraftApp, ui: &Ui, acts: Vec<Act>) {
                 app.exec("channel.select", json!({"channel": channel}));
                 // The state files are picked in the host's dialog; the answer runs the command with its `path`.
                 match FileDialog::of_state(command) {
-                    Some(dialog) => app.pick(dialog, Then::Run(command, params)),
+                    Some(dialog) => app.pick(dialog, Then::Run(command, params, false)),
                     None => {
                         app.exec(command, params);
                     }
