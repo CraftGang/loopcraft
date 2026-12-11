@@ -420,12 +420,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     }
                                 });
                             });
-                            // Declared before the data it borrows: `ClipLane::lines` lends the line closures for the
-                            // data's own borrow, so they must outlive it.
-                            let lines: Vec<_>;
                             let datas: Vec<clips::ClipLaneData> = (0..infos.len()).map(|track| clips::lane_data(app, &project, track)).collect();
                             let lanes: Vec<_> = datas.iter().map(|data| (data.clips(), data.content())).collect();
-                            lines = datas.iter().map(line_fn).collect();
+                            let lines: Vec<_> = datas.iter().map(line_fn).collect();
                             let source = Tracks::new(&infos);
                             let stack = TrackStack::new("Tracks", &header.for_tracks(&infos), &words)
                                 .tracks(&infos)
