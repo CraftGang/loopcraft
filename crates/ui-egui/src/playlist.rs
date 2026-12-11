@@ -282,8 +282,10 @@ fn with_tool<'a>(lane: ClipLane<'a>, tool: Tool) -> ClipLane<'a> {
 }
 
 /// The clip-lane value lines of one track's data, lent for as long as the data lives.
-fn line_fn<'a>(data: &'a clips::ClipLaneData) -> Box<dyn Fn(ClipId) -> Option<ValueLineInfo<'a>> + 'a> {
-    Box::new(move |id| data.line_of(id))
+/// A closure, not a box: a box would have a destructor that needs the data's borrow alive, and the
+/// rows borrow the lines for that same borrow.
+fn line_fn<'a>(data: &'a clips::ClipLaneData) -> impl Fn(ClipId) -> Option<ValueLineInfo<'a>> + 'a {
+    move |id| data.line_of(id)
 }
 
 /// The clips on `track` at `tick` (frozen originals left out), with the groups they are in.
@@ -437,7 +439,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .panel_key(Some("playlist"))
                                     .clip_menu(ClipMenu::NameBand)
                                     .content(content.clone())
-                                    .lines(&*lines[row], None);
+                                    .lines(&lines[row], None);
                                 TrackRow::new(&infos[row], icx.cells().to_vec(), lane, false, false).automation_key(format!("playlist.track{row}"))
                             });
                             // The rows as they were laid out, for the drop layer and the view's overlay.
