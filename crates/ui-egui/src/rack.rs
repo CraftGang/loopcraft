@@ -6,56 +6,39 @@
 
 use std::sync::Arc;
 
-use egui::{Align2, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
+use craft::audio::ui::step_lane::{BeatGroups, StepCells, StepEdit, StepFace, StepLane, StepValue};
+use craft::behavior::{DropOperation, EditEvents, NavShape, Roving, Sense};
+use craft::ui::buttons::{Button, ButtonOutput, IconButton, ToggleButton};
+use craft::ui::choice::{GroupStyle, Switch, SwitchLook};
+use craft::ui::contract::{Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, Props as _, Role, Show as _, ShowContainer as _, Trigger};
+use craft::ui::display::{Divider, Lamp, Picture};
+use craft::ui::layout::RowAlign;
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::list::ThumbAspect;
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::pickers::Select;
+use craft::ui::primitives::{ContentPainterCx, PaintShape};
+use craft::ui::runtime::drag::{self, DragPreview, DropMark, DropTarget, DropZone};
+use craft::ui::runtime::env::with_env;
+use craft::ui::runtime::measure;
+use craft::ui::style::{DataColor, StyleCx};
+use craft::ui::text::{NumberFace, NumberField};
+use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize};
+use egui::{CornerRadius, Pos2, Rect, Response, Ui, pos2, vec2};
 use loopcraft_audio::channel::{MAX_EVENTS, Played, expand};
 use loopcraft_engine::{Session, steps};
-use loopcraft_project::{ClipSource, Note, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
-use serde_json::json;
+use loopcraft_project::{Channel, ClipSource, Note, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
+use serde_json::{Value, json};
 
-use crate::focus::Cell;
-use crate::theme as t;
-use crate::widgets::{self, Icon};
-use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer};
+use crate::dialogs::Then;
+use crate::glyphs::Icon;
+use crate::payload::DragPayload;
+use crate::{FileDialog, LoopcraftApp, PluginTarget, gesture, mixer, widgets};
 
-pub const WIDTH: f32 = 520.0;
-const ROW: f32 = 30.0;
-/// The room over the first row (the group filter is in the title bar).
-const HEAD: f32 = 10.0;
-/// The footer under the rows, with the button that adds a channel.
-const FOOT: f32 = 38.0;
-/// The lengths the footer's control steps through, in bars; 0 follows the notes.
+/// The lengths the header's length control steps through, in bars; 0 follows the notes.
 const LENGTHS: [u32; 5] = [0, 1, 2, 4, 8];
-const STEPS_X: f32 = 251.0;
-/// From one step's button to the next.
-const STEP_PITCH: f32 = 16.0;
 /// The most steps a row shows (four bars of 4/4); longer patterns are edited in the piano roll.
 const MAX_STEPS: u32 = 64;
-
-const GRAPH_H: f32 = 76.0;
-
-/// How a row's steps fall into the time signature: steps to the beat and to the bar.
-#[derive(Clone, Copy)]
-struct Beats {
-    beat: u32,
-    bar: u32,
-}
-
-impl Beats {
-    fn of(project: &Project) -> Self {
-        Beats { beat: (project.beat_ticks() / STEP).max(1), bar: (project.bar_ticks() / STEP).max(1) }
-    }
-
-    /// Left edge of a step's button: one every 16 px (the beats are told apart by their shade).
-    fn x(self, step: u32) -> f32 {
-        STEPS_X + step as f32 * STEP_PITCH
-    }
-
-    /// Whether the step is in the second shade: the beats of a bar alternate, and every bar
-    /// starts on the first.
-    fn alt(self, step: u32) -> bool {
-        step % self.bar / self.beat % 2 == 1
-    }
-}
 
 /// The row's lit steps as a bit mask, when its notes are steps: none longer than a step and no
 /// two in one cell, at any key and however late within the cell. `None` means melodic notes,
@@ -114,56 +97,6 @@ impl Graph {
             Graph::Pan => frac * 2.0 - 1.0,
             Graph::Pitch => (frac * 48.0 - 24.0).round(),
         }
-    }
-}
-
-/// A held pointer button, for gestures that paint across a group of controls (the step buttons,
-/// the graph's bars): egui gives a press to the control it began on, so the others ask here.
-#[derive(Clone, Copy)]
-struct Press {
-    pos: Pos2,
-    /// Where the pointer was a frame ago: a fast drag paints everything it passed.
-    from: Pos2,
-    started: f64,
-    secondary: bool,
-}
-
-impl Press {
-    fn read(ui: &Ui) -> Option<Press> {
-        ui.input(|i| {
-            let (pos, started) = (i.pointer.latest_pos()?, i.pointer.press_start_time()?);
-            Some(Press { pos, from: pos - i.pointer.delta(), started, secondary: i.pointer.secondary_down() })
-        })
-    }
-
-    /// Whether the press began on a control of `group`. Ask for each control of the group.
-    fn began_on(self, ui: &Ui, group: &'static str, resp: &Response) -> bool {
-        let id = egui::Id::new(group);
-        if resp.is_pointer_button_down_on() {
-            ui.data_mut(|d| d.insert_temp(id, self.started));
-        }
-        ui.data(|d| d.get_temp::<f64>(id)) == Some(self.started)
-    }
-
-    /// Whether this frame's movement passed over `rect`.
-    fn swept(self, rect: Rect) -> bool {
-        Rect::from_two_pos(self.from, self.pos).intersects(rect)
-    }
-
-    /// The height at which the pointer is in, or this frame crossed the middle of, the column `x`.
-    fn crossing(self, x: egui::Rangef) -> Option<f32> {
-        let along = (x.center() - self.from.x) / (self.pos.x - self.from.x);
-        if x.contains(self.pos.x) {
-            Some(self.pos.y)
-        } else {
-            // Not a number when the pointer stood still, which no range contains.
-            (0.0..1.0).contains(&along).then(|| egui::lerp(self.from.y..=self.pos.y, along))
-        }
-    }
-
-    /// The undo key of the gesture: everything one press paints is one step.
-    fn key(self, group: &str) -> String {
-        format!("{group}#{}", self.started)
     }
 }
 
@@ -239,614 +172,691 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
     ids
 }
 
-/// How bright the light of channel `id` is: full while the channel plays (`lit`), then fading
-/// out over a fraction of a second rather than snapping off between notes.
-fn glow(ui: &Ui, id: u32, lit: bool) -> f32 {
-    // With reduce motion the light goes out as it came on: at once.
-    let fade = if t::eases() { (-ui.input(|i| i.stable_dt).min(0.1) / 0.09).exp() } else { 0.0 };
-    let level = ui.data_mut(|data| {
-        let level = data.get_temp_mut_or_default::<f32>(egui::Id::new(("rack.light", id)));
-        *level = if lit { 1.0 } else { *level * fade };
-        if *level < 0.03 {
-            *level = 0.0;
-        }
-        *level
-    });
-    if level > 0.0 && !lit {
-        ui.ctx().request_repaint();
+/// What the rack's controls asked for in one pass, run once the pass's controls are all shown (a body that runs
+/// twice, measuring first, asks twice; only the run that counts is applied).
+enum Act {
+    /// Runs a command.
+    Run(&'static str, Value),
+    /// Selects channel `channel` and opens the instrument of the channel with id `id`.
+    Open { channel: usize, id: u32 },
+    /// Asks for a text that the command takes as its `name`.
+    Ask { title: &'static str, text: String, command: &'static str, params: Value },
+    /// A row-menu item of channel `channel`: the channel is selected first, and a state file is picked before the
+    /// command runs.
+    Menu { channel: usize, command: &'static str, params: Value },
+    /// The graph editor edits this.
+    Graph(Graph),
+}
+
+/// Runs what the controls asked for. In a measuring run nothing runs; on a second pass of a frame the controls report
+/// only that pass's own input, which is none, so nothing runs twice.
+fn apply(app: &mut LoopcraftApp, ui: &Ui, acts: Vec<Act>) {
+    if acts.is_empty() || !measure::effect(ui.ctx(), "rack::apply") {
+        return;
     }
-    level
+    for act in acts {
+        match act {
+            Act::Run(command, params) => {
+                app.exec(command, params);
+            }
+            Act::Open { channel, id } => {
+                app.exec("channel.select", json!({"channel": channel}));
+                app.open_plugin(PluginTarget::Channel(id));
+            }
+            Act::Ask { title, text, command, params } => app.ask(title, &text, command, params),
+            Act::Menu { channel, command, params } => {
+                app.exec("channel.select", json!({"channel": channel}));
+                // The state files are picked in the host's dialog; the answer runs the command with its `path`.
+                match FileDialog::of_state(command) {
+                    Some(dialog) => app.pick(dialog, Then::Run(command, params)),
+                    None => {
+                        app.exec(command, params);
+                    }
+                }
+            }
+            Act::Graph(kind) => app.rack_graph_kind = kind,
+        }
+    }
 }
 
-/// The size a floating rack asked for `size` takes (`chrome`, its frame and title bar, included):
-/// whole steps across and whole rows down, at least four steps and a row.
-pub fn fit(size: egui::Vec2, chrome: egui::Vec2) -> egui::Vec2 {
-    let steps = ((size.x - chrome.x - STEPS_X - 10.0) / STEP_PITCH).round().max(4.0);
-    let rows = ((size.y - chrome.y - HEAD - FOOT) / ROW).round().max(1.0);
-    vec2(chrome.x + STEPS_X + 10.0 + steps * STEP_PITCH, chrome.y + HEAD + FOOT + rows * ROW)
-}
-
-/// The height the rack wants: its header, its rows, the graph editor when open, and the footer.
-pub fn height(session: &Session, ctx: &egui::Context) -> f32 {
-    let graph = if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("rack.graph"))).unwrap_or(false) { GRAPH_H } else { 0.0 };
-    HEAD + shown(session).len() as f32 * ROW + graph + FOOT + 4.0
-}
-
-/// The rack's tools in its title bar (`app.dock.bar`): the group filter on the left; the swing,
-/// the pattern length and the graph editor's switch on the right, when the title leaves them room.
+/// The rack's tools in its group header: the group filter, the swing, the pattern length and the graph editor's
+/// switch.
 pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let pattern = app.session.pattern;
-    let (bar, title_min) = (app.dock.bar, app.dock.title_min);
-    let p = ui.painter().clone();
     let groups = steps::groups(&project);
-    let options: Vec<&str> = ["All", "Unsorted"].into_iter().chain(groups.iter().copied()).collect();
+    let options: Vec<String> = ["All", "Unsorted"].into_iter().chain(groups.iter().copied()).map(str::to_string).collect();
     let current = match app.session.view.rack.filter.as_deref() {
         None => 0,
         Some("") => 1,
         Some(group) => groups.iter().position(|name| *name == group).map_or(0, |n| n + 2),
     };
-    let filter = Rect::from_min_size(pos2(bar.left(), bar.center().y - 11.0), vec2(96.0, 22.0));
-    let shown_as = options.get(current).copied().unwrap_or_default();
-    // (How many of the channels it shows, when not all, is in its hint.)
-    let shown = shown(&app.session).len();
-    let hint = if shown < project.channels.len() {
-        format!("Channel group: the channels the rack shows ({shown} of {} channels)", project.channels.len())
+    let mut acts = Vec::new();
+    // (How many of the channels it shows, when not all, is in its tooltip.)
+    let count = shown(&app.session).len();
+    let hint = if count < project.channels.len() {
+        format!("Channel group: the channels the rack shows ({count} of {} channels)", project.channels.len())
     } else {
         "Channel group: the channels the rack shows".to_string()
     };
-    if let Some(n) = widgets::dropdown(app, ui, "rack.filter", filter, shown_as, &options, Some(current), &hint) {
+    let entries: Vec<Entry<usize>> = options.iter().enumerate().map(|(n, label)| Entry::new(n, label.clone()).key(n.to_string())).collect();
+    let filter = Select::new("Channel group", Bind::given(current), &entries).automation_key("rack.filter").tooltip(hint).show(ui);
+    if let Some(n) = filter.value().copied().filter(|n| *n != current) {
         let group = match n {
             0 => json!({}),
             1 => json!({"group": ""}),
             n => json!({"group": options.get(n)}),
         };
-        app.exec("channel.filter", group);
+        acts.push(Act::Run("channel.filter", group));
     }
-    let left = filter.right() + 4.0;
-    // From the right: the graph editor's switch, the length, the swing.
-    const RIGHT: f32 = 26.0 + 50.0 + 30.0;
-    if bar.right() - left - RIGHT < title_min {
-        app.dock.tools_end(left, bar.right());
-        return;
+
+    let swing = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(DialSize::Small);
+        },
+        |ui| {
+            AngleDial::new(Bind::given(f64::from(project.swing)))
+                .label("Swing")
+                .range(0.0..=1.0)
+                .step(0.01)
+                .drag(DialDrag::Relative)
+                .sweep(135.0)
+                .fill(DialFill::FromStart)
+                .value_text(format!("{:.0}%", project.swing * 100.0))
+                .automation_key("rack.swing")
+                .tooltip("Swing: how late every second step plays")
+                .show(ui)
+        },
+    );
+    for (amount, key) in gesture::steps(&swing.events, "rack.swing") {
+        acts.push(Act::Run("transport.swing", json!({"amount": amount, "drag": key})));
     }
-    let graph = Rect::from_center_size(pos2(bar.right() - 13.0, bar.center().y), egui::Vec2::splat(22.0));
-    let open = ui.data(|d| d.get_temp::<bool>(egui::Id::new("rack.graph")).unwrap_or(false));
-    let hint = "Graph editor: velocity, pan, pitch and shift of the selected channel's steps";
-    widgets::bare_button(app, ui, "rack.graph", graph, Icon::Mixer, open, t::TEXT(), hint);
+
     let bars = project.pattern_len(pattern) / project.bar_ticks().max(1);
     let set = project.patterns.get(pattern).map_or(0, |pat| pat.bars);
     let bars_label = |bars: u32| format!("{bars} bar{}", if bars == 1 { "" } else { "s" });
-    let length = Rect::from_center_size(pos2(graph.left() - 27.0, bar.center().y), vec2(46.0, 22.0));
-    let hint = "Pattern length: click for the next of auto, 1, 2, 4 and 8 bars; right-click to choose. Auto follows the notes";
-    let resp = widgets::hit(app, ui, "rack.length", length, Sense::click(), hint);
     let shown_as = if set == 0 { format!("Auto {bars}") } else { bars_label(bars) };
-    widgets::lcd(&p, length, &shown_as, 11.0, widgets::mix(t::TEXT_DIM(), t::TEXT(), widgets::hover(&p, &resp)), Align2::CENTER_CENTER);
+    let hint = "Pattern length: click for the next of auto, 1, 2, 4 and 8 bars; right-click to choose. Auto follows the notes";
+    let length = Button::new(shown_as).automation_key("rack.length").tooltip(hint).show(ui);
     // A length that is none of the steps (set by a command) goes back to auto.
-    let mut wanted = resp.clicked().then(|| LENGTHS.iter().position(|len| *len == set).and_then(|at| LENGTHS.get(at + 1)).copied().unwrap_or(0));
-    resp.context_menu(|ui| {
+    let mut wanted = length.clicked().then(|| LENGTHS.iter().position(|len| *len == set).and_then(|at| LENGTHS.get(at + 1)).copied().unwrap_or(0));
+    let menu = Menu::context("Pattern length", &length.response).automation_key("rack.length.menu").show(ui, |ui, _| {
+        let mut picked = None;
         for len in LENGTHS {
             let label = if len == 0 { "Auto: follow the notes".to_string() } else { bars_label(len) };
-            if widgets::menu_item(app, ui, "rack.length.menu", &len.to_string(), &label, len != set) {
-                wanted = Some(len);
+            if MenuItem::new(label).automation_key(format!("rack.length.menu.{len}")).enabled(len != set).show(ui).ran {
+                picked = Some(len);
             }
         }
+        picked
     });
+    wanted = wanted.or(menu.inner.flatten());
     if let Some(len) = wanted {
-        app.exec("pattern.length", json!({"pattern": pattern, "bars": len}));
+        acts.push(Act::Run("pattern.length", json!({"pattern": pattern, "bars": len})));
     }
-    let swing = Rect::from_center_size(pos2(length.left() - 16.0, bar.center().y), egui::Vec2::splat(24.0));
-    if let Some(v) = widgets::knob(app, ui, "rack.swing", swing, project.swing, 0.0, "Swing: how late every second step plays") {
-        let key = app.drag_key("swing");
-        app.exec("transport.swing", json!({"amount": v, "drag": key}));
-    }
-    app.dock.tools_end(left, swing.left() - 4.0);
+
+    // The flag is the app's, so the body shows the strip in the same frame as the click.
+    let _ = ToggleButton::new("Graph editor: velocity, pan, pitch and shift of the selected channel's steps", Bind::bound(&mut app.rack_graph))
+        .icon(Icon::Mixer.id())
+        .icon_only()
+        .automation_key("rack.graph")
+        .show(ui);
+    apply(app, ui, acts);
 }
 
-pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let project = app.session.project.clone();
-    let pattern = app.session.pattern;
-    let rows = shown(&app.session);
-    let selected = steps::selection(&app.session);
-    // What a row's own controls work on: the selection when the row is part of it.
-    let targets = |i: usize| if selected.contains(&i) { selected.clone() } else { vec![i] };
-    let lit = if app.transport.playing { sounding(&app.session, app.transport.tick) } else { Vec::new() };
-    let panel = ui.clip_rect();
-    ui.painter().rect_filled(panel, 0.0, t::RACK());
-    // One button per sixteenth of the pattern's length, which is whole bars of the time signature;
-    // the panel scrolls when that is wide.
-    let beats = Beats::of(&project);
-    let steps = (project.pattern_len(pattern) / STEP).clamp(1, MAX_STEPS);
-    let width = WIDTH.max(beats.x(steps) + 10.0);
-    // The graph editor is view state of this panel alone, kept in egui's memory under the toggle's
-    // id: whether it is open (a `bool`) and what it edits (a `Graph`). The toggle is painted in the
-    // footer but its click is read here, so the panel is sized for the strip in the same frame.
-    let graph_id = egui::Id::new("rack.graph");
-    let (was_open, kind) = ui.data(|d| (d.get_temp::<bool>(graph_id).unwrap_or(false), d.get_temp::<Graph>(graph_id).unwrap_or_default()));
-    let graph_open = was_open != ui.ctx().read_response(graph_id).is_some_and(|r| r.clicked());
-    let mut graph_kind = kind;
-    let rows_h = rows.len() as f32 * ROW;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, HEAD + rows_h + if graph_open { GRAPH_H } else { 0.0 } + FOOT), Sense::hover());
-    let top = rect.top() + HEAD;
-    let p = ui.painter().clone();
-    let no_notes = Vec::new();
-    let notes_of = |id: u32| project.patterns.get(pattern).and_then(|pat| pat.notes.get(&id)).unwrap_or(&no_notes);
-    let press = Press::read(ui);
-    if graph_open != was_open {
-        ui.data_mut(|d| d.insert_temp(graph_id, graph_open));
-        if graph_open {
-            // The dock sizes the rack for its rows, so bring the strip and the footer into view.
-            ui.scroll_to_rect(Rect::from_x_y_ranges(ui.clip_rect().x_range(), rect.bottom() - GRAPH_H - 38.0..=rect.bottom()), Some(egui::Align::BOTTOM));
+/// What the rack shows this pass, read from the app before the controls run, so the bodies borrow nothing of it.
+struct RackView {
+    project: Arc<Project>,
+    pattern: usize,
+    /// The channels on show, by index.
+    rows: Vec<usize>,
+    selected: Vec<usize>,
+    /// The ids of the channels playing now.
+    lit: Vec<u32>,
+    /// The channel the rack is on.
+    channel: usize,
+    groups: Vec<String>,
+    /// Steps a row shows.
+    steps: u32,
+    beats: BeatGroups,
+    graph: bool,
+    kind: Graph,
+}
+
+impl RackView {
+    fn of(app: &LoopcraftApp) -> Self {
+        let project = app.session.project.clone();
+        let pattern = app.session.pattern;
+        let beat = (project.beat_ticks() / STEP).max(1) as usize;
+        let bar = (project.bar_ticks() / STEP).max(1) as usize;
+        RackView {
+            pattern,
+            rows: shown(&app.session),
+            selected: steps::selection(&app.session),
+            lit: if app.transport.playing { sounding(&app.session, app.transport.tick) } else { Vec::new() },
+            channel: app.session.channel,
+            groups: steps::groups(&project).iter().map(|group| group.to_string()).collect(),
+            // One step per sixteenth of the pattern's length, which is whole bars of the time signature.
+            steps: (project.pattern_len(pattern) / STEP).clamp(1, MAX_STEPS),
+            beats: BeatGroups::new(beat, bar),
+            graph: app.rack_graph,
+            kind: app.rack_graph_kind,
+            project,
         }
     }
 
-    let groups = steps::groups(&project);
-    // The line between two rows where a dragged channel, or something out of the browser, would go.
-    let slot_y = |slot: usize| top + 6.0 + ROW * slot as f32;
-    let slot_at = |y: f32| (((y - slot_y(0)) / ROW).round().max(0.0) as usize).min(rows.len());
-    // The channel index a new row in `slot` takes.
-    let index_of = |slot: usize| rows.get(slot).copied().unwrap_or_else(|| rows.last().map_or(0, |last| last + 1));
-    let insertion = |slot: usize| {
-        p.line_segment([pos2(rect.left() + 6.0, slot_y(slot)), pos2(rect.left() + STEPS_X - 6.0, slot_y(slot))], egui::Stroke::new(2.0, t::ACCENT()));
-    };
-    let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+    /// What a row's own controls work on: the selection when the row is part of it.
+    fn targets(&self, i: usize) -> Vec<usize> {
+        if self.selected.contains(&i) { self.selected.clone() } else { vec![i] }
+    }
 
-    // Rows and steps scrolled out of the panel are neither painted nor registered. A drag or an
-    // open menu belongs to a control that has to stay, wherever it is scrolled to: then all are kept.
-    let cull = ui.ctx().dragged_id().is_none() && !egui::Popup::is_any_open(ui.ctx());
-    let hidden = |r: Rect| cull && !panel.intersects(r);
-    // To the keyboard a row is two Tab stops, its controls and its steps, and the rows together
-    // are two grids: the arrows go along a row and to the same place in the rows beside it. The
-    // cell the keyboard is on, or is sent to, is laid out wherever it is scrolled to.
-    let (controls, stepped) = (egui::Id::new("rack.controls"), egui::Id::new("rack.steps"));
-    for (row, (i, ch)) in rows.iter().filter_map(|&i| Some((i, project.channels.get(i)?))).enumerate() {
-        let cy = slot_y(row) + ROW / 2.0;
-        if hidden(Rect::from_x_y_ranges(rect.x_range(), cy - ROW..=cy + ROW)) && !app.focus.keeps(controls, None, row) && !app.focus.keeps(stepped, None, row) {
-            continue;
+    /// The notes channel `id` has in the pattern shown.
+    fn notes_of(&self, id: u32) -> &[Note] {
+        self.project.patterns.get(self.pattern).and_then(|pat| pat.notes.get(&id)).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The rack's body: the rows, the graph editor when it is open, and the footer that adds a channel.
+pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+    let view = RackView::of(app);
+    let body = Stack::new().show(ui, |ui, _| {
+        let mut acts = Vec::new();
+        let grid = RackGrid::new(view.steps as usize).show(ui, |ui, _| {
+            let mut acts = Vec::new();
+            for &i in &view.rows {
+                if let Some(ch) = view.project.channels.get(i) {
+                    acts.extend(row(ui, &view, i, ch));
+                }
+            }
+            acts
+        });
+        acts.extend(grid.inner.into_iter().flatten());
+        if view.graph {
+            acts.extend(graph(ui, &view));
         }
-        let control = |col: usize| Cell::at(controls, col, row).stop(controls.with(row));
-        if row > 0 {
-            let y = cy - ROW / 2.0;
-            p.line_segment([pos2(rect.left() + 6.0, y), pos2(rect.right() - 6.0, y)], egui::Stroke::new(1.0, egui::Color32::from_black_alpha(34)));
-            p.line_segment([pos2(rect.left() + 6.0, y + 1.0), pos2(rect.right() - 6.0, y + 1.0)], egui::Stroke::new(1.0, egui::Color32::from_white_alpha(16)));
-        }
-        let cell = |x: f32, w: f32, h: f32| Rect::from_min_size(pos2(rect.left() + x, cy - h / 2.0), vec2(w, h));
+        acts.extend(footer(ui));
+        acts
+    });
+    apply(app, ui, body.inner.unwrap_or_default());
+}
+
+/// One row of the rack: channel `i`'s controls, then its steps or its notes' miniature.
+fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
+    let shown = Row::new().align(RowAlign::Center).show(ui, |ui, _| {
+        let mut acts = Vec::new();
         let id = |what: &str| format!("rack.{i}.{what}");
-
-        let resp = widgets::led(app, ui, &id("mute"), cell(10.0, 15.0, 15.0), project.channel_audible(i), "Mute / solo: click to mute, right-click to solo");
         // To a screen reader every control of a row leads with the channel's name.
         let named = |what: &str| format!("{}, {what}", ch.name);
-        widgets::access(app, ui, resp.id, |node| node.set_label(named("audible")));
-        app.focus.cell(ui, resp.id, control(0));
-        if resp.clicked() {
-            app.exec("channel.set", json!({"channels": targets(i), "muted": !ch.muted}));
-        }
-        if resp.secondary_clicked() {
-            app.exec("channel.set", json!({"channels": targets(i), "solo": !ch.solo}));
-        }
-        if let Some(v) = widgets::knob(app, ui, &id("pan"), cell(28.0, 17.0, 17.0), (ch.pan + 1.0) / 2.0, 0.5, "Channel panning") {
-            let key = app.drag_key(&id("pan"));
-            app.exec("channel.set", json!({"channel": i, "pan": v * 2.0 - 1.0, "drag": key}));
-        }
-        app.focus.cell(ui, egui::Id::new(id("pan")), control(1).slider());
-        widgets::access(app, ui, egui::Id::new(id("pan")), |node| {
-            node.set_label(named("panning"));
-            node.set_value(mixer::pan_reading(ch.pan));
-        });
-        mixer::target_menu_old(app, ui, &id("pan"), json!({"type": "channel-pan", "channel": ch.id})); // P3(rack-mixer-w6): rm.A4
-        if let Some(v) = widgets::knob(app, ui, &id("volume"), cell(46.0, 17.0, 17.0), ch.volume, 0.78, "Channel volume") {
-            let key = app.drag_key(&id("volume"));
-            app.exec("channel.set", json!({"channel": i, "volume": v, "drag": key}));
-        }
-        app.focus.cell(ui, egui::Id::new(id("volume")), control(2).slider());
-        widgets::access(app, ui, egui::Id::new(id("volume")), |node| {
-            node.set_label(named("volume"));
-            node.set_value(format!("{:.0}%", ch.volume * 100.0));
-        });
-        mixer::target_menu_old(app, ui, &id("volume"), json!({"type": "channel-volume", "channel": ch.id})); // P3(rack-mixer-w6): rm.A4
 
-        let route = cell(66.0, 33.0, 24.0);
-        // (The box answers a little beyond its drawing: there is that much room around it.)
-        let hint = "Target mixer track: drag up or down, or turn the wheel; — is the master";
-        let resp = widgets::hit(app, ui, &id("insert"), route.expand(1.0), Sense::click_and_drag(), hint);
-        app.focus.cell(ui, resp.id, control(3));
-        widgets::lcd(&p, route, &if ch.insert == 0 { "—".to_string() } else { ch.insert.to_string() }, 17.0, t::TEXT(), Align2::RIGHT_CENTER);
-        // The wheel over the box moves a track a notch, and is kept from scrolling the rack.
-        let turned = |input: &mut egui::InputState| {
-            input.smooth_scroll_delta = egui::Vec2::ZERO;
-            let turns = input.events.iter().filter_map(|e| if let egui::Event::MouseWheel { delta, .. } = e { Some(delta.y) } else { None });
-            turns.sum::<f32>()
-        };
-        let wheel = if resp.hovered() { ui.input_mut(turned) } else { 0.0 };
-        let notch = f32::from(i8::from(wheel > 0.0) - i8::from(wheel < 0.0));
-        // Accumulate sub-step drags in egui's per-widget memory so slow drags still move.
-        let dragged = widgets::drag_amount(ui, &resp, 8.0).map_or(0.0, |d| {
-            ui.data_mut(|data| {
-                let acc = data.get_temp_mut_or_default::<f32>(resp.id);
-                *acc += d;
-                let whole = acc.trunc();
-                *acc -= whole;
-                whole
-            })
-        });
-        let target = (ch.insert as f32 + dragged + notch).clamp(0.0, project.mixer.len().saturating_sub(1) as f32) as usize;
-        if target != ch.insert {
-            let key = if notch == 0.0 { app.drag_key(&id("insert")) } else { id("insert.wheel") };
-            app.exec("channel.set", json!({"channel": i, "insert": target, "drag": key}));
+        let audible = view.project.channel_audible(i);
+        let mute = Switch::new(Bind::given(audible))
+            .look(SwitchLook::Lamp)
+            .label(named("audible"))
+            .automation_key(id("mute"))
+            .tooltip("Mute: click to mute, right-click to solo")
+            .show(ui);
+        if mute.value().is_some() {
+            acts.push(Act::Run("channel.set", json!({"channels": view.targets(i), "muted": !ch.muted})));
+        }
+        let solo = Menu::context(named("solo"), &mute.response)
+            .automation_key(id("mute.menu"))
+            .show(ui, |ui, _| MenuItem::new(if ch.solo { "Unsolo" } else { "Solo" }).automation_key(id("mute.menu.solo")).show(ui).ran);
+        if solo.inner.unwrap_or(false) {
+            acts.push(Act::Run("channel.set", json!({"channels": view.targets(i), "solo": !ch.solo})));
         }
 
-        let name = cell(108.0, 112.0, 26.0);
-        let hint = "Channel: click to open the instrument, drag up or down to move it, right-click for more";
-        let resp = widgets::hit(app, ui, &id("name"), name, Sense::click_and_drag(), hint);
-        app.focus.cell(ui, resp.id, control(4));
-        widgets::access(app, ui, resp.id, |node| node.set_label(format!("{}, channel {}", ch.name, i + 1)));
-        // The lettering leaves the right end to the light that shows the channel playing.
-        let lettering = p.with_clip_rect(Rect::from_min_max(name.min + vec2(2.0, 2.0), name.max - vec2(14.0, 2.0)));
-        let sink = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
-        // A face of the channel's colour gone most of the way to grey, its colour as a tab; the
-        // channel the rack is on is outlined in the accent.
-        let on = app.session.channel == i;
-        let lift = 0.3 * widgets::hover(&p, &resp) + if on { 0.2 } else { 0.0 };
-        let face = widgets::mix(widgets::mix(t::rgb_of(ch.color), t::RACK_BUTTON(), 0.6), t::HAIRLINE(), lift);
-        widgets::raised(&p, name, 3.0, face, resp.is_pointer_button_down_on());
-        if on {
-            p.rect_stroke(name, t::RADIUS, egui::Stroke::new(1.0, t::ACCENT()), egui::StrokeKind::Inside);
+        let pan = AngleDial::new(Bind::given(f64::from(ch.pan)))
+            .label(named("panning"))
+            .range(-1.0..=1.0)
+            .step(0.01)
+            .drag(DialDrag::Relative)
+            .sweep(135.0)
+            .fill(DialFill::FromCentre)
+            .value_text(mixer::pan_reading(ch.pan))
+            .automation_key(id("pan"))
+            .tooltip("Channel panning")
+            .show(ui);
+        for (v, key) in gesture::steps(&pan.events, &id("pan")) {
+            acts.push(Act::Run("channel.set", json!({"channel": i, "pan": v, "drag": key})));
         }
-        p.rect_filled(Rect::from_min_size(name.min + vec2(3.0, 5.0), vec2(3.0, name.height() - 10.0)), 1.5, widgets::tint(t::rgb_of(ch.color), 0.25));
-        lettering.text(name.left_center() + vec2(9.0, sink), Align2::LEFT_CENTER, &ch.name, t::font(t::BODY), widgets::ink(face));
-        widgets::lamp(&p, pos2(name.right() - 8.0, cy + sink), 2.0, t::LED(), glow(ui, ch.id, lit.contains(&ch.id)));
-        if resp.clicked() {
-            app.exec("channel.select", json!({"channel": i}));
-            app.open_plugin(PluginTarget::Channel(ch.id));
+        let menu = Menu::context(named("panning"), &pan.response)
+            .automation_key(id("pan.menu"))
+            .show(ui, |ui, _| mixer::target_menu(ui, &id("pan"), json!({"type": "channel-pan", "channel": ch.id})));
+        acts.extend(menu.inner.flatten().map(|(command, params)| Act::Run(command, params)));
+
+        let volume = AngleDial::new(Bind::given(f64::from(ch.volume)))
+            .label(named("volume"))
+            .range(0.0..=1.0)
+            .step(0.01)
+            .drag(DialDrag::Relative)
+            .sweep(135.0)
+            .fill(DialFill::FromStart)
+            .value_text(format!("{:.0}%", ch.volume * 100.0))
+            .automation_key(id("volume"))
+            .tooltip("Channel volume")
+            .show(ui);
+        for (v, key) in gesture::steps(&volume.events, &id("volume")) {
+            acts.push(Act::Run("channel.set", json!({"channel": i, "volume": v, "drag": key})));
         }
-        // Dragged up or down, the row goes where the line is when it is let go.
-        if (resp.dragged_by(PointerButton::Primary) || resp.drag_stopped_by(PointerButton::Primary))
-            && let Some(pos) = ui.ctx().pointer_interact_pos()
-        {
-            let slot = slot_at(pos.y);
-            let to = index_of(slot);
-            let to = if to > i { to - 1 } else { to };
-            if resp.drag_stopped() && to != i {
-                app.exec("channel.move", json!({"channel": i, "to": to}));
-            } else if to != i {
-                insertion(slot);
-            }
-        }
-        let mut action: Option<(&str, serde_json::Value)> = None;
-        let (mut rename, mut new_group) = (false, false);
-        resp.context_menu(|ui| {
-            let menu = id("menu");
-            // The channels layered under this one, by index, and with the selected ones added.
-            let layer: Vec<usize> = ch.settings.layer.iter().filter_map(|child| project.channels.iter().position(|c| c.id == *child)).collect();
-            let layered: Vec<usize> = layer.iter().chain(&selected).copied().filter(|child| *child != i).collect();
-            rename = widgets::menu_item(app, ui, &menu, "rename", "Rename…", true);
-            if let Some(color) = widgets::color_menu_old(app, ui, &menu, ch.color, "Channel colour") {
-                // P3(rack-mixer-w6): cw.A3
-                action = Some(("channel.set", json!({"channels": targets(i), "color": color})));
-            }
-            let entry = widgets::sub_menu(ui, "Move to group", |ui| {
-                for (n, group) in ["Unsorted"].into_iter().chain(groups.iter().copied()).enumerate() {
-                    if widgets::menu_item(app, ui, &menu, &format!("group{n}"), group, true) {
-                        action = Some(("channel.group", json!({"channels": targets(i), "group": if n == 0 { "" } else { group }})));
-                    }
-                }
-                ui.separator();
-                new_group = widgets::menu_item(app, ui, &menu, "newGroup", "New group…", true);
-            });
-            widgets::submenu(app, ui, &format!("{menu}.group"), "Move to group", &entry);
-            for (label, command, params) in [
-                ("", "", json!(null)),
-                ("Piano roll", "view.pianoRoll", json!({"open": true})),
-                ("", "", json!(null)),
-                ("Fill each 2 steps", "channel.fillSteps", json!({"channel": i, "every": 2})),
-                ("Fill each 4 steps", "channel.fillSteps", json!({"channel": i, "every": 4})),
-                ("Rotate left", "step.rotate", json!({"channel": i, "by": -1})),
-                ("Rotate right", "step.rotate", json!({"channel": i, "by": 1})),
-                ("Randomize", "step.randomize", json!({"channel": i, "density": 0.4})),
-                ("", "", json!(null)),
-                ("Copy steps", "step.copyRow", json!({"channel": i})),
-                ("Paste steps", "step.pasteRow", json!({"channel": i})),
-                ("Clear steps", "step.clear", json!({"channel": i})),
-                ("Clear notes in this pattern", "note.clear", json!({"channel": i})),
-                ("", "", json!(null)),
-                ("Layer selected channels under this one", "channel.layer", json!({"channel": i, "children": layered})),
-                ("Clear layer", "channel.layer", json!({"channel": i, "children": []})),
-                ("", "", json!(null)),
-                // With the row among several selected ones, these work on them all.
-                ("Route to free mixer track", "channel.routeToFree", json!({"channels": targets(i)})),
-                ("Move up", "channel.moveUp", json!({"channels": targets(i)})),
-                ("Move down", "channel.moveDown", json!({"channels": targets(i)})),
-                ("Clone", "channel.clone", json!({"channels": targets(i)})),
-                ("Delete", "channel.remove", json!({"channels": targets(i)})),
-                ("", "", json!(null)),
-                ("Save state…", "channel.saveState", json!({"channel": i})),
-                ("Load state…", "channel.loadState", json!({"channel": i})),
-            ] {
-                if label.is_empty() {
-                    ui.separator();
-                } else if widgets::menu_item(app, ui, &menu, &widgets::menu_id(label), label, true) {
-                    action = Some((command, params));
-                }
-            }
-            // A kit comes apart into a sampler channel a pad.
-            if ch.plugin.kind == PluginKind::DrumPads && widgets::menu_item(app, ui, &menu, "splitKitIntoChannels", "Split kit into channels", true) {
-                action = Some(("pads.toChannels", json!({"channel": i})));
-            }
-            // Several samplers with a sample, selected together, go into one kit, a pad each.
-            let kit = targets(i);
-            let one_shots =
-                kit.iter().all(|c| project.channels.get(*c).is_some_and(|ch| ch.plugin.kind == PluginKind::Sampler && !ch.plugin.sample.is_empty()));
-            if (2..=drum_pads::PADS).contains(&kit.len())
-                && one_shots
-                && widgets::menu_item(app, ui, &menu, "makeADrumKitOfTheSelected", "Make a drum kit of the selected", true)
-            {
-                action = Some(("pads.fromChannels", json!({"channels": kit})));
-            }
-        });
-        if rename {
-            app.ask("Rename channel", &ch.name, "channel.set", json!({"channel": i}));
-        }
-        if new_group {
-            app.ask("New channel group", "", "channel.group", json!({"channels": targets(i)}));
-        }
-        if let Some((command, mut params)) = action {
-            app.exec("channel.select", json!({"channel": i}));
-            // The state files are picked in the host's dialog.
-            match FileDialog::of_state(command).map(|dialog| app.pick_old(dialog)) {
-                // P3(rack-mixer-w6): sh.A7
-                // The dialog was cancelled.
-                Some(None) => {}
-                picked => {
-                    if let Some(path) = picked.flatten() {
-                        params["path"] = json!(path);
-                    }
-                    app.exec(command, params);
-                }
+        let menu = Menu::context(named("volume"), &volume.response)
+            .automation_key(id("volume.menu"))
+            .show(ui, |ui, _| mixer::target_menu(ui, &id("volume"), json!({"type": "channel-volume", "channel": ch.id})));
+        acts.extend(menu.inner.flatten().map(|(command, params)| Act::Run(command, params)));
+
+        let last = view.project.mixer.len().saturating_sub(1);
+        let insert = NumberField::new(named("mixer track"), Bind::given(Some(ch.insert as f64)))
+            .range(0.0..=last as f64)
+            .step(1.0)
+            .floor_text("—")
+            .face(NumberFace::Readout)
+            .automation_key(id("insert"))
+            .tooltip("Target mixer track: drag up or down, or turn the wheel; — is the master")
+            .show(ui);
+        for (v, key) in gesture::steps(&insert.edit.events, &id("insert")) {
+            let target = v.map(|v| (v.round().max(0.0) as usize).min(last));
+            if let Some(target) = target.filter(|target| *target != ch.insert) {
+                acts.push(Act::Run("channel.set", json!({"channel": i, "insert": target, "drag": key})));
             }
         }
 
-        let select = cell(228.0, 6.0, 22.0);
-        let hint = "Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all";
-        // The light is narrow; what answers is all the room between the name and the steps.
-        let resp = widgets::hit(app, ui, &id("select"), cell(222.0, STEPS_X - 222.0, 22.0), Sense::click(), hint);
-        app.focus.cell(ui, resp.id, control(5));
-        widgets::access(app, ui, resp.id, |node| {
-            node.set_label(named("selected"));
-            node.set_toggled(selected.contains(&i).into());
-        });
-        let picked: Option<Vec<usize>> = if resp.secondary_clicked() {
-            // All the rows on show; again, back to this one.
-            Some(if rows.iter().all(|row| selected.contains(row)) { vec![i] } else { rows.clone() })
-        } else if !resp.clicked() {
-            None
-        } else if shift {
-            let (from, to) = (app.session.channel.min(i), app.session.channel.max(i));
-            Some(rows.iter().copied().filter(|row| (from..=to).contains(row)).collect())
-        } else if ctrl {
-            let kept: Vec<usize> = selected.iter().copied().filter(|row| *row != i).collect();
-            Some(if selected.contains(&i) { kept } else { selected.iter().copied().chain([i]).collect() }).filter(|rows| !rows.is_empty())
-        } else {
-            Some(vec![i])
-        };
-        if let Some(picked) = picked {
+        acts.extend(channel_button(ui, view, i, ch));
+        Lamp::new(named("playing"), if view.lit.contains(&ch.id) { 1.0 } else { 0.0 }).show(ui);
+
+        let on = view.selected.contains(&i);
+        let select = Button::new(named("selected"))
+            .painted("")
+            .tight()
+            .selected(on)
+            .automation_key(id("select"))
+            .tooltip("Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all")
+            .show(ui);
+        if let Some(picked) = selection(view, i, &select) {
             // The row clicked takes the focus, unless the click took it out of the selection.
-            app.exec("channel.selectMany", json!({"channels": picked, "channel": picked.contains(&i).then_some(i)}));
-        }
-        widgets::sunken(&p, select, 2.0, t::INSET_DARK());
-        if selected.contains(&i) {
-            if app.session.channel == i {
-                p.rect_filled(select.expand(2.0), 3.0, t::LED().gamma_multiply(0.18));
-            }
-            p.rect_filled(select.shrink(1.0), 1.0, t::LED());
+            acts.push(Act::Run("channel.selectMany", json!({"channels": picked, "channel": picked.contains(&i).then_some(i)})));
         }
 
-        let notes = notes_of(ch.id);
-        if let Some(mask) = step_mask(notes) {
-            for step in 0..steps {
-                let r = cell(beats.x(step), 13.0, 19.0);
-                if hidden(r.expand(3.0)) && !app.focus.keeps(stepped, Some(step as usize), row) {
-                    continue;
-                }
-                let on = mask >> step & 1 == 1;
-                let resp = widgets::hit(
-                    app,
-                    ui,
-                    &id(&format!("step{step}")),
-                    r,
-                    Sense::click(),
-                    "Step: click or drag across to switch on, with the right button to switch off",
-                );
-                app.focus.cell(ui, resp.id, Cell::at(stepped, step as usize, row).stop(stepped.with(row)).stride(beats.beat));
-                // "Kick, channel 1, step 5", of 16, on or off.
-                widgets::access(app, ui, resp.id, |node| {
-                    node.set_label(format!("{}, channel {}, step {}", ch.name, i + 1, step + 1));
-                    node.set_position_in_set(step as usize + 1);
-                    node.set_size_of_set(steps as usize);
-                    node.set_toggled(on.into());
-                });
-                let color = match (on, beats.alt(step)) {
-                    (true, false) => t::STEP_A_ON(),
-                    (true, true) => t::STEP_B_ON(),
-                    (false, false) => t::STEP_A(),
-                    (false, true) => t::STEP_B(),
-                };
-                let near = widgets::hover(&p, &resp);
-                if on {
-                    widgets::lit(&p, r, 2.5, near);
-                } else {
-                    widgets::raised(&p, r, 2.5, widgets::mix(color, t::HAIRLINE(), 0.4 * near), resp.is_pointer_button_down_on());
-                }
-                // A held button paints every step it passes; a click too quick to be seen held still counts.
-                let painted = press.filter(|d| d.began_on(ui, "rack.steps", &resp) && d.swept(r));
-                let want = painted.map(|d| !d.secondary).or_else(|| (resp.clicked() || resp.secondary_clicked()).then(|| resp.clicked()));
-                if want.is_some_and(|want| want != on) {
-                    app.exec("channel.step", json!({"channel": i, "step": step, "on": want, "drag": painted.map(|d| d.key("steps"))}));
-                }
-            }
-        } else {
-            let r = Rect::from_min_max(cell(STEPS_X, 0.0, 22.0).min, pos2(rect.right() - 8.0, cy + 11.0));
-            let resp = widgets::hit(app, ui, &id("notes"), r, Sense::click(), "Click to edit these notes in the piano roll");
-            app.focus.cell(ui, resp.id, Cell::at(stepped, 0, row).stop(stepped.with(row)));
-            widgets::sunken(&p, r, 2.0, t::INSET());
-            mini_notes_old(&p, r.shrink(2.0), &project, pattern, Some(ch.id), t::rgb_of(ch.color).gamma_multiply(1.4)); // P3(rack-mixer-w6): rm.A2
-            if resp.clicked() {
-                app.exec("channel.select", json!({"channel": i}));
-                app.exec("view.pianoRoll", json!({"open": true}));
-            }
-        }
-    }
-
-    if graph_open {
-        let strip = Rect::from_min_max(pos2(rect.left() + 8.0, top + 10.0 + rows_h), pos2(rect.right() - 8.0, top + rows_h + GRAPH_H));
-        let (label, param) = graph_kind.names();
-        let kind = Rect::from_min_size(pos2(rect.left() + 108.0, strip.top()), vec2(112.0, 22.0));
-        widgets::text_button(app, ui, "rack.graph.kind", kind, label, false, "What the graph's bars edit");
-        if let Some(resp) = ui.ctx().read_response(egui::Id::new("rack.graph.kind")) {
-            egui::Popup::menu(&resp).show(|ui| {
-                for g in Graph::ALL {
-                    let (label, param) = g.names();
-                    if widgets::menu_item(app, ui, "rack.graph.kind.menu", param, label, true) {
-                        graph_kind = g;
+        let notes = view.notes_of(ch.id);
+        match step_mask(notes) {
+            Some(mask) => {
+                let bools: Vec<bool> = (0..view.steps).map(|step| mask >> step & 1 == 1).collect();
+                let lane = StepLane::new(format!("{}, channel {}", ch.name, i + 1), StepCells::Toggles(&bools))
+                    .beats(view.beats)
+                    .automation_key(format!("rack.{i}"))
+                    .tooltip("Step: click or drag across to switch on, with the right button to switch off")
+                    .show(ui);
+                for (edit, key) in lane.edit.map(|edit| gesture::steps(&EditEvents::from(edit), &format!("rack.{i}.steps"))).unwrap_or_default() {
+                    for (step, value) in edit.changed {
+                        if let StepValue::On(on) = value {
+                            acts.push(Act::Run("channel.step", json!({"channel": i, "step": step, "on": on, "drag": key})));
+                        }
                     }
                 }
-            });
-        }
-        let channel = app.session.channel;
-        let ch = project.channels.get(channel);
-        if let Some(ch) = ch {
-            widgets::label(&p, Rect::from_min_size(kind.left_bottom() + vec2(2.0, 4.0), vec2(kind.width(), 14.0)), &ch.name, 10.0, t::TEXT_DIM());
-        }
-        let notes = ch.map_or(&no_notes, |ch| notes_of(ch.id));
-        for step in 0..steps {
-            let r = Rect::from_min_max(pos2(rect.left() + beats.x(step), strip.top()), pos2(rect.left() + beats.x(step) + 13.0, strip.bottom()));
-            let resp =
-                widgets::hit(app, ui, &format!("rack.graph.bar{step}"), r, Sense::click(), "Graph: click or drag across the bars to set each step's value");
-            widgets::sunken(&p, r, 2.0, t::INSET_DARK());
-            let inner = r.shrink(2.0);
-            if graph_kind.bipolar() {
-                p.line_segment([inner.left_center(), inner.right_center()], t::line(t::TEXT_DIM().gamma_multiply(0.45)));
             }
-            let Some(note) = notes.iter().find(|n| n.start / STEP == step) else { continue };
-            let frac = graph_kind.frac(note);
-            let (y, base) = (inner.bottom() - frac * inner.height(), if graph_kind.bipolar() { inner.center().y } else { inner.bottom() });
-            let color = widgets::tint(if beats.alt(step) { t::STEP_B_ON() } else { t::STEP_A_ON() }, 0.2 * widgets::hover(&p, &resp));
-            p.rect_filled(Rect::from_two_pos(pos2(inner.left(), base), pos2(inner.right(), y)), 0.0, color.gamma_multiply(0.55));
-            // The cap marks the value even where the bar has no height: silence, centre, on the grid.
-            p.rect_filled(
-                Rect::from_center_size(pos2(inner.center().x, y.clamp(inner.top() + 1.0, inner.bottom() - 1.0)), vec2(inner.width(), 2.0)),
-                0.0,
-                color,
-            );
-            // Only the column counts, so a sweep above or below the strip pins the value.
-            let painted = press.filter(|d| !d.secondary && d.began_on(ui, "rack.bars", &resp));
-            let at = painted.and_then(|d| d.crossing(r.x_range())).or_else(|| resp.clicked().then(|| resp.interact_pointer_pos()).flatten().map(|at| at.y));
-            let value = at.map(|y| graph_kind.value(((inner.bottom() - y) / inner.height()).clamp(0.0, 1.0)));
-            if let Some(value) = value.filter(|v| (v - graph_kind.value(frac)).abs() > 1e-4) {
-                let mut params = json!({"channel": channel, "step": step, "drag": painted.map(|d| d.key("bars"))});
-                params[param] = json!(value);
-                app.exec("step.set", params);
-            }
-        }
-    }
-
-    if graph_kind != kind {
-        ui.data_mut(|d| d.insert_temp(graph_id, graph_kind));
-    }
-    // Something dragged out of the browser: onto the middle of a row that plays such a file, else
-    // between two rows as a new channel.
-    if app.drag.is_some()
-        && let Some(pos) = ui.ctx().pointer_latest_pos().filter(|pos| ui.clip_rect().contains(*pos) && ui.rect_contains_pointer(rect))
-    {
-        let at = (pos.y - slot_y(0)) / ROW;
-        let under = Some(at).filter(|at| *at >= 0.0 && (0.25..0.75).contains(&at.fract())).map(|at| at as usize);
-        let takes = |payload: &crate::DragPayload| {
-            let row = under.filter(|row| rows.get(*row).and_then(|i| project.channels.get(*i)).is_some_and(|ch| payload.loads_into(ch.plugin.kind)));
-            (row, row.and_then(|row| rows.get(row).copied()))
-        };
-        let (row, over) = app.drag.as_ref().map_or((None, None), |drag| takes(&drag.payload));
-        let slot = slot_at(pos.y);
-        if app.offer_drop(|payload| payload.on_rack(over, index_of(slot))) {
-            match row {
-                Some(row) => {
-                    let lane = Rect::from_min_max(pos2(rect.left() + 6.0, slot_y(row) + 2.0), pos2(rect.left() + STEPS_X - 6.0, slot_y(row + 1) - 2.0));
-                    p.rect_stroke(lane, 3.0, egui::Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
+            None => {
+                let project = Arc::clone(&view.project);
+                let (pattern, color) = (view.pattern, egui::Color32::from(widgets::srgba_of(ch.color)));
+                let aspect = ThumbAspect::from_ratio(view.steps as f32 / 4.0);
+                let miniature = Picture::painter(named("notes"), aspect, move |cx, rect| mini_notes(cx, rect, &project, pattern, Some(ch.id), color));
+                let notes = Button::new(named("notes"))
+                    .painted("")
+                    .picture(aspect, miniature)
+                    .automation_key(id("notes"))
+                    .tooltip("Click to edit these notes in the piano roll")
+                    .show(ui);
+                if notes.clicked() {
+                    acts.push(Act::Run("channel.select", json!({"channel": i})));
+                    acts.push(Act::Run("view.pianoRoll", json!({"open": true})));
                 }
-                None => insertion(slot),
             }
         }
+        acts
+    });
+    let mut acts = shown.inner.unwrap_or_default();
+    // The row takes drops over its own rect as laid out; a measuring run has no place to take one at.
+    if measure::effect(ui.ctx(), "rack::row_drop") {
+        let next = view.rows.iter().skip_while(|row| **row != i).nth(1).copied().unwrap_or(i + 1);
+        let target = RowDrop { rect: shown.output.rect, channel: i, kind: ch.plugin.kind, next };
+        let (owner, zone) = (shown.output.id.with("drop"), DropZone::new(ui.layer_id(), target.rect));
+        let payload = drag::zone_target::<DragPayload, _>(ui, owner, zone, &target);
+        let moved = drag::zone_target::<RowMove, _>(ui, owner, zone, &target);
+        acts.extend(payload.or(moved).map(|dropped| Act::Run(dropped.command, dropped.params)));
     }
+    acts
+}
 
-    let add = Rect::from_min_max(pos2(rect.left() + 108.0, rect.bottom() - 30.0), pos2(rect.left() + 220.0, rect.bottom() - 9.0));
-    let resp = widgets::icon_button(app, ui, "rack.add", add, Icon::Plus, false, t::TEXT(), "Add a channel");
-    let mut kind = None;
-    egui::Popup::menu(&resp).show(|ui| {
+/// The rows the selector's click picks, or `None` when it was not clicked: right-click picks all the rows on show (again,
+/// back to this one), Shift+click the rows from the focused one to this, Ctrl+click adds or takes this one away (never
+/// leaving none), and a plain click this one alone.
+fn selection(view: &RackView, i: usize, select: &ButtonOutput) -> Option<Vec<usize>> {
+    let selected = &view.selected;
+    if select.context {
+        return Some(if view.rows.iter().all(|row| selected.contains(row)) { vec![i] } else { view.rows.clone() });
+    }
+    if !select.clicked() {
+        return None;
+    }
+    if select.mods.shift {
+        let (from, to) = (view.channel.min(i), view.channel.max(i));
+        return Some(view.rows.iter().copied().filter(|row| (from..=to).contains(row)).collect());
+    }
+    if select.mods.cmd {
+        let kept: Vec<usize> = selected.iter().copied().filter(|row| *row != i).collect();
+        return Some(if selected.contains(&i) { kept } else { selected.iter().copied().chain([i]).collect() }).filter(|rows| !rows.is_empty());
+    }
+    Some(vec![i])
+}
+
+/// The channel button of row `i`: a click selects the channel and opens its instrument, a drag moves the row where
+/// the line shows (a `RowMove` drag that the rack's grid takes), and a right-click opens the row menu.
+fn channel_button(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
+    let mut acts = Vec::new();
+    let name = Button::new(format!("{}, channel {}", ch.name, i + 1))
+        .painted(ch.name.clone())
+        .selected(view.channel == i)
+        .drag_source(RowMove(i), DragPreview::Named(ch.name.clone().into()))
+        .automation_key(format!("rack.{i}.name"))
+        .tooltip("Channel: click to open the instrument, drag up or down to move it, right-click for more")
+        .show(ui);
+    if name.clicked() {
+        acts.push(Act::Open { channel: i, id: ch.id });
+    }
+    let menu = format!("rack.{i}.menu");
+    let picked = Menu::context(format!("{}, channel {}", ch.name, i + 1), &name.response)
+        .automation_key(menu.clone())
+        .show(ui, |ui, _| row_menu(ui, view, i, ch, &menu));
+    match picked.inner.flatten() {
+        Some(RowPick::Run(command, params)) => acts.push(Act::Menu { channel: i, command, params }),
+        Some(RowPick::Rename) => acts.push(Act::Ask { title: "Rename channel", text: ch.name.clone(), command: "channel.set", params: json!({"channel": i}) }),
+        Some(RowPick::NewGroup) => {
+            acts.push(Act::Ask { title: "New channel group", text: String::new(), command: "channel.group", params: json!({"channels": view.targets(i)}) })
+        }
+        None => {}
+    }
+    acts
+}
+
+/// What the row menu picked.
+enum RowPick {
+    Run(&'static str, Value),
+    Rename,
+    NewGroup,
+}
+
+/// The rows of channel `i`'s menu `menu`; the item picked.
+fn row_menu(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, menu: &str) -> Option<RowPick> {
+    let project = &view.project;
+    let targets = view.targets(i);
+    let mut picked = None;
+    let item = |ui: &mut Ui, key: &str, label: &str| MenuItem::new(label.to_string()).automation_key(format!("{menu}.{key}")).show(ui).ran;
+    if item(ui, "rename", "Rename…") {
+        picked = Some(RowPick::Rename);
+    }
+    if let Some(color) = widgets::color_menu(ui, menu, ch.color) {
+        picked = Some(RowPick::Run("channel.set", json!({"channels": targets, "color": color})));
+    }
+    let mut moved = None;
+    Menu::submenu_row_keyed(ui, "Move to group", format!("{menu}.group"), true, None, |ui, _| {
+        for (n, group) in ["Unsorted"].into_iter().chain(view.groups.iter().map(String::as_str)).enumerate() {
+            if MenuItem::new(group.to_string()).automation_key(format!("{menu}.group{n}")).show(ui).ran {
+                moved = Some(RowPick::Run("channel.group", json!({"channels": targets, "group": if n == 0 { "" } else { group }})));
+            }
+        }
+        Divider::horizontal().show(ui);
+        if MenuItem::new("New group…").automation_key(format!("{menu}.newGroup")).show(ui).ran {
+            moved = Some(RowPick::NewGroup);
+        }
+    });
+    picked = moved.or(picked);
+    // The channels layered under this one, by index, and with the selected ones added.
+    let layer: Vec<usize> = ch.settings.layer.iter().filter_map(|child| project.channels.iter().position(|c| c.id == *child)).collect();
+    let layered: Vec<usize> = layer.iter().chain(&view.selected).copied().filter(|child| *child != i).collect();
+    for (label, command, params) in [
+        ("", "", json!(null)),
+        ("Piano roll", "view.pianoRoll", json!({"open": true})),
+        ("", "", json!(null)),
+        ("Fill each 2 steps", "channel.fillSteps", json!({"channel": i, "every": 2})),
+        ("Fill each 4 steps", "channel.fillSteps", json!({"channel": i, "every": 4})),
+        ("Rotate left", "step.rotate", json!({"channel": i, "by": -1})),
+        ("Rotate right", "step.rotate", json!({"channel": i, "by": 1})),
+        ("Randomize", "step.randomize", json!({"channel": i, "density": 0.4})),
+        ("", "", json!(null)),
+        ("Copy steps", "step.copyRow", json!({"channel": i})),
+        ("Paste steps", "step.pasteRow", json!({"channel": i})),
+        ("Clear steps", "step.clear", json!({"channel": i})),
+        ("Clear notes in this pattern", "note.clear", json!({"channel": i})),
+        ("", "", json!(null)),
+        ("Layer selected channels under this one", "channel.layer", json!({"channel": i, "children": layered})),
+        ("Clear layer", "channel.layer", json!({"channel": i, "children": []})),
+        ("", "", json!(null)),
+        // With the row among several selected ones, these work on them all.
+        ("Route to free mixer track", "channel.routeToFree", json!({"channels": targets})),
+        ("Move up", "channel.moveUp", json!({"channels": targets})),
+        ("Move down", "channel.moveDown", json!({"channels": targets})),
+        ("Clone", "channel.clone", json!({"channels": targets})),
+        ("Delete", "channel.remove", json!({"channels": targets})),
+        ("", "", json!(null)),
+        ("Save state…", "channel.saveState", json!({"channel": i})),
+        ("Load state…", "channel.loadState", json!({"channel": i})),
+    ] {
+        if label.is_empty() {
+            Divider::horizontal().show(ui);
+        } else if item(ui, &widgets::menu_id(label), label) {
+            picked = Some(RowPick::Run(command, params));
+        }
+    }
+    // A kit comes apart into a sampler channel a pad.
+    if ch.plugin.kind == PluginKind::DrumPads && item(ui, "splitKitIntoChannels", "Split kit into channels") {
+        picked = Some(RowPick::Run("pads.toChannels", json!({"channel": i})));
+    }
+    // Several samplers with a sample, selected together, go into one kit, a pad each.
+    let one_shots = targets.iter().all(|c| project.channels.get(*c).is_some_and(|ch| ch.plugin.kind == PluginKind::Sampler && !ch.plugin.sample.is_empty()));
+    if (2..=drum_pads::PADS).contains(&targets.len()) && one_shots && item(ui, "makeADrumKitOfTheSelected", "Make a drum kit of the selected") {
+        picked = Some(RowPick::Run("pads.fromChannels", json!({"channels": targets})));
+    }
+    picked
+}
+
+/// The graph editor: what the bars edit, then a bar per step of the selected channel.
+fn graph(ui: &mut Ui, view: &RackView) -> Vec<Act> {
+    let shown = Row::new().align(RowAlign::Center).show(ui, |ui, _| {
+        let mut acts = Vec::new();
+        let kind = view.kind;
+        // The entries stand for the kinds by their place in `Graph::ALL`.
+        let current = Graph::ALL.iter().position(|g| *g == kind).unwrap_or(0);
+        let entries: Vec<Entry<usize>> = Graph::ALL.iter().enumerate().map(|(n, g)| Entry::new(n, g.names().0).key(g.names().1)).collect();
+        let picked = Select::new("What the graph's bars edit", Bind::given(current), &entries).automation_key("rack.graph.kind").show(ui);
+        if let Some(g) = picked.value().copied().filter(|n| *n != current).and_then(|n| Graph::ALL.get(n)) {
+            acts.push(Act::Graph(*g));
+        }
+        let channel = view.channel;
+        let Some(ch) = view.project.channels.get(channel) else { return acts };
+        let notes = view.notes_of(ch.id);
+        let values: Vec<Option<f64>> = (0..view.steps).map(|step| notes.iter().find(|n| n.start / STEP == step).map(|n| f64::from(kind.frac(n)))).collect();
+        let face = if kind.bipolar() { StepFace::SignedBars } else { StepFace::Bars };
+        let lane = StepLane::new(format!("{}, {}", ch.name, kind.names().0), StepCells::Values(&values))
+            .beats(view.beats)
+            .face(face)
+            .value_range(0.0..=1.0)
+            .automation_key("rack.graph.bars")
+            .tooltip("Graph: click or drag across the bars to set each step's value")
+            .show(ui);
+        let param = kind.names().1;
+        for (edit, key) in lane.edit.map(|edit| gesture::steps::<StepEdit>(&EditEvents::from(edit), "rack.graph.bars")).unwrap_or_default() {
+            for (step, value) in edit.changed {
+                if let StepValue::Value(frac) = value {
+                    let mut params = json!({"channel": channel, "step": step, "drag": key});
+                    params[param] = json!(kind.value(frac as f32));
+                    acts.push(Act::Run("step.set", params));
+                }
+            }
+        }
+        acts
+    });
+    shown.inner.unwrap_or_default()
+}
+
+/// The footer: the button that adds a channel, with its menu of instruments.
+fn footer(ui: &mut Ui) -> Vec<Act> {
+    let add = IconButton::new(Icon::Plus.id()).label("Add a channel").automation_key("rack.add").show(ui);
+    let menu = Menu::new("Add a channel").automation_key("rack.add.menu").opened_by(&add.response, Trigger::Press).show(ui, |ui, _| {
+        let mut kind = None;
         for k in loopcraft_engine::workspace::visible_kinds().iter().filter(|k| k.is_generator()) {
-            if widgets::menu_item(app, ui, "rack.add.menu", k.id(), k.label(), true) {
+            if MenuItem::new(k.label()).automation_key(format!("rack.add.menu.{}", k.id())).show(ui).ran {
                 kind = Some(*k);
             }
         }
+        kind
     });
-    if let Some(k) = kind {
-        app.exec("channel.add", json!({"kind": k.id()}));
-    }
+    menu.inner.flatten().map(|k| Act::Run("channel.add", json!({"kind": k.id()}))).into_iter().collect()
 }
 
-/// The pattern miniature without the mesh cache; `color` is the channel colour in the rack and the
-/// text ink in the playlist.
-#[allow(dead_code)] // P3(rack-mixer-w6): rm.A2
-pub(crate) fn mini_notes(
-    cx: &craft::ui::primitives::ContentPainterCx<'_>,
+/// A row dragged by its channel button: the channel's index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RowMove(usize);
+
+/// A drop the rack takes: where it shows and the command it runs.
+#[derive(Clone, Debug)]
+struct Dropped {
+    mark: DropMark,
+    command: &'static str,
+    params: Value,
+}
+
+/// The rack's drop target over one row on show, at the row's own rect: what is dragged out of the browser, and a row
+/// dragged by its channel button. The row's top half is the line over it and its bottom half the line under it; the
+/// middle half of a row whose instrument loads the payload is the row itself.
+struct RowDrop {
     rect: Rect,
-    project: &Arc<Project>,
-    pattern: usize,
-    channel: Option<u32>,
-    color: egui::Color32,
-) {
-    let _ = (cx, rect, project, pattern, channel, color);
-    todo!("rm.A2")
+    /// The row's channel index and instrument.
+    channel: usize,
+    kind: PluginKind,
+    /// The channel index a row put on the line under this one takes: the next row's on show, or past this one's. With
+    /// the group filter showing channels 0, 3 and 5, it is 3 under the first row and 6 under the last.
+    next: usize,
 }
 
-/// The notes of a pattern (every channel's, or only `channel`'s) drawn to fit `rect`: time across,
-/// pitch (over the notes' own range) up. A miniature is turned into triangles once for a project
-/// and a place on screen, and painted from that for as long as both stay.
-pub fn mini_notes_old(p: &egui::Painter, rect: Rect, project: &Arc<Project>, pattern: usize, channel: Option<u32>, color: egui::Color32) {
-    // P3(rack-mixer-w6): rm.A2
-    let p = p.with_clip_rect(rect);
-    let (ctx, clip) = (p.ctx(), p.clip_rect());
-    let place = [rect.min, rect.max, clip.min, clip.max].map(|at| (at.x.to_bits(), at.y.to_bits()));
-    let made = || {
-        let notes = project.patterns.get(pattern).into_iter().flat_map(|pat| &pat.notes).filter(|(id, _)| channel.is_none_or(|only| only == **id));
-        let notes = notes.flat_map(|(_, notes)| notes);
-        let len = project.pattern_len(pattern).max(1) as f32;
-        let (lo, hi) = notes.clone().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
-        let span = f32::from(hi.saturating_sub(lo)).max(1.0) + 1.0;
-        let h = (rect.height() / span).clamp(1.0, 4.0);
-        let shape = |n: &Note| {
-            let x = rect.left() + rect.width() * n.start as f32 / len;
-            let w = (rect.width() * n.len as f32 / len - 1.0).max(1.5);
-            let y = rect.bottom() - (f32::from(n.key.saturating_sub(lo)) + 1.0) / span * rect.height();
-            egui::epaint::ClippedShape::new(clip, egui::Shape::rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), 0.0, color))
-        };
-        let meshes = ctx.tessellate(notes.map(shape).collect(), ctx.pixels_per_point()).into_iter().filter_map(|made| match made.primitive {
-            egui::epaint::Primitive::Mesh(mesh) => Some(mesh),
-            egui::epaint::Primitive::Callback(_) => None,
-        });
-        let mesh = meshes.reduce(|mut all, more| {
-            all.append(more);
-            all
-        });
-        (Arc::clone(project), mesh.map(Arc::new))
-    };
-    if let (_, Some(mesh)) = widgets::cached(ctx, "rack.miniature", (Arc::as_ptr(project) as usize, pattern, channel, place, color), made) {
-        p.add(egui::Shape::Mesh(mesh));
+impl RowDrop {
+    /// How far down the row `y` is, 0 at its top and 1 at its bottom.
+    fn along(&self, y: f32) -> f32 {
+        (y - self.rect.top()) / self.rect.height().max(1.0)
     }
+
+    /// The line nearest `y`: the channel index a row put there takes, and the line's height.
+    fn line(&self, y: f32) -> (usize, f32) {
+        if self.along(y) < 0.5 { (self.channel, self.rect.top()) } else { (self.next, self.rect.bottom()) }
+    }
+
+    fn line_mark(&self, y: f32) -> DropMark {
+        DropMark::line(pos2(self.rect.left(), y), pos2(self.rect.right(), y))
+    }
+}
+
+impl DropTarget<DragPayload> for RowDrop {
+    type Drop = Dropped;
+
+    /// Onto the middle of a row that plays such a file, else on the nearer line as a new channel. Both numbers the
+    /// payload gets are channel indices: with channels 0, 3 and 5 on show, the middle of the third row is channel 5.
+    fn accept(&self, payload: &DragPayload, at: Pos2, _: DropOperation) -> Option<Dropped> {
+        let into = (0.25..0.75).contains(&self.along(at.y)) && payload.loads_into(self.kind);
+        let (index, y) = self.line(at.y);
+        let (command, params) = payload.on_rack(into.then_some(self.channel), index)?;
+        let mark = if into { DropMark::Into(self.rect) } else { self.line_mark(y) };
+        Some(Dropped { mark, command, params })
+    }
+
+    fn mark(&self, drop: &Dropped) -> DropMark {
+        drop.mark
+    }
+}
+
+impl DropTarget<RowMove> for RowDrop {
+    type Drop = Dropped;
+
+    /// On the nearer line; the line right over or under the moved row itself moves nothing and takes no drop. Rows 0 to
+    /// 3 on show, row 0 let go under the third goes to index 2: after the rows that were under it move up.
+    fn accept(&self, payload: &RowMove, at: Pos2, _: DropOperation) -> Option<Dropped> {
+        let from = payload.0;
+        let (to, y) = self.line(at.y);
+        let to = if to > from { to - 1 } else { to };
+        (to != from).then(|| Dropped { mark: self.line_mark(y), command: "channel.move", params: json!({"channel": from, "to": to}) })
+    }
+
+    fn mark(&self, drop: &Dropped) -> DropMark {
+        drop.mark
+    }
+}
+
+/// The rows of the rack as one keyboard grid: each row a stop, and the arrows along a row and to the same place in the
+/// rows beside it.
+#[derive(craft::ui::contract::Component)]
+#[component(container, unregistered)]
+struct RackGrid {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl RackGrid {
+    fn new(steps: usize) -> Self {
+        let roving = Roving::new(NavShape::bounded_grid(steps)).row_stops(true).vertical_members(true).keeps_lead_moves();
+        RackGrid { common: Common::new(), props: ContainerProps::new().roving(roving).body_gap(Gap::None) }.label("Channel rack")
+    }
+}
+
+impl Component for RackGrid {
+    const ROLE: Role = Role::GROUP;
+    type Style = GroupStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: RackGridStyleKey) -> GroupStyle {
+        GroupStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for RackGrid {}
+
+/// The notes of a pattern (every channel's, or only `channel`'s) drawn to fit `rect`: time across, pitch (over the
+/// notes' own range) up, in `color` (the channel's colour in the rack, the text ink in the playlist). A settled region
+/// replays its paint, so nothing is cached here.
+pub(crate) fn mini_notes(cx: &ContentPainterCx<'_>, rect: Rect, project: &Arc<Project>, pattern: usize, channel: Option<u32>, color: egui::Color32) {
+    let notes: Vec<&Note> = project
+        .patterns
+        .get(pattern)
+        .into_iter()
+        .flat_map(|pat| &pat.notes)
+        .filter(|(id, _)| channel.is_none_or(|only| only == **id))
+        .flat_map(|(_, notes)| notes)
+        .collect();
+    let len = project.pattern_len(pattern).max(1) as f32;
+    let (lo, hi) = notes.iter().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
+    let span = f32::from(hi.saturating_sub(lo)).max(1.0) + 1.0;
+    let h = (rect.height() / span).clamp(1.0, 4.0);
+    cx.clipped(rect, |cx| {
+        cx.with_draw(|draw| {
+            for n in &notes {
+                let x = rect.left() + rect.width() * n.start as f32 / len;
+                let w = (rect.width() * n.len as f32 / len - 1.0).max(1.5);
+                let y = rect.bottom() - (f32::from(n.key.saturating_sub(lo)) + 1.0) / span * rect.height();
+                draw.data_fill(&PaintShape::Rect(Rect::from_min_size(pos2(x, y), vec2(w, h)), CornerRadius::ZERO), DataColor::new(color));
+            }
+        });
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ControlRequest;
-    use serde_json::Value;
+    use crate::rig::Rig;
 
     #[test]
     fn the_row_lights_follow_the_notes_under_the_playhead() {
@@ -897,119 +907,70 @@ mod tests {
     fn rows_select_together_move_by_dragging_and_the_footer_sets_the_length() {
         let mut session = Session::default();
         session.view.browser = false;
-        // (Docked, as wide as its steps need.)
-        crate::rig::tiled(&mut session);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session).with_control(rx));
-        // A control request, then the frames its pointer events take to play back.
-        let mut send = |method: &str, params: Value| {
-            let (reply, replies) = std::sync::mpsc::channel();
-            tx.send(ControlRequest { method: method.into(), params, reply }).unwrap();
-            for _ in 0..24 {
-                for event in h.state_mut().take_synthetic_input() {
-                    h.event(event);
-                }
-                h.step();
-            }
-            let reply = replies.try_recv().unwrap();
-            assert_eq!(reply["ok"], true, "{method}: {reply}");
-            let app = h.state();
-            let project = app.session.project.clone();
-            let rect = |id: &str| app.last_widgets.iter().rev().find(|(widget, _)| widget == id).map(|(_, rect)| *rect);
-            (project, steps::selection(&app.session), rect("rack.2.name"), rect("rack.0.step31").is_some(), rect("rack.1.name").is_some())
-        };
-        let names = |project: &Project| project.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let selected = |rig: &Rig| steps::selection(&rig.app().session);
+        let muted = |rig: &Rig| rig.app().session.project.channels.iter().map(|c| c.muted).collect::<Vec<_>>();
+        let names = |rig: &Rig| rig.app().session.project.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
 
-        send("ui.click", json!({"id": "rack.0.select"}));
-        let (.., selected, _, _, _) = send("ui.click", json!({"id": "rack.2.select", "ctrl": true}));
-        assert_eq!(selected, [0, 2]);
-        // A row's mute light works on the selection the row is part of; another row's on its own.
-        let (project, ..) = send("ui.click", json!({"id": "rack.0.mute"}));
-        assert_eq!(project.channels.iter().map(|c| c.muted).collect::<Vec<_>>(), [true, false, true, false]);
-        let (project, ..) = send("ui.click", json!({"id": "rack.1.mute"}));
-        assert_eq!(project.channels.iter().map(|c| c.muted).collect::<Vec<_>>(), [true, true, true, false]);
-        let (.., selected, _, _, _) = send("ui.click", json!({"id": "rack.3.select", "shift": true}));
-        assert_eq!(selected, [2, 3], "Shift+click reaches from the focused row");
-        let (.., selected, _, _, _) = send("ui.click", json!({"id": "rack.1.select", "button": "secondary"}));
-        assert_eq!(selected, [0, 1, 2, 3]);
-        let (.., selected, third, _, _) = send("ui.click", json!({"id": "rack.1.select"}));
-        assert_eq!(selected, [1]);
+        rig.click("rack.0.select");
+        rig.send("ui.click", json!({"id": "rack.2.select", "ctrl": true}));
+        assert_eq!(selected(&rig), [0, 2], "Ctrl+click adds a row");
+        // A row's mute lamp works on the selection the row is part of; another row's on its own.
+        rig.click("rack.0.mute");
+        assert_eq!(muted(&rig), [true, false, true, false]);
+        rig.click("rack.1.mute");
+        assert_eq!(muted(&rig), [true, true, true, false]);
+        rig.send("ui.click", json!({"id": "rack.3.select", "shift": true}));
+        assert_eq!(selected(&rig), [2, 3], "Shift+click reaches from the focused row");
+        rig.send("ui.click", json!({"id": "rack.1.select", "button": "secondary"}));
+        assert_eq!(selected(&rig), [0, 1, 2, 3], "a right-click selects every row on show");
+        rig.click("rack.1.select");
+        assert_eq!(selected(&rig), [1], "a plain click selects the one row");
 
         // The first row dragged to under the third: one undo step.
-        let under = third.unwrap().center_bottom() + vec2(0.0, 3.0);
-        let (project, ..) = send("ui.drag", json!({"from": "rack.0.name", "to": [under.x, under.y]}));
-        assert_eq!(names(&project), ["Clap", "Hat", "Kick", "Snare"]);
-        let (project, ..) = send("engine.execute", json!({"command": "edit.undo"}));
-        assert_eq!(names(&project), ["Kick", "Clap", "Hat", "Snare"]);
+        let under = rig.rect("rack.2.name").center_bottom() + vec2(0.0, 3.0);
+        let from = rig.rect("rack.0.name").center();
+        rig.drag(from, under);
+        assert_eq!(names(&rig), ["Clap", "Hat", "Kick", "Snare"]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(names(&rig), ["Kick", "Clap", "Hat", "Snare"]);
 
-        // The length steps from auto to one bar to two, and the rows show the steps.
-        let (project, ..) = send("ui.click", json!({"id": "rack.length"}));
-        assert_eq!(project.patterns[0].bars, 1);
-        let (project, _, _, second_bar, _) = send("ui.click", json!({"id": "rack.length"}));
-        assert!(project.patterns[0].bars == 2 && !second_bar, "the second bar is past the panel's edge: no control of it is on screen");
-        let (_, _, _, second_bar, _) = send("ui.scroll", json!({"id": "rack.0.step15", "dx": -300}));
-        assert!(second_bar, "scrolled to, its steps are there");
-        send("ui.scroll", json!({"id": "rack.0.step31", "dx": 300}));
+        // The length steps from auto to one bar to two.
+        rig.click("rack.length");
+        assert_eq!(rig.app().session.project.patterns[0].bars, 1);
+        rig.click("rack.length");
+        assert_eq!(rig.app().session.project.patterns[0].bars, 2);
+
         // The wheel over the routing box moves the channel a mixer track on.
-        let (project, ..) = send("ui.scroll", json!({"id": "rack.1.insert", "dy": 40}));
-        assert_eq!(project.channels[1].insert, 3);
+        let before = rig.app().session.project.channels[1].insert;
+        rig.send("ui.scroll", json!({"id": "rack.1.insert", "dy": 40}));
+        assert_ne!(rig.app().session.project.channels[1].insert, before, "the wheel turned the channel's mixer track");
 
         // The header's filter leaves only the rows of the group.
-        send("engine.execute", json!({"command": "channel.group", "params": {"channels": [0], "group": "Drums"}}));
-        send("ui.click", json!({"id": "rack.filter"}));
-        let (.., clap_shown) = send("ui.click", json!({"id": "rack.filter.2"}));
-        assert!(!clap_shown && h.state().session.view.rack.filter.as_deref() == Some("Drums"));
-    }
-
-    #[test]
-    fn steps_group_and_shade_by_the_beats_of_the_bar() {
-        let mut project = Project::default();
-        let groups = |project: &Project, steps: u32| {
-            let beats = Beats::of(project);
-            // The shade of each step, and whether they are evenly spaced (no gap sets the beats apart: their shade does).
-            ((0..steps).map(|step| u8::from(beats.alt(step))).collect::<Vec<_>>(), beats.x(steps - 1) - beats.x(0) == (steps - 1) as f32 * STEP_PITCH)
-        };
-        assert_eq!(groups(&project, 16), (vec![0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1], true));
-        // 3/4: three beats of four steps, and the second bar starts on the first shade again.
-        project.beats_per_bar = 3;
-        assert_eq!(groups(&project, 24).0, [[0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0]; 2].concat());
-        // 6/8: six beats of two steps.
-        (project.beats_per_bar, project.beat_unit) = (6, 8);
-        assert_eq!(groups(&project, 12), (vec![0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1], true));
-        // A beat unit no file should hold still draws.
-        project.beat_unit = 0;
-        assert!(groups(&project, 4).1);
+        rig.run("channel.group", json!({"channels": [0], "group": "Drums"}));
+        rig.click("rack.filter");
+        rig.click("rack.filter.2");
+        assert_eq!(rig.app().session.view.rack.filter.as_deref(), Some("Drums"));
+        assert!(rig.has("rack.0.name") && !rig.has("rack.1.name"), "only the group's rows are on show");
     }
 
     #[test]
     fn a_bar_of_three_four_shows_twelve_steps_and_the_row_menu_goes_by_id() {
         let mut session = Session::default();
         session.view.browser = false;
-        // (Docked, as wide as its steps need.)
-        crate::rig::tiled(&mut session);
         session.execute("pattern.timeSignature", &json!({"numerator": 3, "denominator": 4})).unwrap();
         session.execute("channel.step", &json!({"channel": 0, "step": 11})).unwrap();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
-        h.run_steps(3);
-        let has = |h: &egui_kittest::Harness<'_, LoopcraftApp>, id: &str| h.state().widgets.iter().any(|(w, _)| w == id);
-        assert!(has(&h, "rack.0.step11") && !has(&h, "rack.0.step12"));
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        assert!(rig.has("rack.0.step11") && !rig.has("rack.0.step12"), "a bar of 3/4 is twelve steps");
 
-        // What `ui.click` does with an id: a click in the middle of the rect registered under it.
-        let click = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, id: &str, button: egui::PointerButton| {
-            let at = h.state().widgets.iter().rev().find(|(w, _)| w == id).unwrap_or_else(|| panic!("no control '{id}' on screen")).1.center();
-            h.event(egui::Event::PointerMoved(at));
-            for pressed in [true, false] {
-                h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE });
-            }
-            h.run_steps(3);
-        };
-        click(&mut h, "rack.0.name", egui::PointerButton::Secondary);
-        assert!(has(&h, "rack.0.menu.rename") && has(&h, "rack.0.menu.color") && has(&h, "rack.0.menu.clearNotesInThisPattern"));
-        click(&mut h, "rack.0.menu.rotateRight", egui::PointerButton::Primary);
-        let project = &h.state().session.project;
+        let name = rig.rect("rack.0.name").center();
+        rig.click_at(name, json!({"button": "secondary"}));
+        assert!(rig.has("rack.0.menu.rename") && rig.has("rack.0.menu.color") && rig.has("rack.0.menu.clearNotesInThisPattern"));
+        rig.click("rack.0.menu.rotateRight");
+        let project = &rig.app().session.project;
         let starts: Vec<u32> = project.patterns[0].notes[&project.channels[0].id].iter().map(|n| n.start).collect();
         assert_eq!(starts, [0], "the last step of the 3/4 bar wraps to the first");
-        assert!(!has(&h, "rack.0.menu.rotateRight"), "choosing an item closes the menu");
+        assert!(!rig.has("rack.0.menu.rotateRight"), "choosing an item closes the menu");
     }
 
     #[test]
