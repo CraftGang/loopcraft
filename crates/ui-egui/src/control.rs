@@ -8,13 +8,14 @@
 //! | `engine.commands` | | every command: id, label, menu, shortcut, params |
 //! | `engine.inspect` | | project, selection, transport, view, file state, meters |
 //! | `ui.widgets` | `prefix?` | automation key (`id`) and rect (`x`, `y`, `w`, `h`) of every control in the window's access tree; `value`, where a control has one, is what a screen reader is told of it (`+3.2 dB` on a fader or a peak read-out, `Position: 5:01:00` on the transport's display, `Voices: 3` in the performance monitor, a knob's setting in its units); `hint: false` on a control that shows nothing in the hint bar |
-//! | `ui.click` | `id` (an automation key) or `x`,`y`; `button?` (left, right, middle), `count?` (2 is a double click), `hold?`, modifiers | |
+//! | `ui.click` | `id` (an automation key) or `x`,`y`; `button?` (primary or left, secondary or right, middle), `double?` or `count?` (2 is a double click), `hold?`, modifiers | |
+//! | `ui.pointer_down`, `ui.pointer_up` | `id` or `x`,`y`; `button?`, modifiers | press or release across settled frames |
 //! | `ui.move` | `id` or `x`,`y`; `rest?` | moves the pointer there without pressing (hover: hints, tool cursors) |
-//! | `ui.drag` | `from`, `to`, `steps?`, `button?`, modifiers | |
-//! | `ui.wheel` | `id` or `x`,`y`; `dx?`, `dy?`, `unit?`, modifiers | |
-//! | `ui.key` | `key`, `hold?`, modifiers | a key that is held (a note of the typing keyboard) comes up with `ui.release` |
+//! | `ui.drag` | `from`, `to` (each an id, `[x, y]` or a point object), `steps?`, `button?`, modifiers | |
+//! | `ui.scroll` (or `ui.wheel`) | `id` or `x`,`y`; `dx?`, `dy?`, `unit?`, modifiers | |
+//! | `ui.key` | `key`, `action?` (press, down, up), `hold?`, modifiers | a key that goes `down` (or is held) comes up with `action: up` or `ui.release` |
 //! | `ui.release` | `button?` or `key?` | |
-//! | `ui.type` | `text` | |
+//! | `ui.text` (or `ui.type`) | `text` | |
 //! | `ui.focus`, `ui.drop`, `ui.ime`, `ui.capsLock` | as the framework's input methods take them | |
 //! | `ui.find` | `control` or `id` | the control's description from the access tree |
 //! | `ui.dock.apply` | `action` | the panels the action closed |
@@ -26,7 +27,13 @@
 //! The `ui.*` input methods are the framework's (craft-automation's `synthetic`): input is queued
 //! and plays back over the following passes, one step a pass, exactly as a person's input would
 //! arrive, and the reply comes once the app has processed all of it. Modifiers are the booleans
-//! `ctrl`, `shift`, `alt`, `command`.
+//! `ctrl`, `shift`, `alt`, `command`. The methods and parameters above that the framework spells
+//! otherwise (`ui.text`, `ui.scroll`, `ui.pointer_down`, `ui.pointer_up`, `double`, `action`, a
+//! drag's points as ids or `[x, y]`) are this protocol's own and are read into the framework's.
+//!
+//! A click by key goes to the control's own action when the control declares it (its click, or
+//! its context menu for the secondary button); on a control that declares none it is a press at
+//! the control's centre, as a person's click is.
 //!
 //! `harness.advance` is the clock of a host without an audio device (the snapshot harness, tests):
 //! there nothing moves the playhead, so recording, automation and the meters stand still until it
@@ -61,12 +68,13 @@
 //! (its Tools key and a right-click on empty space) `piano.menu.<item>`. The piano roll's View key
 //! lists its entries as `piano.view.<item>`.
 
-use craft::automation::access::{NO_TREE, NodeTarget, access_method};
+use craft::automation::access::{NO_TREE, NodeTarget, access_method, resolve};
 use craft::automation::control::{ControlChannel, ControlRequest, Reply};
 use craft::automation::dialogs::dialog_reply;
 use craft::automation::files::pick_method;
 use craft::automation::screenshot::{ScreenshotParams, settle_ms};
 use craft::automation::synthetic::{input_method, is_input_method};
+use craft::ui::runtime::egui::access::Declared;
 use craft::ui::runtime::motion;
 use craft::ui::runtime::windows::WindowHost;
 use egui::{Modifiers, ViewportId};
@@ -126,7 +134,7 @@ fn no_document(_page: usize, _at: egui::Pos2) -> Option<egui::Pos2> {
 /// lacks that key, and the key has a way in (for a menu entry, a menu title the tree has). `None`
 /// lets the request run as it is, and a key still missing is the framework's error.
 fn needs_reveal(request: &ControlRequest, host: &WindowHost) -> Option<Reveal> {
-    if !is_input_method(request) {
+    if !is_input(request) {
         return None;
     }
     let Ok(Some(NodeTarget::Key(key))) = NodeTarget::from_params(&request.params) else { return None };
@@ -140,13 +148,110 @@ fn needs_reveal(request: &ControlRequest, host: &WindowHost) -> Option<Reveal> {
     }
 }
 
-/// The reply of a framework input method: queued input replies once the app has processed it.
-/// `None` for a method that is not an input method.
+/// The input methods of this protocol that the framework's input methods name otherwise.
+const PROTOCOL_INPUT: [&str; 4] = ["ui.text", "ui.scroll", "ui.pointer_down", "ui.pointer_up"];
+
+/// Whether `request` is input: a framework input method or one of [`PROTOCOL_INPUT`].
+fn is_input(request: &ControlRequest) -> bool {
+    is_input_method(request) || PROTOCOL_INPUT.contains(&request.method.as_str())
+}
+
+/// The reply of an input method: queued input replies once the app has processed it. `None` for
+/// a method that is not an input method.
 fn input_reply(method: &str, params: &Value, host: &WindowHost) -> Option<Reply> {
-    input_method(method, params, host, WINDOW, &no_document).map(|queued| match queued {
+    let queued = match driver_request(method, params, host) {
+        Ok((method, params)) => input_method(method, &params, host, WINDOW, &no_document)?,
+        Err(error) => Err(error),
+    };
+    Some(match queued {
         Ok(()) => Reply::AfterInput,
         Err(error) => Reply::from_result(Err(error)),
     })
+}
+
+/// The framework input request (`synthetic::input_method`'s method and params) that an input
+/// request of this protocol is; a method that is no input passes through unchanged, and
+/// `input_method` declines it.
+fn driver_request<'a>(method: &'a str, params: &Value, host: &WindowHost) -> Result<(&'a str, Value), String> {
+    let mut p = params.clone();
+    if let Some(fields) = p.as_object_mut()
+        && fields.get("button").and_then(Value::as_str) == Some("primary")
+    {
+        fields.insert("button".into(), json!("left"));
+    }
+    Ok(match method {
+        "ui.text" => ("ui.type", p),
+        "ui.scroll" => ("ui.wheel", p),
+        // A held press at a node is pressed at its place.
+        "ui.pointer_down" => ("ui.click", with(p, "hold", json!(true))),
+        "ui.pointer_up" => {
+            if p.get("button").is_none() {
+                p = with(p, "button", json!("left"));
+            }
+            // A release takes no modifiers: they come up with the button.
+            if let Some(fields) = p.as_object_mut() {
+                for flag in ["modifiers", "shift", "alt", "command", "ctrl"] {
+                    fields.remove(flag);
+                }
+            }
+            ("ui.release", p)
+        }
+        "ui.click" => {
+            let double = p.as_object_mut().and_then(|fields| fields.remove("double"));
+            if double.as_ref().and_then(Value::as_bool) == Some(true) {
+                p = with(p, "count", json!(2));
+            }
+            (method, by_own_action_or_at_centre(p, host))
+        }
+        "ui.key" => match p.as_object_mut().and_then(|fields| fields.remove("action")) {
+            None => (method, p),
+            Some(action) => match action.as_str() {
+                Some("press") => (method, p),
+                Some("down") => (method, with(p, "hold", json!(true))),
+                Some("up") => ("ui.release", json!({"key": p.get("key").cloned().unwrap_or(Value::Null)})),
+                _ => return Err(format!("action {action} is not press, down or up")),
+            },
+        },
+        "ui.drag" => {
+            for end in ["from", "to"] {
+                let point = match p.get(end) {
+                    Some(Value::String(id)) => json!({"id": id}),
+                    Some(Value::Array(xy)) => json!({"x": xy.first().cloned().unwrap_or(Value::Null), "y": xy.get(1).cloned().unwrap_or(Value::Null)}),
+                    _ => continue,
+                };
+                p = with(p, end, point);
+            }
+            (method, p)
+        }
+        _ => (method, p),
+    })
+}
+
+/// A click by key on a control that does not declare what the click asks of it (its click, or its
+/// context menu for the secondary button) is a press at the control's centre, as a person's is: the
+/// framework presses a node's place when the request names a fraction of it.
+fn by_own_action_or_at_centre(p: Value, host: &WindowHost) -> Value {
+    let Ok(Some(target)) = NodeTarget::from_params(&p) else { return p };
+    let action = if matches!(p.get("button").and_then(Value::as_str), Some("right" | "secondary")) { Declared::ContextMenu } else { Declared::Click };
+    let declared = host.access_tree_view(WINDOW).is_some_and(|tree| resolve(&tree, &target, action).is_ok());
+    if declared { p } else { pointer_at_node(p) }
+}
+
+/// A pointer request at a node, pressed at its centre unless it names a fraction of it.
+fn pointer_at_node(p: Value) -> Value {
+    if p.get("fx").is_some() || p.get("fy").is_some() {
+        return p;
+    }
+    with(with(p, "fx", json!(0.5)), "fy", json!(0.5))
+}
+
+/// `p` with `field` set to `value`; params that are no object stay as they are, for the framework
+/// to refuse.
+fn with(mut p: Value, field: &str, value: Value) -> Value {
+    if let Some(fields) = p.as_object_mut() {
+        fields.insert(field.to_owned(), value);
+    }
+    p
 }
 
 /// `ui.widgets`: every keyed control of the window's access tree, with its rect, the value it tells
@@ -229,7 +334,7 @@ impl LoopcraftApp {
             return;
         }
         let (host, settle) = (WindowHost::of(ctx), settle_delay(ctx));
-        while let Some(request) = control.channel.next_request_if(|request| is_input_method(request) && needs_reveal(request, &host).is_none()) {
+        while let Some(request) = control.channel.next_request_if(|request| is_input(request) && needs_reveal(request, &host).is_none()) {
             let reply = input_reply(&request.method, &request.params, &host).unwrap_or_else(|| unknown(&request.method));
             control.channel.settle(request, reply, None, settle);
         }
