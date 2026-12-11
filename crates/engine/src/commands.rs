@@ -181,7 +181,14 @@ pub const CORE: &[Command] = &[
     cmd("edit.paste", "Paste", "Edit/Paste", "Ctrl+V", "channel?, pattern?, start? (ticks; the copied position when omitted)", paste_notes),
     cmd("note.clear", "Delete all notes", "", "", "channel?, pattern?", note_clear),
     cmd("playlist.addClip", "Add clip", "", "", "track? (0), start (ticks), pattern? | audio (channel index), len? (ticks)", playlist_add_clip),
-    cmd("playlist.setClip", "Change clip", "", "", "clip, track?, start?, len?, offset?, muted?", playlist_set_clip),
+    cmd(
+        "playlist.setClip",
+        "Change clip",
+        "",
+        "",
+        "clip, track?, start?, len?, offset?, muted?; or clips (indexes) and dlen (ticks, the change of length), least? (ticks, the shortest a shortening leaves)",
+        playlist_set_clip,
+    ),
     cmd("playlist.removeClip", "Delete clip", "", "", "clip", playlist_remove_clip),
     cmd(
         "playlist.track",
@@ -788,6 +795,9 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("clips").is_some() {
+        return set_clip_lengths(s, p);
+    }
     let i = need(p, "clip")? as usize;
     let tracks = s.project.tracks.len();
     let to = p.get("track").map(|_| index(p, "track", 0)).transpose()?;
@@ -814,6 +824,21 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(m) = flag(p, "muted") {
         clip.muted = m;
+    }
+    Ok(Value::Null)
+}
+
+/// `playlist.setClip` on `clips` (and the groups they are in): each one's length changes by
+/// `dlen`, and a shortening stops at `least` (1 when omitted), or at the clip's own length when it
+/// is already shorter. One command for every clip, so one undo step.
+fn set_clip_lengths(s: &mut Session, p: &Value) -> Result<Value> {
+    let list = crate::arrange::clip_list(s, p)?;
+    let (by, least) = (delta(p, "dlen"), i64::from(tick(p, "least").unwrap_or(1).max(1)));
+    let clips = &mut s.edit().clips;
+    for i in list {
+        let Some(clip) = clips.get_mut(i) else { continue };
+        let len = i64::from(clip.len);
+        clip.len = len.saturating_add(by).max(least.min(len)).clamp(1, i64::from(MAX_TICK)) as u32;
     }
     Ok(Value::Null)
 }
@@ -1321,4 +1346,32 @@ fn automation_remove(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The playlist's Lengthen and Shorten keys: one command changes every taken clip's length, a
+    /// shortening stops at a cell (or at a clip already shorter than one), and the press is one
+    /// undo step however many clips it changed.
+    #[test]
+    fn a_length_change_of_several_clips_is_one_step() {
+        let mut s = Session::default();
+        for (start, len) in [(0, 384), (768, 48)] {
+            s.execute("playlist.addClip", &json!({"start": start, "len": len})).unwrap();
+        }
+        let lens = |s: &Session| s.project.clips.iter().map(|c| c.len).collect::<Vec<_>>();
+        let before = s.project.clone();
+
+        s.execute("playlist.setClip", &json!({"clips": [0, 1], "dlen": 96})).unwrap();
+        let longer = lens(&s);
+        assert!(longer[0] > 384 && longer[1] > 48, "{longer:?}");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project, before, "one press is one undo step");
+
+        s.execute("playlist.setClip", &json!({"clips": [0, 1], "dlen": -960, "least": 96})).unwrap();
+        let shorter = lens(&s);
+        assert!(shorter[0] == 96 && shorter[1] == 48, "a shortening stops at a cell, or at a clip already shorter: {shorter:?}");
+    }
 }

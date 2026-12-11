@@ -397,7 +397,7 @@ and are no edits: nothing to undo.
 
 `ui_widgets` lists what is on screen. The patterns: `transport.play`, `transport.tempo`, `transport.position` (a read-out: a screen reader is told `Position: bar:step:tick`),
 `view.mixer`, `snap`, `pattern.picker` (its rows are `pattern.picker.<n>`), `rack.<channel>.step<n>`, `rack.<channel>.volume`,
-`rack.<channel>.name`, `playlist.grid`, `playlist.clip<n>`, `playlist.track<n>.mute`, `playlist.track<n>.arm`, `playlist.track<n>.more` (the
+`rack.<channel>.name`, `playlist.grid`, `playlist.clip.<n>`, `playlist.track<n>.mute`, `playlist.track<n>.arm`, `playlist.track<n>.more` (the
 track's menu key; it and the arm light only on a track 40 points tall or more), `playlist.scroll.x` (the overview over the ruler:
 drag its window to scroll, its edges to zoom), `playlist.marker.<id>` (a tab of the marker lane, by the marker's id: click, drag, double-click), `piano.grid`,
 `piano.note<n>`, `piano.keys`, `piano.ruler`, `piano.tool.<tool>`, `piano.channel`, `piano.stamp`,
@@ -423,7 +423,7 @@ Menus and lists are controls while they are open:
 | A submenu of the main menu | `menu.<name>.sub.<submenu>`: `menu.file.sub.export` |
 | An instrument in the Add menu, a link in the Help menu | `menu.add.<kind>`, `menu.help.<link>` |
 | The menu of a clip on the playlist's grid, and of an automation point | `playlist.menu.<item>`, `playlist.point.<item>` |
-| The handles of an audio clip: its fades and its gain | `playlist.clip<n>.fadeIn`, `playlist.clip<n>.fadeOut` (drag along the clip; with `alt`, up or down by more than 6 pixels picks the curve), `playlist.clip<n>.gain` (drag up or down, 4 pixels a decibel; a double-click is 0 dB) |
+| The handles of an audio clip: its fades and its gain | `playlist.clip.<n>.fadeIn`, `playlist.clip.<n>.fadeOut` (drag along the clip; with `alt`, up or down by more than 6 pixels picks the curve), `playlist.clip.<n>.gain` (drag up or down, 4 pixels a decibel; a double-click is 0 dB) |
 | The dialog of a clip tool that takes numbers (`playlist.menu.consolidate`, `.pitch`, `.fitBars`, `.chop`, `.stripSilence`) | `piano.dialog.<param>` with `.less` and `.more`, `piano.dialog.go`, `piano.dialog.cancel`: the piano roll's tool dialog, on a clip. Its settings are in `view.piano.dialog` |
 | The piano roll's Tools menu (also a right-click on empty space), and its View menu | `piano.menu.<item>`, `piano.view.<item>` |
 | The submenus of those menus, which open on a click | `piano.menu.chord`, `piano.menu.flip`, `piano.menu.transpose` (entries `piano.menu.<submenu>.<item>`: `piano.menu.transpose.octaveUp`); a clip's `playlist.menu.gain` (entries `playlist.menu.gain<dB>`: `playlist.menu.gain-6`) and `playlist.menu.fadeCurve` (`playlist.menu.curveLinear`, `curveEqualPower`, `curveSCurve`); a track's `playlist.track<n>.menu.height` |
