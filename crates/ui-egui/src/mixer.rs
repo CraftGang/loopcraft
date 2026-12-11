@@ -910,6 +910,7 @@ mod tests {
         rig.run("mixer.select", json!({"insert": 2}));
         // A click on an empty slot lists the effects; typing narrows the list and Enter takes the first.
         rig.click("mixer.slot0");
+        eprintln!("DIAG slots_take_effects_from_the_list_reorder_by_a_drag_and_carry_a_mix_knob: keys {:?}", rig.keys("mixer.slot"));
         assert!(rig.has("mixer.slot0.menu.search") && rig.has("mixer.slot0.menu.reverb"));
         rig.text("chor");
         assert!(rig.has("mixer.slot0.menu.chorus") && !rig.has("mixer.slot0.menu.reverb"));
