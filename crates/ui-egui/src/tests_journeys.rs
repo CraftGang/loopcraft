@@ -23,6 +23,7 @@ pub(super) fn start(name: &str, setup: impl FnOnce(&mut Session)) -> (Rig, std::
 
 /// As [`start`], the app set up as its host would (`with_custom_chrome`).
 pub(super) fn start_with(name: &str, setup: impl FnOnce(&mut Session), host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> (Rig, std::path::PathBuf) {
+    diag_panics();
     let dir = sandbox(name);
     std::fs::create_dir_all(dir.join("sounds")).unwrap();
     let mut session = Session::default();
@@ -32,6 +33,45 @@ pub(super) fn start_with(name: &str, setup: impl FnOnce(&mut Session), host: imp
     session.view.browser = false;
     setup(&mut session);
     (Rig::hosted(session, PACE, host), dir)
+}
+
+/// DIAG: a panic's message written straight to stderr, past the test harness's capture, so it
+/// survives a later abort of the test binary.
+pub(super) fn diag_panics() {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let thread = std::thread::current();
+            let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_string();
+            let message = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+            let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+            let line = format!("DIAG {test}: panicked at {at}: {}\n", message.replace('\n', " | "));
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+            previous(info);
+        }));
+    });
+}
+
+/// DIAG: a line under the running test's name.
+pub(super) fn diag(what: &str) {
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_string();
+    eprintln!("DIAG {test}: {what}");
+}
+
+/// DIAG: what the browser shows after the key that opens it.
+pub(super) fn diag_browser(rig: &Rig) {
+    let keys = rig.keys("browser.");
+    diag(&format!(
+        "after Alt+F8 view.browser={} desk open={} focused={:?} status={:?} browser keys {}: {:?}",
+        rig.app().session.view.browser,
+        rig.app().desk.is_open(crate::Panel::Browser),
+        rig.focused(),
+        rig.app().status,
+        keys.len(),
+        keys.iter().take(12).collect::<Vec<_>>()
+    ));
 }
 
 /// The answer of the next file dialog the app opens: `path`, as the user would pick it (a save
@@ -217,6 +257,7 @@ fn journey_2_a_melody_in_the_piano_roll_and_back_through_the_history() {
 
     // F8: the plugin picker. An instrument picked there is a channel, selected, its editor open.
     rig.key("F8");
+    diag(&format!("after F8 tools.picker={:?} picker keys {:?}", rig.app().session.view.tools.picker, rig.keys("picker").iter().take(6).collect::<Vec<_>>()));
     assert!(rig.has("picker.panel"));
     rig.click("picker.plugin.pluck");
     let app = rig.app();
@@ -485,6 +526,7 @@ fn journey_4_audio_from_the_browser_to_an_exported_file() {
 
     // The browser's Files tab: Add a folder… asks the host for it, and the sound is listed.
     chord(&mut rig, "alt", "F8");
+    diag_browser(&rig);
     rig.click("browser.tab.files");
     answer(&rig, &dir.join("sounds"));
     rig.click("browser.addFolder");
@@ -968,6 +1010,9 @@ fn out_of_sight(rig: &Rig, key: &str) -> bool {
 /// the tree only while it is open. `float` is the float toggle: `undock` where the open menu
 /// offers it (the panel is docked), else `dock`.
 pub(super) fn panel_row(rig: &mut Rig, panel: &str, row: &str) {
+    if !rig.has(&format!("panel.{panel}.menu")) {
+        diag(&format!("panel_row {panel} {row}: no menu key; panel keys {:?}", rig.keys("panel.")));
+    }
     rig.click(&format!("panel.{panel}.menu"));
     let row = match row {
         "float" if rig.has(&format!("panel.{panel}.undock")) => "undock",
@@ -1349,6 +1394,9 @@ fn journey_8_a_hostile_user_breaks_nothing_and_undo_goes_all_the_way_back() {
             jab(&mut rig, "ui.key", json!({"key": "Z", "ctrl": true}), 2);
         }
         let left = rig.app().session.history().0;
+        if !left.is_empty() {
+            diag(&format!("{name}: undo stalls with focus on {:?}, front window {:?}", rig.focused(), rig.app().desk.front_window()));
+        }
         assert!(left.is_empty(), "{name}: Ctrl+Z does not get past {:?} ({})", left.last(), rig.app().status);
         assert!(project(&rig) == original, "{name}: undoing {steps} steps is not the project it began with");
     }

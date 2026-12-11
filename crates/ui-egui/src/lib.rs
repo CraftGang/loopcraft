@@ -382,6 +382,8 @@ pub struct LoopcraftApp {
     pub(crate) desk: dock::Desk,
     /// The browser panel's state.
     pub(crate) browser: browser::Browser,
+    /// The keyboard's line in each column of the welcome window.
+    pub(crate) welcome_leads: [Option<usize>; 3],
     /// The File settings window's state.
     pub(crate) file_settings: file_settings::State,
     /// The scripts window's prompt.
@@ -466,6 +468,7 @@ impl LoopcraftApp {
             pad_copied: None,
             desk,
             browser: Default::default(),
+            welcome_leads: welcome::LEADS_ON_OPEN,
             file_settings: Default::default(),
             script_prompt: Default::default(),
             pick: None,

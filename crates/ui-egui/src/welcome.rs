@@ -106,13 +106,18 @@ fn go(app: &mut LoopcraftApp, ctx: &egui::Context, entry: &Entry) {
     }
 }
 
+/// The keyboard's lines as the window opens: on New empty project, so Enter starts one.
+pub(crate) const LEADS_ON_OPEN: [Option<usize>; 3] = [Some(0), None, None];
+
 /// Shows the welcome window while `session.view.welcome` is set: a wide dialog of three lists
 /// and the "show on start" switch. A click or Enter on a line runs it once the dialog has shown,
 /// so each pass runs only the lines its own input chose.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if !app.session.view.welcome {
+        app.welcome_leads = LEADS_ON_OPEN;
         return;
     }
+    let mut leads = app.welcome_leads;
     let columns = columns();
     let chosen: Cell<Option<(usize, usize)>> = Cell::new(None);
     let shows_on_start = prefs::welcome(false);
@@ -139,14 +144,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         })
         .show(ui, |ui, _| {
             Grid::new(&GRID).fill_width().gap(Gap::Section).cells(CellAlign::Top).show(ui, |ui, _| {
-                for (column, ((id, title, _), entries)) in COLUMNS.into_iter().zip(&columns).enumerate() {
+                for (column, (((id, title, _), entries), lead)) in COLUMNS.into_iter().zip(&columns).zip(leads.iter_mut()).enumerate() {
                     Stack::new().fill_width().id_salt(id).show(ui, |ui, _| {
                         Text::new(title).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
                         // Rows are keyed by their place in the column, so `welcome.<id>.<n>` names the n-th line.
                         let lines: Vec<usize> = (0..entries.len()).collect();
                         let source = keyed(&lines, |n| *n);
                         let list =
-                            List::<usize>::new(title).id_salt(id).select(SelectMode::None).activate(ActivateOn::Click).empty("Nothing opened or saved yet");
+                            List::<usize>::new(title).id_salt(id).select(SelectMode::None).activate(ActivateOn::Click).empty("Nothing opened or saved yet").keyboard_lead(Bind::bound(lead));
                         let reveal =
                             revealing.as_deref().and_then(|key| key.strip_prefix("welcome.")?.strip_prefix(id)?.strip_prefix('.')?.parse::<usize>().ok());
                         let list = match reveal {
@@ -172,6 +177,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 }
             });
         });
+    app.welcome_leads = leads;
     app.session.view.welcome = open;
     if let Some(on) = switched.get() {
         app.exec("options.set", json!({"show_welcome": on}));
