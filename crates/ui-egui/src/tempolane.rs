@@ -175,6 +175,7 @@ mod tests {
         // The key in the tool strip switches the lane on: it lies between the ruler and the first track.
         assert!(!rig.has("playlist.tempo"));
         rig.click("playlist.tempoLane");
+        eprintln!("DIAG the_lane_shows_adds_moves_and_changes_signatures_and_adds_tempo_changes: lane_on {} keys {:?}", rig.app().session.view.arrange.tempo_lane, rig.keys("playlist."));
         let (lane, ruler, ppt) = (rig.rect("playlist.tempo"), rig.rect("playlist.ruler"), rig.app().playlist.px_per_tick());
         assert!(rig.app().session.view.arrange.tempo_lane);
         assert!(lane.top() >= ruler.bottom() - 0.5 && lane.bottom() <= rig.rect("playlist.track0.name").top() + 0.5, "{lane:?} {ruler:?}");

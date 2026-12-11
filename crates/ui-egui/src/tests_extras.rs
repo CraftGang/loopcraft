@@ -54,6 +54,7 @@ fn a_marker_tab_jumps_the_playhead_and_drags_on_the_grid_in_one_undo_step() {
     rig.run("marker.add", json!({"tick": 768, "name": "Verse"}));
     rig.click("transport.mode");
     // The lane lies between the ruler and the first track.
+    eprintln!("DIAG a_marker_tab_jumps_the_playhead_and_drags_on_the_grid_in_one_undo_step: markers {:?} keys {:?}", rig.app().session.project.markers.len(), rig.keys("playlist."));
     let tab = rig.rect("playlist.marker.0");
     assert!(tab.top() >= rig.rect("playlist.ruler").bottom() - 0.5 && tab.bottom() <= rig.rect("playlist.track0.name").top() + 0.5);
     rig.click("playlist.marker.0");
