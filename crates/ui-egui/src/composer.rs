@@ -78,7 +78,15 @@ fn section(ui: &mut Ui, prefix: &str, name: &str, dice: Option<(&str, &'static s
 
 /// A row of segments, one per choice (value, caption) with `value` lit. The row is
 /// `<prefix>.<key>` and each segment `<prefix>.<key>.<value>`. Returns whether a segment was picked.
-fn pick<T>(ui: &mut Ui, cx: &mut BodyCx<'_>, (prefix, key): (&str, &str), caption: &'static str, value: &mut T, choices: &[(T, &'static str)], hint: &'static str) -> bool
+fn pick<T>(
+    ui: &mut Ui,
+    cx: &mut BodyCx<'_>,
+    (prefix, key): (&str, &str),
+    caption: &'static str,
+    value: &mut T,
+    choices: &[(T, &'static str)],
+    hint: &'static str,
+) -> bool
 where
     T: Copy + PartialEq + Display + Send + Sync + 'static,
 {
@@ -90,7 +98,15 @@ where
 }
 
 /// [`pick`] over a setting that is a name from a table of (name, caption).
-fn pick_name(ui: &mut Ui, cx: &mut BodyCx<'_>, at: (&str, &str), caption: &'static str, value: &mut String, choices: &[(&'static str, &'static str)], hint: &'static str) {
+fn pick_name(
+    ui: &mut Ui,
+    cx: &mut BodyCx<'_>,
+    at: (&str, &str),
+    caption: &'static str,
+    value: &mut String,
+    choices: &[(&'static str, &'static str)],
+    hint: &'static str,
+) {
     let mut name = choices.iter().map(|choice| choice.0).find(|name| *name == value.as_str()).unwrap_or("");
     if pick(ui, cx, at, caption, &mut name, choices, hint) {
         *value = name.to_string();
@@ -123,7 +139,9 @@ fn harmony(ui: &mut Ui, cx: &mut BodyCx<'_>, prefix: &str, h: &mut Harmony, seed
         h.progression = composer::thrown(*seed).to_string();
     }
     let keys: Vec<Entry<usize>> = NOTE_NAMES.iter().enumerate().map(|(n, name)| Entry::new(n, *name).key(n.to_string())).collect();
-    if let Some(root) = choose(ui, cx, (prefix, "root"), "Key", (keys, Some(usize::from(h.root)), String::new()), "The note the scale starts on").and_then(|n| u8::try_from(n).ok()) {
+    if let Some(root) = choose(ui, cx, (prefix, "root"), "Key", (keys, Some(usize::from(h.root)), String::new()), "The note the scale starts on")
+        .and_then(|n| u8::try_from(n).ok())
+    {
         h.root = root;
     }
     let scales: Vec<Entry<usize>> = SCALES.iter().enumerate().map(|(n, scale)| Entry::new(n, title(scale.0)).key(scale.0)).collect();

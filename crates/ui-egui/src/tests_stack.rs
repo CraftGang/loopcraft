@@ -19,20 +19,20 @@ fn a_frame_with_every_window_open_fits_a_small_stack() {
     let work = || {
         scratch_data();
         let build = || {
-        let mut session = Session::default();
-        session.execute("file.openDemo", &json!({})).unwrap();
-        session.add_sample(
-            "tone.wav",
-            loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..4000).map(|i| (i as f32 * 0.3).sin() * 0.5).collect()] },
-        );
-        for kind in ["sampler", "slicer", "granular", "sound-font", "wavetable", "additive", "strings"] {
-            session.execute("channel.add", &json!({"kind": kind, "sample": "tone.wav"})).unwrap();
-        }
-        for kind in ["parametric-eq", "analyser", "loudness", "tuner", "convolution", "multiband", "vocoder", "maximizer"] {
-            session.execute("mixer.addEffect", &json!({"insert": 1, "kind": kind})).unwrap();
-        }
-        session.execute("automation.add", &json!({"target": {"type": "tempo"}, "place": true, "points": [[0, 0.2], [384, 0.8]]})).unwrap();
-        session
+            let mut session = Session::default();
+            session.execute("file.openDemo", &json!({})).unwrap();
+            session.add_sample(
+                "tone.wav",
+                loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..4000).map(|i| (i as f32 * 0.3).sin() * 0.5).collect()] },
+            );
+            for kind in ["sampler", "slicer", "granular", "sound-font", "wavetable", "additive", "strings"] {
+                session.execute("channel.add", &json!({"kind": kind, "sample": "tone.wav"})).unwrap();
+            }
+            for kind in ["parametric-eq", "analyser", "loudness", "tuner", "convolution", "multiband", "vocoder", "maximizer"] {
+                session.execute("mixer.addEffect", &json!({"insert": 1, "kind": kind})).unwrap();
+            }
+            session.execute("automation.add", &json!({"target": {"type": "tempo"}, "place": true, "points": [[0, 0.2], [384, 0.8]]})).unwrap();
+            session
         };
         let session = build();
         let channels = session.project.channels.clone();
@@ -73,5 +73,8 @@ fn a_frame_with_every_window_open_fits_a_small_stack() {
     };
     let thread = std::thread::Builder::new().name("a frame of every window on a 256 KB stack".into()).stack_size(STACK);
     let (baseline, nodes, plugins, opened) = thread.spawn(work).unwrap().join().unwrap();
-    assert!(nodes > baseline && plugins >= opened, "the frame was a full one: {nodes} nodes over {baseline} of an empty desk, {plugins} of {opened} plugin windows");
+    assert!(
+        nodes > baseline && plugins >= opened,
+        "the frame was a full one: {nodes} nodes over {baseline} of an empty desk, {plugins} of {opened} plugin windows"
+    );
 }

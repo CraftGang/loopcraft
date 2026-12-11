@@ -40,9 +40,7 @@ fn at(rig: &Rig) -> String {
 /// place in the row: the lane's own label leads the name, so only the step is matched.
 fn step(rig: &Rig, n: usize) -> (Option<usize>, Option<usize>, Option<Toggled>) {
     let tail = format!(", step {n}");
-    let node = rig.h.get_by(|node| {
-        node.role() == Role::Switch && node.label().is_some_and(|label| label.starts_with("Kick") && label.ends_with(&tail))
-    });
+    let node = rig.h.get_by(|node| node.role() == Role::Switch && node.label().is_some_and(|label| label.starts_with("Kick") && label.ends_with(&tail)));
     let node = node.accesskit_node();
     (node.position_in_set(), node.size_of_set(), node.toggled())
 }

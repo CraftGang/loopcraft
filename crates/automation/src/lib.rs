@@ -71,7 +71,8 @@ struct Tool {
     required: &'static [&'static str],
 }
 
-const POINT: &str = r#"{"type": "object", "description": "A point: {\"id\": a control's automation id (see ui_widgets)} or {\"x\": …, \"y\": …} in UI points"}"#;
+const POINT: &str =
+    r#"{"type": "object", "description": "A point: {\"id\": a control's automation id (see ui_widgets)} or {\"x\": …, \"y\": …} in UI points"}"#;
 const MODIFIERS: &str = r#""ctrl": {"type": "boolean"}, "shift": {"type": "boolean"}, "alt": {"type": "boolean"}"#;
 
 fn tools() -> Vec<Tool> {

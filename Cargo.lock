@@ -4288,6 +4288,7 @@ dependencies = [
  "loopcraft-engine",
  "loopcraft-midi",
  "loopcraft-project",
+ "serde",
  "serde_json",
 ]
 

@@ -272,12 +272,7 @@ fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
     let [left, right] = app.meters.first().copied().unwrap_or_default();
     Stack::new().surface(SurfaceKind::Sunken).show(ui, |ui, _| {
         for (name, key, level) in [("Left", "monitor.peak.left", left), ("Right", "monitor.peak.right", right)] {
-            LevelMeter::new(name, 20.0 * level.max(1e-6).log10())
-                .axis(Axis::X)
-                .range(LANE_RANGE)
-                .zones(MeterZones::new(0.0, 0.0))
-                .automation_key(key)
-                .show(ui);
+            LevelMeter::new(name, 20.0 * level.max(1e-6).log10()).axis(Axis::X).range(LANE_RANGE).zones(MeterZones::new(0.0, 0.0)).automation_key(key).show(ui);
         }
     });
     load_well(app, ui);

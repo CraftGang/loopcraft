@@ -106,11 +106,8 @@ pub fn install(spec: &serde_json::Value) -> Option<Box<dyn PluginHost>> {
             }
         })
         .collect();
-    let answers: Vec<Load> = spec
-        .get("load")
-        .and_then(Value::as_array)
-        .map(|loads| loads.iter().map(|l| Load::parse(l.as_str().unwrap_or("live"))).collect())
-        .unwrap_or_default();
+    let answers: Vec<Load> =
+        spec.get("load").and_then(Value::as_array).map(|loads| loads.iter().map(|l| Load::parse(l.as_str().unwrap_or("live"))).collect()).unwrap_or_default();
     let loads: Vec<Load> = (0..found.len()).map(|n| answers.get(n).cloned().unwrap_or(Load::Live)).collect();
     let skipped: Vec<String> =
         spec.get("skipped").and_then(Value::as_array).map(|list| list.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();

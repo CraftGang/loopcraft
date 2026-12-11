@@ -172,7 +172,8 @@ pub(super) fn file(app: &mut LoopcraftApp, ui: &Ui, path: &str, kind: &str, act:
         Act::Arrive | Act::Click | Act::Menu(_) if kind == "audio" => preview(app, path),
         // A MIDI file says what it holds: tracks, notes, length, tempo.
         Act::Arrive | Act::Click | Act::Menu(_) if kind == "midi" => {
-            app.browser.info = app.exec("file.midiInfo", json!({"path": path})).map(|info| (path.to_string(), info["summary"].as_str().unwrap_or_default().to_string()));
+            app.browser.info =
+                app.exec("file.midiInfo", json!({"path": path})).map(|info| (path.to_string(), info["summary"].as_str().unwrap_or_default().to_string()));
         }
         _ => {}
     }
@@ -300,9 +301,12 @@ pub(super) fn options(ui: &mut Ui, opener: &Response, tab: Tab, back: bool, tagg
                 picked = Some(Choice::Tab(shows));
             }
         }
-        for (item, label, enabled) in
-            [("collapseAll", "Collapse all", true), ("back", "Back", back), ("addFolder", "Add a folder…", true), ("clearTags", "Clear the tags chosen", tagged)]
-        {
+        for (item, label, enabled) in [
+            ("collapseAll", "Collapse all", true),
+            ("back", "Back", back),
+            ("addFolder", "Add a folder…", true),
+            ("clearTags", "Clear the tags chosen", tagged),
+        ] {
             if MenuItem::new(label).enabled(enabled).automation_key(format!("{keyed}.{item}")).show(ui).ran {
                 picked = Some(Choice::Item(item));
             }

@@ -677,7 +677,6 @@ fn the_welcome_window_shows_on_a_start_without_a_project_and_every_column_opens_
     let session = &rig.app().session;
     assert!(session.path.is_none() && !session.dirty && session.project.tempo != 90.0);
 
-
     // Whether it shows on start is a preference, in the window and in the settings, and it is kept.
     rig.run("help.welcome", json!({}));
     rig.click("welcome.onStart");
@@ -870,4 +869,3 @@ fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
     assert!(clips.len() == 1 && matches!(clips[0].source, loopcraft_project::ClipSource::Audio { .. }), "{} {clips:?}", rig.app().status);
     std::fs::remove_dir_all(&dir).unwrap();
 }
-

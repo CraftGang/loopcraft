@@ -358,7 +358,9 @@ pub fn tool_cursor(tool: Tool) -> PaintedCursor {
             open(&[(0.3, 0.3), (0.9, -0.3)]),
         ],
         Tool::Slice => vec![frame(-0.9, -0.3, -0.3, 0.3), frame(0.3, -0.3, 0.9, 0.3), open(&[(0.0, -0.85), (0.0, 0.85)])],
-        Tool::Select => [(-0.8, -0.65), (0.8, -0.65), (0.8, 0.65), (-0.8, 0.65)].into_iter().map(|(x, y)| open(&[(x * 0.35, y), (x, y), (x, y * 0.25)])).collect(),
+        Tool::Select => {
+            [(-0.8, -0.65), (0.8, -0.65), (0.8, 0.65), (-0.8, 0.65)].into_iter().map(|(x, y)| open(&[(x * 0.35, y), (x, y), (x, y * 0.25)])).collect()
+        }
     };
     PaintedCursor::strokes(strokes)
 }
