@@ -281,13 +281,6 @@ fn with_tool<'a>(lane: ClipLane<'a>, tool: Tool) -> ClipLane<'a> {
     }
 }
 
-/// The clip-lane value lines of one track's data, lent for as long as the data lives.
-/// A closure, not a box: a box would have a destructor that needs the data's borrow alive, and the
-/// rows borrow the lines for that same borrow.
-fn line_fn<'a>(data: &'a clips::ClipLaneData) -> impl Fn(ClipId) -> Option<ValueLineInfo<'a>> + 'a {
-    move |id| data.line_of(id)
-}
-
 /// The clips on `track` at `tick` (frozen originals left out), with the groups they are in.
 fn clips_at(project: &Project, track: usize, tick: u32) -> Vec<usize> {
     let under = project.clips.iter().enumerate().filter(|(_, c)| !c.frozen_original() && c.track == track && (c.start..c.end()).contains(&tick));
@@ -422,7 +415,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             });
                             let datas: Vec<clips::ClipLaneData> = (0..infos.len()).map(|track| clips::lane_data(app, &project, track)).collect();
                             let lanes: Vec<_> = datas.iter().map(|data| (data.clips(), data.content())).collect();
-                            let lines: Vec<_> = datas.iter().map(line_fn).collect();
+                            // Closures of a concrete type (no drop code), so the rows can borrow them for the data's own borrow.
+                            let lines: Vec<_> = datas.iter().map(|data| move |id| data.line_of(id)).collect();
                             let source = Tracks::new(&infos);
                             let stack = TrackStack::new("Tracks", &header.for_tracks(&infos), &words)
                                 .tracks(&infos)
