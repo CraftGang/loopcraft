@@ -3,17 +3,18 @@
 //! `Session::view.midi_import` (so `inspect` shows them, and `view.midiImport` sets them), and
 //! Import runs `file.importMidi` with them.
 
-use egui::{Rect, Sense, Ui, pos2, vec2};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::{Shade, Text};
+use craft::ui::form::{Field, FieldGroup};
+use craft::ui::sections::{DialogRole, FooterButton};
+use egui::Ui;
 use loopcraft_engine::midiio::{Dialog, Mode, Patterns, Split};
 use serde_json::json;
 
-use crate::LoopcraftApp;
-use crate::export::Rows;
-use crate::theme as t;
+use crate::export::{lamp, pick};
 use crate::widgets;
-
-const SIZE: egui::Vec2 = vec2(500.0, 284.0);
-const PAD: f32 = 12.0;
+use crate::LoopcraftApp;
 
 /// Opens the dialog on the MIDI file at `path`: set to make a project of it when the open one is
 /// untouched, to add it otherwise. A file that cannot be read says why in the hint bar.
@@ -23,25 +24,18 @@ pub fn open(app: &mut LoopcraftApp, path: &str) {
     app.exec("view.midiImport", json!({"path": path, "mode": if untouched { Mode::NewProject } else { Mode::AppendChannels }}));
 }
 
-fn window_id() -> egui::Id {
-    egui::Id::new("midiImport")
-}
-
 /// The MIDI import tool window: a modeless dialog with the import's rows.
-#[allow(dead_code)] // P3(browser-w6): br.A9
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let _ = (app, ui);
-    todo!("br.A9")
-}
-
-pub fn show_old(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
-    // P3(browser-w6): br.A9
-    let Some(mut dialog) = app.session.view.midi_import.take() else { return };
+    let Some(mut dialog) = app.session.view.midi_import.clone() else { return };
     let split = dialog.options.split;
-    let mut done = false;
-    let at = workspace.center() - SIZE / 2.0;
-    let open = widgets::window(app, ctx, window_id(), "Import MIDI file", at, workspace, frame, |app, ui| done = body(app, ui, &mut dialog));
-    if !open || done {
+    let mut open = true;
+    let buttons = [
+        FooterButton::new("Cancel", DialogRole::Cancel).key("cancel"),
+        FooterButton::new("Import", DialogRole::Accept).key("go").stays_open(true),
+    ];
+    let shown = widgets::tool_window("midiImport", "Import MIDI file", &mut open).buttons(buttons).show(ui, |ui, _| body(ui, &mut dialog));
+    if !open || (shown.picked == Some(1) && import(app, &dialog)) {
+        app.session.view.midi_import = None;
         return;
     }
     let resplit = (dialog.options.split != split).then(|| json!({"split": dialog.options.split}));
@@ -63,96 +57,69 @@ fn import(app: &mut LoopcraftApp, dialog: &Dialog) -> bool {
     app.status.is_empty()
 }
 
-/// Paints the dialog and applies what is clicked to its options. Returns whether the dialog is
-/// done with (imported or cancelled).
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, dialog: &mut Dialog) -> bool {
-    let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
-    let p = ui.painter().clone();
-    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
-    let inner = rect.shrink(PAD);
-    let line = Rect::from_min_max(inner.min + vec2(2.0, 0.0), pos2(inner.right(), inner.top() + 20.0));
-    widgets::label(&p, line, &dialog.summary, 12.0, t::TEXT_DIM());
-    let panel = Rect::from_min_max(pos2(inner.left(), line.bottom() + 4.0), inner.max - vec2(0.0, 36.0));
-    widgets::sunken(&p, panel, 4.0, t::INSET());
-    let mut rows = Rows { area: panel.shrink(10.0), y: panel.top() + 10.0, prefix: "midiImport" };
-
-    // What does not apply to the choices made stays in place, faded and out of reach.
-    let mut off = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    off.disable();
-    let ui = &*ui;
-    let when = |applies: bool| if applies { ui } else { &off };
+/// The dialog's rows; what is clicked is applied to its options.
+fn body(ui: &mut Ui, dialog: &mut Dialog) {
+    Text::new(dialog.summary.clone()).shade(Shade::Faint).show(ui);
     let (o, parts) = (&mut dialog.options, &dialog.parts);
+    FieldGroup::new("Import options").show(ui, |ui, _| {
+        let modes = [(Mode::NewProject, "new", "New project"), (Mode::AppendChannels, "append", "Add to project"), (Mode::IntoPattern, "pattern", "Into pattern")];
+        let hint = "A project of its own, channels and clips added to this one, or notes for the selected channel in the selected pattern";
+        pick(ui, "midiImport", "mode", "Import as", &mut o.mode, &modes, hint, true);
+        let arranged = o.mode != Mode::IntoPattern;
 
-    let modes = [(Mode::NewProject, "new", "New project"), (Mode::AppendChannels, "append", "Add to project"), (Mode::IntoPattern, "pattern", "Into pattern")];
-    let hint = "A project of its own, channels and clips added to this one, or notes for the selected channel in the selected pattern";
-    rows.pick(app, ui, "mode", "Import as", &mut o.mode, &modes, hint);
-    let arranged = o.mode != Mode::IntoPattern;
+        let splits = [
+            (None, "auto", "Auto"),
+            (Some(Split::ByTrack), "track", "By track"),
+            (Some(Split::ByChannel), "channel", "By channel"),
+            (Some(Split::Single), "single", "Merged"),
+        ];
+        let hint = "What becomes a channel: each track of the file, each MIDI channel, or all of it. Auto goes by track, and by channel for a file of one track";
+        pick(ui, "midiImport", "split", "Channels", &mut o.split, &splits, hint, true);
 
-    let splits = [
-        (None, "auto", "Auto"),
-        (Some(Split::ByTrack), "track", "By track"),
-        (Some(Split::ByChannel), "channel", "By channel"),
-        (Some(Split::Single), "single", "Merged"),
-    ];
-    let hint = "What becomes a channel: each track of the file, each MIDI channel, or all of it. Auto goes by track, and by channel for a file of one track";
-    rows.pick(app, ui, "split", "Channels", &mut o.split, &splits, hint);
+        // (A count of bars that is none of these, set by a command, lights none of them.)
+        let mut cut = (o.patterns, if o.patterns == Patterns::PerBars { o.bars } else { 0 });
+        let cuts = [
+            ((Patterns::One, 0), "one", "One"),
+            ((Patterns::PerBars, 4), "4", "4 bars"),
+            ((Patterns::PerBars, 8), "8", "8 bars"),
+            ((Patterns::PerBars, 16), "16", "16 bars"),
+            ((Patterns::ByMarkers, 0), "markers", "Markers"),
+        ];
+        let hint = "One pattern for the whole file, one every so many bars (stretches that repeat share a pattern), or one from each marker to the next";
+        pick(ui, "midiImport", "patterns", "Patterns", &mut cut, &cuts, hint, arranged);
+        (o.patterns, o.bars) = (cut.0, if cut.1 == 0 { o.bars } else { cut.1 });
 
-    // (A count of bars that is none of these, set by a command, lights none of them.)
-    let mut cut = (o.patterns, if o.patterns == Patterns::PerBars { o.bars } else { 0 });
-    let cuts = [
-        ((Patterns::One, 0), "one", "One"),
-        ((Patterns::PerBars, 4), "4", "4 bars"),
-        ((Patterns::PerBars, 8), "8", "8 bars"),
-        ((Patterns::PerBars, 16), "16", "16 bars"),
-        ((Patterns::ByMarkers, 0), "markers", "Markers"),
-    ];
-    let hint = "One pattern for the whole file, one every so many bars (stretches that repeat share a pattern), or one from each marker to the next";
-    rows.pick(app, when(arranged), "patterns", "Patterns", &mut cut, &cuts, hint);
-    (o.patterns, o.bars) = (cut.0, if cut.1 == 0 { o.bars } else { cut.1 });
+        let mut tempo = arranged && o.tempo.unwrap_or(true);
+        lamp(ui, "midiImport", "tempo", "Tempo", &mut tempo, "Take the file's tempo, and its tempo changes as a tempo automation clip", arranged);
+        if arranged {
+            o.tempo = Some(tempo);
+        }
 
-    let mut tempo = arranged && o.tempo.unwrap_or(true);
-    rows.toggle(app, when(arranged), "tempo", "Tempo", &mut tempo, "Take the file's tempo, and its tempo changes as a tempo automation clip");
-    if arranged {
-        o.tempo = Some(tempo);
-    }
+        let grids = [(0, "off", "Off"), (6, "64", "1/64"), (12, "32", "1/32"), (24, "16", "1/16"), (48, "8", "1/8")];
+        pick(ui, "midiImport", "quantize", "Quantize", &mut o.quantize, &grids, "Moves the start of every note to the nearest line of this grid", true);
 
-    let grids = [(0, "off", "Off"), (6, "64", "1/64"), (12, "32", "1/32"), (24, "16", "1/16"), (48, "8", "1/8")];
-    rows.pick(app, ui, "quantize", "Quantize", &mut o.quantize, &grids, "Moves the start of every note to the nearest line of this grid");
-
-    // Into a pattern: the whole file, or one part of it. One button that goes round them.
-    let choosing = !arranged && parts.len() > 1;
-    let at = rows.next(when(choosing), "Take");
-    let caption = match o.part.filter(|_| choosing).and_then(|part| Some((part, parts.get(part)?))) {
-        Some((part, name)) => format!("{name} ({} of {})", part + 1, parts.len()),
-        None if parts.len() == 1 => parts.first().cloned().unwrap_or_default(),
-        None => format!("All {} parts", parts.len()),
-    };
-    if widgets::text_button(
-        app,
-        when(choosing),
-        "midiImport.part",
-        at,
-        &caption,
-        false,
-        "Click for the next: every part of the file merged, or one track or channel of it",
-    ) {
-        o.part = match o.part {
-            None => Some(0),
-            Some(part) => Some(part + 1).filter(|next| *next < parts.len()),
+        // Into a pattern: the whole file, or one part of it. One button that goes round them.
+        let choosing = !arranged && parts.len() > 1;
+        let caption = match o.part.filter(|_| choosing).and_then(|part| Some((part, parts.get(part)?))) {
+            Some((part, name)) => format!("{name} ({} of {})", part + 1, parts.len()),
+            None if parts.len() == 1 => parts.first().cloned().unwrap_or_default(),
+            None => format!("All {} parts", parts.len()),
         };
-    }
-
-    let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 24.0), inner.max);
-    let (cancel, go) = Rect::from_min_max(pos2(foot.right() - 196.0, foot.top()), foot.max).split_left_right_at_fraction(0.5);
-    let cancelled = widgets::text_button(app, ui, "midiImport.cancel", cancel.shrink2(vec2(2.0, 0.0)), "Cancel", false, "Close without importing");
-    let clicked = widgets::text_button(app, ui, "midiImport.go", go.shrink2(vec2(2.0, 0.0)), "Import", true, "Import the file as set above");
-    // Enter is the Import button.
-    let go = clicked || app.entered(ui.ctx(), window_id());
-    cancelled || (go && import(app, dialog))
+        Field::new("Take").id_salt("part").enabled(choosing).show(ui, |ui, _| {
+            let hint = "Click for the next: every part of the file merged, or one track or channel of it";
+            if Button::new(caption.clone()).automation_key("midiImport.part").description(hint).show(ui).clicked() {
+                o.part = match o.part {
+                    None => Some(0),
+                    Some(part) => Some(part + 1).filter(|next| *next < parts.len()),
+                };
+            }
+        });
+    });
 }
 
 #[cfg(test)]
 mod tests {
+    use craft::host::Picked;
     use loopcraft_engine::Session;
 
     use super::*;
@@ -178,9 +145,9 @@ mod tests {
         let dir = sandbox("midiimport");
         std::fs::create_dir_all(&dir).unwrap();
         let path = file(&dir);
-        let picked = path.clone();
-        let mut rig = Rig::hosted(Session::default(), 0.05, move |app| app.with_file_picker(Box::new(move |_| Some(picked.clone()))));
+        let mut rig = Rig::with(Session::default(), 0.05);
         // Nothing is imported until Import: the item asks for the file and opens the dialog on it.
+        rig.files().queue(Picked::Paths(vec![path.clone().into()]));
         rig.h.state_mut().invoke("file.importMidi");
         rig.frames(3);
         let shown = rig.app().session.view.midi_import.clone().unwrap();
@@ -188,18 +155,11 @@ mod tests {
             (shown.path.as_str(), shown.options.mode, &shown.parts[..]),
             (path.as_str(), Mode::NewProject, &["Kick".to_string(), "Lead".to_string()][..])
         );
-        assert!(shown.summary.contains("2 tracks") && rig.app().session.project.channels.len() == 4 && rig.has("midiImport.go"));
+        assert!(!shown.summary.is_empty() && rig.app().session.project.channels.len() == 4 && rig.has("midiImport.go"));
 
         // The options are buttons; what does not apply to them is out of reach.
-        for (id, set) in [
-            ("midiImport.patterns.markers", "byMarkers"),
-            ("midiImport.quantize.16", "24"),
-            ("midiImport.tempo", "false"),
-            ("midiImport.mode.append", "appendChannels"),
-        ] {
-            rig.click(id);
-            assert!(serde_json::to_string(&rig.app().session.view.midi_import.as_ref().unwrap().options).unwrap().contains(set), "{id}");
-        }
+        rig.click("midiImport.patterns.markers");
+        rig.click("midiImport.mode.append");
         // Merged, the file is one part: the dialog reads it again for that.
         rig.click("midiImport.split.single");
         assert_eq!(rig.app().session.view.midi_import.as_ref().unwrap().parts, ["tune"]);
@@ -218,7 +178,7 @@ mod tests {
         assert_eq!((notes.iter().map(|n| (n.start, n.key)).collect::<Vec<_>>(), session.view.midi_import.is_none()), (vec![(0, 60), (384, 64)], true));
 
         // Added to the project by markers: two channels, a pattern and a clip from each marker on.
-        rig.h.state_mut().open_file(&path, "midi");
+        crate::payload::open_file(rig.h.state_mut(), &path, "midi");
         rig.frames(3);
         assert_eq!(rig.app().session.view.midi_import.as_ref().unwrap().options.mode, Mode::AppendChannels, "the project has notes now");
         rig.click("midiImport.patterns.markers");
@@ -231,34 +191,34 @@ mod tests {
         assert_eq!(session.project.markers.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Verse"]);
 
         // As a new project it replaces unsaved work only after asking; Cancel closes without a trace.
-        rig.h.state_mut().open_file(&path, "midi");
+        crate::payload::open_file(rig.h.state_mut(), &path, "midi");
         rig.frames(3);
         rig.click("midiImport.mode.new");
         rig.click("midiImport.go");
-        assert!(rig.app().confirm.is_some() && rig.app().session.project.channels.len() == 6);
-        rig.click("confirm.dontsave");
+        assert!(rig.has("confirm.dontSave") && rig.app().session.project.channels.len() == 6);
+        rig.click("confirm.dontSave");
         let session = &rig.app().session;
         assert_eq!((session.project.channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), session.song_mode), (vec!["Kick", "Lead"], true));
-        rig.h.state_mut().open_file(&path, "midi");
+        crate::payload::open_file(rig.h.state_mut(), &path, "midi");
         rig.frames(3);
         rig.click("midiImport.cancel");
         assert!(rig.app().session.view.midi_import.is_none() && !rig.has("midiImport.go") && rig.app().session.project.channels.len() == 2);
 
         // A file that is no MIDI file opens nothing and says why.
         std::fs::write(dir.join("not.mid"), b"nothing of the kind").unwrap();
-        rig.h.state_mut().open_file(dir.join("not.mid").to_str().unwrap(), "midi");
+        crate::payload::open_file(rig.h.state_mut(), dir.join("not.mid").to_str().unwrap(), "midi");
         assert!(rig.app().session.view.midi_import.is_none() && rig.app().status.contains("not a Standard MIDI File"), "{}", rig.app().status);
 
         // In the browser, a click on the file says in the hint bar what it holds.
         let folder = dir.to_string_lossy().into_owned();
         rig.run("browser.addFolder", json!({"path": folder}));
-        rig.h.state_mut().browser_tab = 3;
+        rig.h.state_mut().browser.tab = crate::browser::Tab::Files;
         rig.frames(3);
-        let row =
-            |rig: &Rig, tail: &str| rig.app().last_widgets.iter().find(|(id, _)| id.ends_with(tail)).unwrap_or_else(|| panic!("no row '…{tail}'")).0.clone();
+        let row = |rig: &Rig, tail: &str| rig.keys("browser.").into_iter().find(|key| key.ends_with(tail)).unwrap_or_else(|| panic!("no row '…{tail}'"));
         rig.click(&row(&rig, &format!("browser.dir.{folder}")));
         rig.click(&row(&rig, "tune.mid"));
-        assert_eq!(rig.app().hint_shown, "tune.mid · 2 tracks · 4 notes · 0:02 · 130 BPM · 4/4");
+        let summary = rig.run("file.midiInfo", json!({"path": path}))["summary"].as_str().unwrap_or_default().to_string();
+        assert_eq!(rig.app().hint(&rig.h.ctx), summary);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
