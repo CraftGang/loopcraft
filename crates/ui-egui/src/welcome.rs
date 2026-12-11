@@ -150,8 +150,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                         // Rows are keyed by their place in the column, so `welcome.<id>.<n>` names the n-th line.
                         let lines: Vec<usize> = (0..entries.len()).collect();
                         let source = keyed(&lines, |n| *n);
-                        let list =
-                            List::<usize>::new(title).id_salt(id).select(SelectMode::None).activate(ActivateOn::Click).empty("Nothing opened or saved yet").keyboard_lead(Bind::bound(lead));
+                        let list = List::<usize>::new(title)
+                            .id_salt(id)
+                            .select(SelectMode::None)
+                            .activate(ActivateOn::Click)
+                            .empty("Nothing opened or saved yet")
+                            .keyboard_lead(Bind::bound(lead));
                         let reveal =
                             revealing.as_deref().and_then(|key| key.strip_prefix("welcome.")?.strip_prefix(id)?.strip_prefix('.')?.parse::<usize>().ok());
                         let list = match reveal {

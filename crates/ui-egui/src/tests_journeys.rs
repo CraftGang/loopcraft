@@ -44,7 +44,8 @@ pub(super) fn diag_panics() {
         std::panic::set_hook(Box::new(move |info| {
             let thread = std::thread::current();
             let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_string();
-            let message = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+            let message =
+                info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
             let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
             let line = format!("DIAG {test}: panicked at {at}: {}\n", message.replace('\n', " | "));
             let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());

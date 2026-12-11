@@ -781,7 +781,11 @@ mod tests {
         rig.click("playlist.tool.select");
         on_screen(&rig, &clip_key(0));
         rig.click(&clip_key(0));
-        eprintln!("DIAG edges_resize_the_ruler_selects_time_and_the_clipboard_keys_work_on_clips: after click selected {:?} focused {:?}", rig.app().playlist.selected, rig.focused());
+        eprintln!(
+            "DIAG edges_resize_the_ruler_selects_time_and_the_clipboard_keys_work_on_clips: after click selected {:?} focused {:?}",
+            rig.app().playlist.selected,
+            rig.focused()
+        );
         press(&mut rig, "C", &["ctrl"]);
         eprintln!("DIAG edges_resize_the_ruler_selects_time_and_the_clipboard_keys_work_on_clips: after copy status {:?}", rig.app().status);
         press(&mut rig, "V", &["ctrl"]);

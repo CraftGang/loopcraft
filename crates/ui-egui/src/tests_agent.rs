@@ -111,7 +111,12 @@ fn a_double_click_opens_a_notes_properties() {
     session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
     session.execute("note.add", &json!({"start": 96, "len": 96, "key": 72})).unwrap();
     let mut rig = rig(session);
-    eprintln!("DIAG a_double_click_opens_a_notes_properties: piano keys {:?}, panel keys {:?}, open {:?}", rig.keys("piano"), rig.keys("panel."), rig.app().desk.is_open(crate::Panel::PianoRoll));
+    eprintln!(
+        "DIAG a_double_click_opens_a_notes_properties: piano keys {:?}, panel keys {:?}, open {:?}",
+        rig.keys("piano"),
+        rig.keys("panel."),
+        rig.app().desk.is_open(crate::Panel::PianoRoll)
+    );
 
     // The view starts out a point a tick with key 84 in the top row.
     let (grid, row) = (rig.rect("piano.grid"), rig.app().session.view.piano.key_height);
