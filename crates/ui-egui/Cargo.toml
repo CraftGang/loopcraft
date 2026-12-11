@@ -10,11 +10,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-# The facade modules the sources reach: the keymap and its egui keys, the control channel, the
-# timeline and its time, the piano roll, keys and pads (`audio`, whose UI the facade's `ui` turns
-# on), the link opener and the window system (`ui-app` and `window` come from the workspace).
-# `update` and `dialogs` are native only, below.
-craft = { workspace = true, features = ["keymap", "keymap-egui", "automation", "time", "timeline", "audio", "platform", "window"] }
+# P3(shell-w4): contract types reach `craft::automation`, `craft::time` and `craft::timeline`.
+craft = { workspace = true, features = ["keymap", "automation", "time", "timeline", "update", "menu", "theme-store", "color-ui"] }
 loopcraft-dsp = { workspace = true }
 loopcraft-project = { workspace = true }
 # The one place a channel's notes become what it plays: the rack's lights follow it.

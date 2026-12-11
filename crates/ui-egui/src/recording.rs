@@ -343,7 +343,11 @@ mod tests {
         let input = Input::default();
         input.0.borrow_mut().heard.sample_rate = RATE;
         let host = input.clone();
-        let mut rig = Rig::hosted(session, 0.01, move |app| app.with_audio_recorder(Box::new(host)).with_audio_settings(Box::new(Output)));
+        let mut rig = Rig::hosted(session, 0.01, move |mut app| {
+            app.attach_audio_recorder(Box::new(host));
+            app.attach_audio_settings(Box::new(Output));
+            app
+        });
         rig.run("transport.tempo", json!({"bpm": 120}));
         rig.run("transport.mode", json!({"mode": "song"}));
         (rig, input, dir)
@@ -500,7 +504,7 @@ mod tests {
         input.0.borrow_mut().level = 0.1;
         rig.frames(2);
         assert!(rig.app().rec.clipped && rig.app().rec.level == 0.1);
-        rig.click("settings.audio.clip");
+        rig.click("settings.audio.level.clip");
         assert!(!rig.app().rec.clipped);
         // Switched off from the settings, nothing is passed on any more.
         rig.click("settings.audio.monitor");
