@@ -15,10 +15,8 @@ pub fn install() {
 /// thread of its own, each file in a process of its own: the picker lists them once they are
 /// found, and Options ▸ Manage plugins looks again (`plugin.rescan`).
 pub fn start(wake: craft::host::Wake) {
-    // P3(rack-mixer-w10): rm.A10
     let waker = wake.clone();
     loopcraft_plugins::set_waker(move || waker.wake());
-    let wake = wake.clone();
     loopcraft_engine::hosting::set_scanner(Box::new(move |folders| {
         let wake = wake.clone();
         let looked = std::thread::Builder::new().name("plugin scan".into()).spawn(move || {

@@ -1,14 +1,79 @@
 //! The plugin picker overlay.
 
+use craft::theme::variant::Tone;
+use craft::ui::contract::{Bind, Show as _};
+use craft::ui::pickers::{IconPicker, IconPickerGroup, IconPickerItem, IconPickerSearch};
+use craft::ui::tile_grid::GlyphLayout;
 use egui::Ui;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::LoopcraftApp;
+use crate::{LoopcraftApp, workspace};
+
+/// What a cell of the picker adds: a built-in kind (its id and whether it is an instrument), or the installed plugin
+/// at this place in the full `plugin.installed` list.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Pick {
+    Kind(String, bool),
+    Installed(usize),
+}
 
 /// The plugin picker's body: the `IconPicker` filters its own search field, and the command of
 /// the plugin picked comes back.
-#[allow(dead_code)] // P3(rack-mixer-w10): rm.A9
+// PLAN: contract row rm.A9 still names `query: &str`; L-66 drops it.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<(&'static str, Value)> {
-    let _ = (app, ui);
-    todo!("rm.A9")
+    let insert = app.session.insert;
+    let groups = groups();
+    let mut chosen: Option<Pick> = None;
+    let out = IconPicker::new("Plugins", Bind::bound(&mut chosen), &groups)
+        .search(IconPickerSearch::KeepsQuery)
+        .query(Bind::bound(&mut app.session.view.tools.search))
+        .empty("No instrument or effect has that in its name.")
+        .automation_key("picker")
+        .show(ui);
+    drop(out);
+    Some(match chosen? {
+        Pick::Kind(id, true) => ("channel.add", json!({"kind": id})),
+        Pick::Kind(id, false) => ("mixer.addEffect", json!({"kind": id})),
+        Pick::Installed(n) => ("plugin.addInstalled", json!({"plugin": n, "insert": insert})),
+    })
+}
+
+/// The four groups: built-in instruments and effects, then the installed ones the host found, the favourites first.
+fn groups() -> Vec<IconPickerGroup<Pick>> {
+    let kinds = loopcraft_engine::workspace::visible_kinds();
+    let installed = loopcraft_engine::hosting::offered();
+    let mut groups = Vec::new();
+    for (title, generators, tone) in [("Instruments", true, Tone::Good), ("Effects", false, Tone::Accent)] {
+        let items = kinds
+            .iter()
+            .filter(|kind| kind.is_generator() == generators)
+            .map(|kind| {
+                let label = workspace::kind_label(*kind).into_owned();
+                IconPickerItem::new(Pick::Kind(kind.id().to_string(), generators), label.clone())
+                    .glyph(label)
+                    .glyph_layout(GlyphLayout::Wide)
+                    .lamp(tone)
+                    .automation_key(format!("picker.plugin.{}", kind.id()))
+            })
+            .collect();
+        groups.push(IconPickerGroup::new(title, items));
+    }
+    for (title, instruments, tone) in [("Installed instruments", true, Tone::Good), ("Installed effects", false, Tone::Accent)] {
+        // Keyed by the place in the full list, which `plugin.addInstalled` takes, whatever the filter shows.
+        let items = installed
+            .iter()
+            .filter(|(_, f)| f.instrument == instruments)
+            .map(|(n, f)| {
+                IconPickerItem::new(Pick::Installed(*n), f.name.clone())
+                    .glyph(f.name.clone())
+                    .glyph_layout(GlyphLayout::Wide)
+                    .lamp(tone)
+                    .keywords(vec![f.vendor.clone()])
+                    .automation_key(format!("picker.installed.{n}"))
+            })
+            .collect();
+        groups.push(IconPickerGroup::new(title, items));
+    }
+    groups.retain(|group| !group.items.is_empty());
+    groups
 }

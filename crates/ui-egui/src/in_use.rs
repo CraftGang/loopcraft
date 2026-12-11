@@ -1,13 +1,69 @@
 //! The plugins in use, as a tool window body.
 
+use craft::behavior::{ColumnKey, ColumnWidth, IconId as _};
+use craft::ui::contract::{ActivateOn, CollectionEvent, ColumnSpec, Props as _, ShowCollection as _};
+use craft::ui::list::{List, ListRow};
+use craft::ui::runtime::env::Label;
 use egui::Ui;
 
-use crate::LoopcraftApp;
-use crate::pickers;
+use crate::plugin_manage::{Line, Lines};
+use crate::{LoopcraftApp, PluginTarget, mixer, pickers};
 
-/// The in-use tool body.
-#[allow(dead_code)] // P3(rack-mixer-w10): rm.A9
+const NAME: ColumnKey = ColumnKey::new("name");
+
+/// The in-use tool body: the instruments (a row per channel) or the effects (a row per mixer slot) of the project.
+/// A click opens that plugin's editor.
 pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: pickers::Tool) {
-    let _ = (app, ui, tool);
-    todo!("rm.A9")
+    let prefix = tool.id();
+    let generators = tool == pickers::Tool::Generators;
+    let project = app.session.project.clone();
+    let mut targets: Vec<PluginTarget> = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut add = |target: PluginTarget, name: String, detail: &str| {
+        lines.push(Line { key: format!("{prefix}.{}", targets.len()), name, detail: detail.to_string(), favorite: false, shown: false });
+        targets.push(target);
+    };
+    if generators {
+        for ch in &project.channels {
+            add(PluginTarget::Channel(ch.id), ch.name.clone(), ch.plugin.kind.label());
+        }
+    } else {
+        for (i, insert) in project.mixer.iter().enumerate() {
+            let name = mixer::insert_name(&app.session, i);
+            for (slot, fx) in insert.effects.iter().enumerate() {
+                add(PluginTarget::Effect(i, slot), format!("{name}, slot {}", slot + 1), fx.plugin.kind.label());
+            }
+        }
+    }
+    let open: Vec<bool> = targets.iter().map(|target| app.plugin_windows.contains(target)).collect();
+    let empty = if generators { "This project has no channels." } else { "No mixer track of this project has an effect." };
+    let source = Lines(lines);
+    let out = List::<usize>::new(pickers_title(generators))
+        .header(false)
+        .natural_height(true)
+        .activate(ActivateOn::Click)
+        .empty(empty)
+        .columns(vec![ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0))])
+        .automation_key(format!("{prefix}.list"))
+        .show_items(ui, &source, &mut |key, icx| {
+            let line = &source.0[*key];
+            ListRow::new(line.name.clone())
+                .cells(icx.cells())
+                .state(icx.row.clone())
+                .detail(line.detail.clone())
+                .selected(open.get(*key).copied().unwrap_or(false))
+                .automation_key(line.key.clone())
+        });
+    for event in out.events {
+        if let CollectionEvent::Activate(n) = event
+            && let Some(target) = targets.get(n)
+        {
+            app.open_plugin(*target);
+        }
+    }
+}
+
+/// The list's accessible name.
+fn pickers_title(generators: bool) -> &'static str {
+    if generators { "Generators in use" } else { "Effects in use" }
 }
