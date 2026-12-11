@@ -8,18 +8,18 @@
 
 use std::borrow::Cow;
 
-use craft::theme::Srgba;
+use craft::theme::{ColorTokens, Srgba};
 use craft::ui::choice::{RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
 use craft::ui::primitives::FacePaint;
+use craft::ui::runtime::env::Env;
 use egui::{Align2, Color32, Rect, Ui, pos2, vec2};
 use loopcraft_engine::workspace::{self as engine, Backdrop, Tone, Window};
 use loopcraft_project::PluginKind;
 use serde_json::json;
 
-use crate::theme as t;
 use crate::{LoopcraftApp, controllers, file_settings, perform, plugin_manage, settings, widgets};
 
 /// The desk's grid.
@@ -34,27 +34,38 @@ const TOUCH_UP: f32 = 300.0;
 /// Where the performance pads open, from the workspace's top left corner.
 const PERFORM_AT: egui::Vec2 = vec2(90.0, 70.0);
 
-/// A tone's colour in the active theme.
-fn tone_color(tone: Tone) -> Color32 {
-    match tone {
-        Tone::Desk => t::WORKSPACE(),
-        Tone::Panel => t::WINDOW(),
-        Tone::Well => t::INSET(),
-        Tone::Deep => t::INSET_DARK(),
-        Tone::Accent => widgets::mix(t::WORKSPACE(), t::ACCENT(), 0.16),
-        Tone::Mint => widgets::mix(t::WORKSPACE(), t::LED(), 0.14),
-    }
+/// A tone's colour in the theme in force, from its semantic tokens: the desk is the window
+/// background, a panel the panel surface, a well the sunken surface, deep the canvas around a
+/// document, accent the selected-state tint and mint the good status's tint.
+fn tone_color(colors: &ColorTokens, tone: Tone) -> Color32 {
+    let rgba = match tone {
+        Tone::Desk => colors.surface.background,
+        Tone::Panel => colors.surface.panel,
+        Tone::Well => colors.surface.sunken,
+        Tone::Deep => colors.surface.canvas,
+        Tone::Accent => colors.state.selected,
+        Tone::Mint => colors.status.good.bg,
+    };
+    Color32::from(Srgba::from(rgba))
 }
 
-/// Fills `rect` with `base` in a style; the grid's lines are `cell` apart.
-fn paint(p: &egui::Painter, rect: Rect, style: Backdrop, base: Color32, cell: f32) {
+/// Fills `rect` with `base` in a style; the grid's lines are `cell` apart, in the theme's divider colour.
+fn paint(p: &egui::Painter, colors: &ColorTokens, rect: Rect, style: Backdrop, base: Color32, cell: f32) {
     if style == Backdrop::Shade {
-        return widgets::shade(p, rect, widgets::tint(base, 0.06), widgets::tint(base, -0.14));
+        // From the tone at the top to the sunken surface at the foot.
+        let foot = Color32::from(Srgba::from(colors.surface.sunken));
+        let mut mesh = egui::Mesh::default();
+        for (at, color) in [(rect.left_top(), base), (rect.right_top(), base), (rect.right_bottom(), foot), (rect.left_bottom(), foot)] {
+            mesh.colored_vertex(at, color);
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        p.add(egui::Shape::mesh(mesh));
+        return;
     }
     p.rect_filled(rect, 0.0, base);
     if style == Backdrop::Grid {
-        // Towards the text colour: lighter on a dark desk, darker on a light one.
-        let (p, ink) = (p.with_clip_rect(rect), t::line(widgets::mix(base, t::TEXT(), 0.09)));
+        let (p, ink) = (p.with_clip_rect(rect), egui::Stroke::new(1.0, Color32::from(Srgba::from(colors.line.divider))));
         for n in 1..=(rect.width() / cell) as usize {
             p.vline(rect.left() + n as f32 * cell, rect.y_range(), ink);
         }
@@ -65,9 +76,11 @@ fn paint(p: &egui::Painter, rect: Rect, style: Backdrop, base: Color32, cell: f3
 }
 
 /// The desk behind the docked and floating windows, as View ▸ Background has it.
-pub fn desk(p: &egui::Painter, rect: Rect) {
+pub fn desk(ui: &Ui, rect: Rect) {
     let (style, tone) = engine::backdrop();
-    paint(p, rect, style, tone_color(tone), CELL);
+    let env = Env::of(ui);
+    let colors = &env.tokens.color;
+    paint(ui.painter(), colors, rect, style, tone_color(colors, tone), CELL);
 }
 
 /// A plugin's name as the pickers, the browser and the menus show it: a favourite carries a star.
@@ -148,7 +161,8 @@ fn srgba(color: Color32) -> Srgba {
 /// `view.background`.
 fn background(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (style, tone) = engine::backdrop();
-    let base = tone_color(tone);
+    let colors = Env::of(ui).tokens.color;
+    let base = tone_color(&colors, tone);
     let mut picked_style = None;
     let mut picked_tone = None;
     let _ = FieldGroup::new("Background").show(ui, |ui, _| {
@@ -158,7 +172,7 @@ fn background(app: &mut LoopcraftApp, ui: &mut Ui) {
                     for option in Backdrop::ALL {
                         // What the face paints is the style over the tone's colour: the key names both.
                         let key = (option as u64) << 32 | u64::from(u32::from_be_bytes(base.to_array()));
-                        let face = FacePaint::new(key, move |cx, rect| paint(&cx.painter, rect, option, base, SWATCH_CELL));
+                        let face = FacePaint::new(key, move |cx, rect| paint(&cx.painter, &colors, rect, option, base, SWATCH_CELL));
                         let _ = Swatch::new(option.id(), srgba(base))
                             .face(face)
                             .caption(option.id().to_uppercase())
@@ -176,7 +190,7 @@ fn background(app: &mut LoopcraftApp, ui: &mut Ui) {
                 let _ = Row::new().show(ui, |ui, _| {
                     for option in Tone::ALL {
                         let id = option.id();
-                        let _ = Swatch::new(id, srgba(tone_color(option)))
+                        let _ = Swatch::new(id, srgba(tone_color(&colors, option)))
                             .tooltip(format!("The desk's colour: {id}, as the theme has it"))
                             .automation_key(format!("background.tone.{id}"))
                             .member(option)
