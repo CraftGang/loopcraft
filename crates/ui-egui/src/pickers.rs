@@ -280,7 +280,7 @@ fn log(app: &mut LoopcraftApp, ui: &mut Ui) {
     let list = if let Some(key) = reveal { list.reveal(key) } else { list };
     let _ = list.show_items(ui, &Lines(&commands), &mut |key, icx| {
         let Some(entry) = entries.get(*key) else { return ListRow::new("") };
-        let outcome = entry.error.as_deref().unwrap_or("ok");
+        let outcome = entry.error.clone().unwrap_or_else(|| "ok".to_string());
         // The whole of a line that does not fit reads in its tip.
         let whole = format!("{} {}: {outcome}", entry.command, entry.params);
         let row = ListRow::new(commands.get(*key).cloned().unwrap_or_default())

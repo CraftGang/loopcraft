@@ -905,7 +905,8 @@ fn batch_form(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.session.view.audio_editor.batch = None;
             return;
         }
-        Some(DialogResult::Cancel) => {
+        // Cancel, and any other way the form can end (the result enum is non-exhaustive), closes the batch.
+        Some(_) => {
             app.session.view.audio_editor.batch = None;
             return;
         }

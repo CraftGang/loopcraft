@@ -59,7 +59,7 @@ struct Asks {
 /// The backup files, read again when the list is a second old.
 fn backups(app: &mut LoopcraftApp) -> Arc<Vec<Backup>> {
     if app.file_settings.read.is_none_or(|read| app.now - read >= 1.0) {
-        app.file_settings.list = Arc::new(engine::backups());
+        app.file_settings.list = Arc::new(engine::workspace::backups());
         app.file_settings.read = Some(app.now);
     }
     app.file_settings.list.clone()
@@ -77,8 +77,8 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
     let keep = prefs.workspace.backups_keep;
     let secs = prefs.autosave_secs;
     let backup_set = !prefs.workspace.backup_folder.is_empty();
-    let data = engine::data_folder();
-    let backup = engine::backup_folder();
+    let data = engine::workspace::data_folder();
+    let backup = engine::workspace::backup_folder();
     let folders = library::folders();
     let saved = backups(app);
     let mut ask = Asks::default();
@@ -126,7 +126,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
 
         Field::new("Backups kept").show(ui, |ui, _| {
             let out = NumberField::new("Backups kept", Bind::given(Some(f64::from(keep))))
-                .range(0.0..=f64::from(engine::MAX_BACKUPS))
+                .range(0.0..=f64::from(engine::workspace::MAX_BACKUPS))
                 .format(|n| if n < 1.0 { "None".to_string() } else { format!("{} of each project", n.round() as u32) })
                 .automation_key("files.keep")
                 .show(ui);
@@ -189,10 +189,8 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
                 .activate(ActivateOn::Click)
                 .show_items(ui, &Rows(saved.len()), &mut |key, _| {
                     let Some(backup) = saved.get(*key) else { return ListRow::new("") };
-                    let when = backup
-                        .saved
-                        .split_once(' ')
-                        .map_or_else(|| backup.saved.clone(), |(date, time)| format!("{date}  {} UTC", time.replace('-', ":")));
+                    let when =
+                        backup.saved.split_once(' ').map_or_else(|| backup.saved.clone(), |(date, time)| format!("{date}  {} UTC", time.replace('-', ":")));
                     ListRow::new(backup.project.clone()).trailing(when).automation_key(format!("files.backup{key}"))
                 });
             for event in out.events {
@@ -213,7 +211,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("browser.removeFolder", json!({"path": path}));
     }
     if ask.add_folder {
-        app.pick(FileDialog::ExportFolder, Then::Run("browser.addFolder", json!({})));
+        app.pick(FileDialog::ExportFolder, Then::Run("browser.addFolder", json!({}), false));
     }
     if let Some(name) = ask.restore {
         app.invoke_with("file.restoreBackup", json!({"name": name}));

@@ -306,7 +306,16 @@ fn select(ui: &mut Ui, id: &str, caption: &'static str, value: &Value, options: 
 }
 
 /// A captioned drop-down over the setting `key`: the picked choice is sent as `options.set`.
-fn choice_row(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, caption: &'static str, key: &str, current: &Value, options: &[(String, Value)], hint: &'static str) {
+fn choice_row(
+    app: &mut LoopcraftApp,
+    ui: &mut Ui,
+    id: &str,
+    caption: &'static str,
+    key: &str,
+    current: &Value,
+    options: &[(String, Value)],
+    hint: &'static str,
+) {
     let picked = Field::new(caption).show(ui, |ui, _| select(ui, id, caption, &current[key], options, hint)).inner.flatten();
     if let Some(option) = picked {
         app.exec("options.set", json!({key: option}));
@@ -404,12 +413,12 @@ fn relist(app: &mut LoopcraftApp) {
 fn audio_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     let listed = listed(&mut app.settings);
     let (outputs, inputs) = (devices("System default", &listed[0]), devices("System default", &listed[1]));
-    choice_row(app, ui,"settings.audio.output", "Output device", "output_device", current, &outputs, "The device LoopCraft plays through");
-    choice_row(app, ui,"settings.audio.input", "Input device", "input_device", current, &inputs, "The device audio is recorded from");
+    choice_row(app, ui, "settings.audio.output", "Output device", "output_device", current, &outputs, "The device LoopCraft plays through");
+    choice_row(app, ui, "settings.audio.input", "Input device", "input_device", current, &inputs, "The device audio is recorded from");
     let sizes = numbers(&[0, 64, 128, 256, 512, 1024, 2048, 4096], "Device default", "frames");
-    choice_row(app, ui,"settings.audio.buffer", "Buffer size", "buffer_size", current, &sizes, "Smaller is more immediate, larger is safer from crackle");
+    choice_row(app, ui, "settings.audio.buffer", "Buffer size", "buffer_size", current, &sizes, "Smaller is more immediate, larger is safer from crackle");
     let rates = numbers(&[0, 44100, 48000, 88200, 96000], "Device default", "Hz");
-    choice_row(app, ui,"settings.audio.rate", "Sample rate", "sample_rate", current, &rates, "The rate asked of the device; it may offer only its own");
+    choice_row(app, ui, "settings.audio.rate", "Sample rate", "sample_rate", current, &rates, "The rate asked of the device; it may offer only its own");
 
     opened(app, ui);
     // A version without an audio input (the web) has nothing to record or monitor.
@@ -484,8 +493,7 @@ fn opened(app: &LoopcraftApp, ui: &mut Ui) {
 /// The recording rows of the Audio tab: which input channels a take is made of, the recording
 /// offset and the measurement that finds it, and input monitoring with the input's meter.
 fn recording_rows(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
-    let (stereo, first, mono) =
-        (current["input_stereo"] == true, current["input_channel"].as_u64().unwrap_or(0) as usize, current["mono_files"] == true);
+    let (stereo, first, mono) = (current["input_stereo"] == true, current["input_channel"].as_u64().unwrap_or(0) as usize, current["mono_files"] == true);
     // Every channel the device has, and the chosen one though it has not: a saved choice stays on show.
     let count = app.rec.input.map_or(2, |input| usize::from(input.channels)).saturating_sub(usize::from(stereo)).max(first + 1);
     let channels: Vec<(String, Value)> =
@@ -494,8 +502,14 @@ fn recording_rows(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
         .show(ui, |ui, _| {
             Row::new()
                 .show(ui, |ui, _| {
-                    let channel =
-                        select(ui,"settings.audio.channel", "Input channel", &current["input_channel"], &channels, "The input channel that is recorded and monitored");
+                    let channel = select(
+                        ui,
+                        "settings.audio.channel",
+                        "Input channel",
+                        &current["input_channel"],
+                        &channels,
+                        "The input channel that is recorded and monitored",
+                    );
                     let pair = switched(ui, "settings.audio.stereo", Some("Stereo pair"), stereo, "Record that channel and the next one as a stereo pair");
                     let hint = "Keep a take of one channel as a mono file; off, as a stereo file with it on both sides";
                     let files = switched(ui, "settings.audio.monoFiles", Some("Mono files"), mono, hint);
@@ -529,7 +543,8 @@ fn recording_rows(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
                     let hint = "Recording offset: takes are moved this much earlier on top of the latency the devices report. Drag up or down";
                     let range = (0.1, -prefs::MAX_OFFSET_MS, prefs::MAX_OFFSET_MS);
                     let offset = readout(preview, ui, "settings.audio.offset", "Recording offset", stored, range, &|ms| format!("{ms:+.1} ms"), hint);
-                    let hint = "Plays a short sweep through the output and listens for it on the input: join them with a cable, or hold the microphone to the speaker";
+                    let hint =
+                        "Plays a short sweep through the output and listens for it on the input: join them with a cable, or hold the microphone to the speaker";
                     let caption = if busy { "Measuring…" } else { "Measure round trip" };
                     let measure = Button::new(caption).tooltip(hint).automation_key("settings.audio.measure").show(ui).clicks > 0;
                     (offset, measure)
@@ -607,10 +622,11 @@ fn recording_rows(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
         .show(ui, |ui, _| {
             Row::new()
                 .show(ui, |ui, _| {
-                    let hint = "Monitor input: the live input is heard through the mixer track beside this. Use headphones: a microphone near the speakers feeds back";
+                    let hint =
+                        "Monitor input: the live input is heard through the mixer track beside this. Use headphones: a microphone near the speakers feeds back";
                     let monitor = switched(ui, "settings.audio.monitor", None, monitored, hint);
                     let hint = "The mixer track the monitored input plays through, effects and all";
-                    let track = select(ui,"settings.audio.monitorTrack", "Monitor track", &current["monitor_track"], &tracks, hint);
+                    let track = select(ui, "settings.audio.monitorTrack", "Monitor track", &current["monitor_track"], &tracks, hint);
                     LevelMeter::new("Input level", db)
                         .axis(Axis::X)
                         .range(-48.0..=6.0)
@@ -671,8 +687,9 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
                     let caption = if connected { Text::new(name.to_owned()) } else { Text::new(format!("{name} (not connected)")).shade(Shade::Muted) };
                     caption.show(ui);
                     // How hard its notes play: a curve, and how far it bends (or the one velocity of Fixed).
-                    let hint = "How hard this keyboard's notes play: Soft makes light touches louder, Hard asks for a firmer strike, Fixed plays every note alike";
-                    let curve = select(ui,&format!("settings.midi.{n}.curve"), "Velocity curve", &json!(velocity.curve), &curves(), hint);
+                    let hint =
+                        "How hard this keyboard's notes play: Soft makes light touches louder, Hard asks for a firmer strike, Fixed plays every note alike";
+                    let curve = select(ui, &format!("settings.midi.{n}.curve"), "Velocity curve", &json!(velocity.curve), &curves(), hint);
                     let amount = (velocity.curve != prefs::VelocityCurve::Linear)
                         .then(|| {
                             let hint = "How far the curve bends, or the velocity Fixed plays at. Drag up or down";
@@ -701,7 +718,7 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
         .fill_width()
         .show(ui, |ui, _| {
             let hint = "The MIDI output port: notes and clock go there when Options > Enable MIDI output and Enable MIDI master sync are on";
-            let output = select(ui,"settings.midi.output", "MIDI output", &current["midi_output_port"], &outputs, hint);
+            let output = select(ui, "settings.midi.output", "MIDI output", &current["midi_output_port"], &outputs, hint);
             (output, rescan_button(ui, "settings.midi.rescan"))
         })
         .inner
@@ -769,10 +786,10 @@ fn set_shortcut(app: &mut LoopcraftApp, command: &str, keys: Option<String>) {
 
 fn general_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     let scales: Vec<(String, Value)> = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0].iter().map(|s| (format!("{:.0}%", s * 100.0), json!(s))).collect();
-    choice_row(app, ui,"settings.general.scale", "Interface scale", "ui_scale", current, &scales, "The size of everything on screen");
+    choice_row(app, ui, "settings.general.scale", "Interface scale", "ui_scale", current, &scales, "The size of everything on screen");
     let every: Vec<(String, Value)> =
         [5u32, 15, 30, 60, 120, 300].iter().map(|s| (if *s < 60 { format!("Every {s} seconds") } else { format!("Every {} min", s / 60) }, json!(s))).collect();
-    choice_row(app, ui,"settings.general.autosave", "Recovery copy", "autosave_secs", current, &every, "How often unsaved work is copied for recovery");
+    choice_row(app, ui, "settings.general.autosave", "Recovery copy", "autosave_secs", current, &every, "How often unsaved work is copied for recovery");
 
     let stored = current["default_tempo"].as_f64().unwrap_or_default();
     let preview = &mut app.settings.number_preview;
@@ -787,16 +804,16 @@ fn general_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
         app.exec("options.set", json!({"default_tempo": tempo}));
     }
 
-    lamp_row(app, ui,"settings.general.typingKeyboard", "Typing keyboard", "typing_keyboard", current, "The computer keyboard plays the selected channel");
-    lamp_row(app, ui,"settings.general.metronome", "Metronome", "metronome", current, "A click on every beat while playing");
+    lamp_row(app, ui, "settings.general.typingKeyboard", "Typing keyboard", "typing_keyboard", current, "The computer keyboard plays the selected channel");
+    lamp_row(app, ui, "settings.general.metronome", "Metronome", "metronome", current, "A click on every beat while playing");
     let hint = "When LoopCraft starts: open the project you last opened or saved, instead of a new one";
-    lamp_row(app, ui,"settings.general.reopen", "Reopen last project", "reopen_last", current, hint);
+    lamp_row(app, ui, "settings.general.reopen", "Reopen last project", "reopen_last", current, hint);
     let hint = "When LoopCraft starts without a project: show the welcome window (Help ▸ Welcome)";
-    lamp_row(app, ui,"settings.general.welcome", "Welcome on start", "show_welcome", current, hint);
+    lamp_row(app, ui, "settings.general.welcome", "Welcome on start", "show_welcome", current, hint);
     let hint = "High contrast: stronger lettering and outlines around every control, in the theme you use";
-    lamp_row(app, ui,"settings.general.highContrast", "High contrast", "high_contrast", current, hint);
+    lamp_row(app, ui, "settings.general.highContrast", "High contrast", "high_contrast", current, hint);
     let hint = "Reduce motion: nothing fades or eases in, lists do not scroll smoothly, and the meters do not fall back slowly";
-    lamp_row(app, ui,"settings.general.reduceMotion", "Reduce motion", "reduce_motion", current, hint);
+    lamp_row(app, ui, "settings.general.reduceMotion", "Reduce motion", "reduce_motion", current, hint);
 }
 
 /// The three themes as miniatures, each in its own colours; the chosen one is outlined. A pick
@@ -808,7 +825,8 @@ fn theme_page(app: &mut LoopcraftApp, ui: &mut Ui) {
         .show(ui, |ui, _| {
             Row::new().fill_width().show(ui, |ui, _| {
                 for (theme, id, name) in THEMES {
-                    let (def, dark) = t::def(theme);
+                    // A theme whose file fails to parse has no def and no chip; the others still pick.
+                    let Some((def, dark)) = t::def(theme) else { continue };
                     ThemeChip::new(def, dark)
                         .member(theme)
                         .look(ThemeChipLook::Sequencer)
