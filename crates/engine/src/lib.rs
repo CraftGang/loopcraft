@@ -321,6 +321,9 @@ pub struct Session {
     /// Shared with the audio callback.
     pub renderer: Arc<Mutex<Renderer>>,
     bank: Arc<SampleBank>,
+    /// How many times audio was registered under each sample name: what is drawn from a sample is
+    /// made again when its audio is replaced under the same name.
+    sample_revisions: std::collections::HashMap<String, u64>,
     /// The stretched sampler audio waiting to be made for the renderer.
     restretch: Arc<Mutex<stretch::Restretch>>,
     /// Selected pattern, channel and mixer insert.
@@ -398,6 +401,7 @@ impl Session {
             undo: Vec::new(),
             redo: Vec::new(),
             bank,
+            sample_revisions: std::collections::HashMap::new(),
             restretch: Arc::default(),
             pattern: 0,
             channel: 0,
@@ -537,10 +541,18 @@ impl Session {
         // The Slicer cuts at the transients: they are found here, once, not while notes play.
         bank.onsets.insert(name.to_string(), loopcraft_dsp::onsets(&buf).into());
         bank.insert(name.to_string(), Arc::new(buf));
+        *self.sample_revisions.entry(name.to_string()).or_default() += 1;
     }
 
     pub fn sample(&self, name: &str) -> Option<&Arc<AudioBuffer>> {
         self.bank.get(name)
+    }
+
+    /// The revision of the sample `name`: it changes each time audio is registered under the name
+    /// ([`Session::add_sample`]), so a picture of the sample is redrawn only when the sample
+    /// changes. 0 for a name with no audio.
+    pub fn sample_revision(&self, name: &str) -> u64 {
+        self.sample_revisions.get(name).copied().unwrap_or(0)
     }
 
     /// Registers a parsed SoundFont under `name`, as [`Session::add_sample`] does audio.
