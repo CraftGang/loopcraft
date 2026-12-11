@@ -271,6 +271,8 @@ impl PreferencesModel for Pages<'_> {
     fn custom_page(&mut self, ui: &mut Ui, page: &str) -> bool {
         let Some(tab) = Tab::ALL.into_iter().find(|tab| tab.id() == page) else { return false };
         let current = json!(self.0.session.prefs());
+        #[cfg(test)]
+        crate::tests_stack::diag_probe(&format!("settings page {tab:?}"));
         match tab {
             Tab::Audio => audio_page(self.0, ui, &current),
             Tab::Midi => midi_page(self.0, ui, &current),
@@ -293,6 +295,8 @@ fn entries(options: &[(String, Value)]) -> Vec<Entry<Value>> {
 /// A drop-down that shows which of `options` is `value`; the one picked from it. A device that is
 /// saved but not plugged in keeps its name on show.
 fn select(ui: &mut Ui, id: &str, caption: &'static str, value: &Value, options: &[(String, Value)], hint: &'static str) -> Option<Value> {
+    #[cfg(test)]
+    crate::tests_stack::diag_probe("settings select");
     let entries = entries(options);
     let saved = value.as_str().unwrap_or("?");
     Select::new(caption, Bind::given(value.clone()), &entries)

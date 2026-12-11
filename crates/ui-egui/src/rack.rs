@@ -384,6 +384,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 /// One row of the rack: channel `i`'s controls, then its steps or its notes' miniature.
 fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
     let shown = Row::new().align(RowAlign::Center).show(ui, |ui, _| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("rack row");
         let mut acts = Vec::new();
         let id = |what: &str| format!("rack.{i}.{what}");
         // To a screen reader every control of a row leads with the channel's name.

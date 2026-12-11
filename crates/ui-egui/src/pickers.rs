@@ -119,6 +119,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 }
 
 fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: Tool) {
+    #[cfg(test)]
+    crate::tests_stack::diag_probe(&format!("tool body {}", tool.id()));
     match tool {
         Tool::Generators | Tool::Effects => in_use::body(app, ui, tool),
         Tool::Performance => performance(app, ui),

@@ -299,6 +299,8 @@ impl DropTarget<DragPayload> for StripDrop {
 }
 
 fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
+    #[cfg(test)]
+    crate::tests_stack::diag_probe("mixer strip");
     let Some(ins) = desk.project.mixer.get(i) else { return };
     let id = |what: &str| format!("mixer.{i}.{what}");
     let name = name_of(desk.project, i);
