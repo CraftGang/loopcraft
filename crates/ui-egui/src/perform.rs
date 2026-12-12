@@ -245,7 +245,6 @@ mod tests {
     #[test]
     fn pads_scenes_and_stops_launch_from_the_window() {
         let mut rig = rig();
-        eprintln!("DIAG pads_scenes_and_stops_launch_from_the_window: keys {:?}", rig.keys("perform"));
         // The pads by track and column, the scenes, a stop key per track.
         for id in
             ["perform.0.slot0", "perform.0.slot1", "perform.2.slot0", "perform.scene0", "perform.scene1", "perform.0.stop", "perform.2.stop", "perform.stopAll"]

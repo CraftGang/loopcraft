@@ -876,6 +876,12 @@ mod tests {
         assert_eq!(rig.app().mixer.held[..3], [0.0, 0.0, 0.5]);
 
         // A click on a strip's head selects the track.
+        eprintln!(
+            "DIAG strips_hold_peaks_solo_alone_scroll_beside_the_master_and_change_width: keys {:?} has {} found {}",
+            rig.keys("mixer.2"),
+            rig.has("mixer.2.select"),
+            rig.tree().find_key("mixer.2.select").len()
+        );
         rig.click("mixer.2.select");
         assert_eq!(rig.app().session.insert, 2);
 
@@ -912,7 +918,6 @@ mod tests {
         rig.run("mixer.select", json!({"insert": 2}));
         // A click on an empty slot lists the effects; typing narrows the list and Enter takes the first.
         rig.click("mixer.slot0");
-        eprintln!("DIAG slots_take_effects_from_the_list_reorder_by_a_drag_and_carry_a_mix_knob: keys {:?}", rig.keys("mixer.slot"));
         assert!(rig.has("mixer.slot0.menu.search") && rig.has("mixer.slot0.menu.reverb"));
         rig.text("chor");
         assert!(rig.has("mixer.slot0.menu.chorus") && !rig.has("mixer.slot0.menu.reverb"));
