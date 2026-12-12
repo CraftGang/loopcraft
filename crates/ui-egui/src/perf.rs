@@ -356,6 +356,14 @@ fn a_large_project_costs_what_is_in_sight() {
     let (mut one, mut two) = (large(false, 1), large(false, 2));
     let (base, double) = (one.step(Vec::new()), two.step(Vec::new()));
     assert!(base.controls > 0 && base.shapes > 0, "the frame was a full one: {} nodes, {} shapes", base.controls, base.shapes);
+    for (name, rig) in [("one", &one), ("two", &two)] {
+        let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+        for key in rig.keys("") {
+            *counts.entry(key.split('.').take(2).collect::<Vec<_>>().join(".")).or_default() += 1;
+        }
+        let big: Vec<_> = counts.iter().filter(|(_, n)| **n > 40).collect();
+        eprintln!("DIAG a_large_project_costs_what_is_in_sight: {name} {big:?}");
+    }
     // A project twice as large in every dimension shows what the large one shows: only what is in sight is drawn and described.
     assert!(double.controls <= base.controls + base.controls / SLACK, "{} nodes of the large project, {} of twice its size", base.controls, double.controls);
     assert!(double.shapes <= base.shapes + base.shapes / SLACK, "{} shapes of the large project, {} of twice its size", base.shapes, double.shapes);

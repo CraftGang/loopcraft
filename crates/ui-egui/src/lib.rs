@@ -1408,6 +1408,7 @@ mod tests {
             rig.h.set_size(egui::vec2(1600.0, 900.0));
             rig.frames(4);
             // The desk bar, the panels' tools and the dock's own keys (a tab, a group's menu).
+            eprintln!("DIAG charcoal_is_the_default_theme_and_every_theme_draws_the_whole_desk: {theme:?} panel keys {:?}", rig.keys("panel."));
             for id in ["transport.play", "master.volume", "piano.tool.draw", "rack.filter", "rack.swing", "panel.pianoRoll.tab", "panel.mixer.menu"] {
                 assert!(rig.has(id), "{theme:?}: {id} is not drawn");
             }
@@ -1599,6 +1600,8 @@ mod tests {
     #[test]
     fn a_dropped_soundfont_gets_its_player_and_a_dropped_project_asks_about_unsaved_work() {
         let dir = rig::sandbox("drops");
+        // `file.save` writes into a folder that is there; the sandbox is only a name.
+        let _ = std::fs::create_dir_all(&dir);
         let song = dir.join("another song.loopproj").to_string_lossy().into_owned();
         let mut rig = rig::Rig::with(Session::default(), 1.0 / 60.0);
         // The project to drop: kept at 133 BPM; the open one then changed and not saved.

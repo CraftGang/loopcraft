@@ -111,12 +111,6 @@ fn a_double_click_opens_a_notes_properties() {
     session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
     session.execute("note.add", &json!({"start": 96, "len": 96, "key": 72})).unwrap();
     let mut rig = rig(session);
-    eprintln!(
-        "DIAG a_double_click_opens_a_notes_properties: piano keys {:?}, panel keys {:?}, open {:?}",
-        rig.keys("piano"),
-        rig.keys("panel."),
-        rig.app().desk.is_open(crate::Panel::PianoRoll)
-    );
 
     // The view starts out a point a tick with key 84 in the top row.
     let (grid, row) = (rig.rect("piano.grid"), rig.app().session.view.piano.key_height);
@@ -144,15 +138,6 @@ fn escape_closes_the_window_in_front_and_enter_is_its_primary_button() {
         rig.h.state_mut().open_plugin(target);
     }
     rig.frames(3);
-    eprintln!(
-        "DIAG escape_closes_the_window_in_front_and_enter_is_its_primary_button: wanted {} and {}; plugin keys {:?}; windows {:?}; open {:?}; panel keys {:?}",
-        key(&channels[0]),
-        key(&channels[1]),
-        rig.keys("plugin."),
-        rig.app().plugin_windows,
-        targets.iter().map(|target| rig.app().desk.is_open(crate::Panel::Plugin(*target))).collect::<Vec<_>>(),
-        rig.keys("panel.")
-    );
     assert!(rig.has(&key(&channels[0])) && rig.has(&key(&channels[1])), "both windows are open");
 
     // Escape closes the window `Desk::front` reports and leaves the other.
