@@ -492,6 +492,11 @@ mod tests {
 
         // The handle half way along a stretch bends it: the curve follows the pointer. A right-click straightens it.
         let (from, to) = (place.at(240.0, 0.35), place.at(240.0, 0.25));
+        eprintln!(
+            "DIAG the_editor_draws_bends_selects_and_types_levels: from {from:?} keys {:?} rects {:?}",
+            rig.keys("autoedit.curve"),
+            rig.keys("autoedit.curve").iter().map(|k| (k.clone(), rig.rect(k))).collect::<Vec<_>>()
+        );
         rig.drag(from, to);
         assert!(rig.clip().points[0].tension > 0.2 && close(rig.clip().curve_at(240.0).unwrap(), 0.25), "{:?}", rig.clip().points[0]);
         rig.click_at(to, json!({"button": "secondary"}));
@@ -576,7 +581,16 @@ mod tests {
         let mut rig = Rig::paced(1.0 / 60.0);
         // A point's menu opens on a right-click; Delete is in it.
         let top = rig.in_playlist(384.0, 0.8);
-        rig.pick(top, "playlist.point", "mode.smooth");
+        rig.click_at(top, json!({"button": "secondary"}));
+        eprintln!(
+            "DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: at {top:?} clip {:?} menu {:?} point {:?} keys {:?}",
+            rig.rect("playlist.clip.0"),
+            rig.app().playlist.clip_menu.is_some(),
+            rig.app().curves.menu,
+            rig.keys("playlist.").into_iter().filter(|k| k.contains("menu") || k.contains("point") || k.contains("curve")).collect::<Vec<_>>()
+        );
+        rig.click("playlist.point.mode");
+        rig.click("playlist.point.mode.smooth");
         assert_eq!(rig.clip().points[1].mode, CurveMode::Smooth);
         rig.pick(top, "playlist.point", "delete");
         assert_eq!(rig.ticks(), [0, 768]);

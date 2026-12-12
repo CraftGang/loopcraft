@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use craft::behavior::{EditEvent, EditEvents};
+use craft::behavior::{EditEvent, EditEvents, SelectionChange};
 use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::stack::TrackEvent;
 use craft::timeline::ui::{ClipContent, ClipFace, ClipHandleEdit, ContextTarget, LineOwner, ValueLineEdit};
@@ -307,6 +307,25 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
     } else if event.select.is_some() && opened.is_none() {
         // Any other click lets the added point be: only the click just before a double click takes it back.
         app.curves.added = None;
+    }
+    if let Some(change) = &event.select {
+        let index = |id: &ClipId| Some(id.0 as usize).filter(|i| project.clips.get(*i).is_some());
+        let mut picked = app.playlist.selected.clone();
+        match change {
+            SelectionChange::Set(ids) => picked = ids.iter().filter_map(index).collect(),
+            SelectionChange::Toggle(id) => {
+                if let Some(i) = index(id) {
+                    match picked.iter().position(|held| *held == i) {
+                        Some(at) => drop(picked.remove(at)),
+                        None => picked.push(i),
+                    }
+                }
+            }
+            SelectionChange::Clear => picked.clear(),
+            _ => {}
+        }
+        // A clip's linked partners come with it unless Cmd or Ctrl was held at the pick.
+        app.playlist.selected = if event.unlinked { picked } else { loopcraft_engine::workspace::grouped(project, picked) };
     }
     if let Some((target, rect, _)) = &event.context {
         context(app, project, target, *rect, event.context_at, track);

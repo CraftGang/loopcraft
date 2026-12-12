@@ -394,7 +394,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                         timeline.show(ui, |ui, _| {
                             TopStrip::new(header.extent()).show(ui, |ui, _| {
                                 Stack::new().show(ui, |_, _| {});
-                                Stack::new().show(ui, |ui, _| {
+                                Stack::new().fill_width().show(ui, |ui, _| {
                                     let mut ruler = TimelineRuler::new("Song position", Bind::given(playhead.unwrap_or(Tick::ZERO)))
                                         .hide_playhead(playhead.is_none())
                                         .automation_key("playlist.ruler")
