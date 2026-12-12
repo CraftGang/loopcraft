@@ -199,6 +199,7 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
         .range(f64::from(low)..=f64::from(high))
         .step(1.0)
         .scrub_step(0.5)
+        .scrub_axis(Axis::Y)
         .face(NumberFace::SplitFraction)
         .step_arrows(StepArrows::Trailing)
         .commit_decimals(3)

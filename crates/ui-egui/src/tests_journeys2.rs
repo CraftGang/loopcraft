@@ -415,6 +415,12 @@ fn journey_12_an_arrangement_through_changes_of_metre_and_tempo() {
     let (grid, y, zoom) = (rig.rect("playlist.grid"), rig.rect("playlist.track0.name").center().y, rig.app().playlist.px_per_tick());
     rig.drag(pos2(grid.left() + 3.0, y), pos2(grid.left() + 3000.0 * zoom, y));
     rig.click("playlist.tool.draw");
+    diag(&format!(
+        "paint grid {grid:?} y {y} zoom {zoom} clips {:?} status {:?} tool keys {:?}",
+        clips(&rig),
+        rig.app().status,
+        seen(&rig, "playlist.tool")
+    ));
     assert_eq!((clips(&rig).len(), project(&rig).song_len()), (8, 3072));
     let signatures = |rig: &Rig| {
         let markers = &rig.app().session.project.markers;
@@ -644,6 +650,10 @@ fn journey_13_audio_edited_in_the_arrangement() {
 /// The effect list of the selected mixer track's slot `slot`, and `kind` picked in it.
 fn add_effect(rig: &mut Rig, slot: usize, kind: &str) {
     rig.click(&format!("mixer.slot{slot}"));
+    if !rig.has(&format!("mixer.slot{slot}.menu.{kind}")) {
+        let keys = seen(rig, &format!("mixer.slot{slot}.menu"));
+        diag(&format!("add_effect {kind}: not on screen; {} menu keys, last {:?}", keys.len(), keys.iter().rev().take(6).collect::<Vec<_>>()));
+    }
     rig.click(&format!("mixer.slot{slot}.menu.{kind}"));
 }
 
@@ -962,6 +972,9 @@ fn journey_16_templates_patterns_markers_demos_and_recent_projects() {
         let at = rig.rect(&format!("pattern.picker.{line}")).center();
         rig.click_at(at, json!({"button": "secondary"}));
         for item in opened {
+            if !rig.has(&format!("pattern.picker.menu.{item}")) {
+                diag(&format!("line_menu {item}: not on screen; pattern keys {:?}", seen(rig, "pattern.picker")));
+            }
             rig.click(&format!("pattern.picker.menu.{item}"));
         }
     };

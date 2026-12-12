@@ -523,6 +523,19 @@ impl LoopcraftApp {
     pub fn before_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let platform = craft::keymap::egui::platform(ctx);
         embed::before_input(ctx, |output| {
+            #[cfg(test)]
+            {
+                let thread = std::thread::current();
+                let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_string();
+                if test.starts_with("journey_") {
+                    for fired in output.fired.iter() {
+                        let id = fired.command.id.as_str();
+                        if id.starts_with("edit.") || id.starts_with("window.") || id.starts_with("view.") {
+                            eprintln!("DIAG {test}: fired {id} phase {:?}", fired.phase);
+                        }
+                    }
+                }
+            }
             // A shortcut or a menu row of an engine command: menu-style, so a path is asked for.
             for fired in output.fired.iter().filter(|fired| matches!(fired.phase, FirePhase::Press | FirePhase::Repeat)) {
                 if let Some(command) = COMMANDS.iter().find(|c| c.id == fired.command.id) {
