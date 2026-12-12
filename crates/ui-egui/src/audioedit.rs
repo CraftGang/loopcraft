@@ -193,8 +193,6 @@ fn body(
     buf: &Arc<AudioBuffer>,
     pending: bool,
 ) -> Asked {
-    #[cfg(test)]
-    crate::tests_stack::diag_probe("audioedit body");
     let frames = buf.frames();
     // An undo may have brought back a shorter file than the selection was made in.
     state.selection = state.selection.map(|(from, to)| (from.min(frames), to.min(frames))).filter(|(from, to)| from < to);
@@ -674,8 +672,6 @@ fn keys(app: &mut LoopcraftApp, ui: &mut Ui, state: &State, index: usize) -> Ask
 
 /// What the keys are set to.
 fn settings(ui: &mut Ui, state: &mut State, project: &Project) {
-    #[cfg(test)]
-    crate::tests_stack::diag_probe("audioedit settings");
     Row::new().show(ui, |ui, _| {
         let curves: Vec<usize> = (0..CURVES.len()).collect();
         let current = CURVES.iter().position(|c| c.1 == state.curve).unwrap_or(0);
