@@ -1089,24 +1089,14 @@ pub fn moved(at: usize, removed: &[usize]) -> Option<usize> {
     removed.binary_search(&at).is_err().then(|| at - removed.partition_point(|gone| *gone < at))
 }
 
-/// Whether every thing of the list `old` is at the same place in `new`, where it may have been
-/// edited: nothing went or came before the end and nothing changed places. (Things that only
-/// trade places, each unchanged, have moved; an edit of several at once has not.) A canvas tells
-/// a screen reader of its things by their places, under a name that changes when this does not
-/// hold, so that a request sent to one never reaches another that has taken its place.
+/// Whether every thing of the list `old` is surely at the same place in `new`: the list is as it
+/// was, or only has more at its end. (A list changed in any other way may have lost or gained
+/// things before its end, even with the same length, so the places may name others: only the
+/// edits known to leave everything where it was say otherwise.) A canvas tells a screen reader of
+/// its things by their places, under a name that changes when this does not hold, so that a
+/// request sent to one never reaches another that has taken its place.
 pub fn same_places<T: PartialEq>(old: &[T], new: &[T]) -> bool {
-    if new.len() != old.len() {
-        return new.len() > old.len() && new.get(..old.len()).is_some_and(|kept| kept == old);
-    }
-    let changed: Vec<usize> = (0..old.len()).filter(|i| old.get(*i) != new.get(*i)).collect();
-    // Unchanged things on the move: each changed place's old thing is at another changed place.
-    let mut free: Vec<Option<&T>> = changed.iter().map(|i| new.get(*i)).collect();
-    let traded = !changed.is_empty()
-        && changed.iter().all(|i| {
-            let Some(was) = old.get(*i) else { return false };
-            free.iter_mut().find(|thing| *thing == &Some(was)).map(|thing| thing.take()).is_some()
-        });
-    !traded
+    new.get(..old.len()).is_some_and(|kept| kept == old)
 }
 
 /// Which of `count` things drawn on a canvas, whose node ids `id` gives, `target` is: its own
@@ -1645,15 +1635,57 @@ mod tests {
             assert_eq!(rig.app().session.project.clips[2].audio.gain, 0.0, "the clip that took the held one's place is untouched (dragged first: {dragged})");
         }
 
-        // A request a screen reader sent to a clip that has gone since, held back until the list
-        // is drawn again, reaches nothing: not the clip that has taken its place.
-        let saved = delete(&rig, "Sampler, track 3");
+        // A double-click on a gain handle let go in the frame a screen reader deletes a clip
+        // before its own does nothing to the clip that takes its place.
+        rig.run("playlist.addClip", json!({"audio": channel, "track": 6, "start": 384, "len": 768}));
+        rig.run("playlist.clipProps", json!({"clip": 3, "gain": 2.0}));
+        rig.frames(3);
+        assert_eq!(tracks(&rig), [2, 3, 6]);
+        let at = rig.rect("playlist.clip2.gain").center();
+        together(&mut rig, [Event::PointerMoved(at), hold(true, at), hold(false, at)]);
+        together(&mut rig, [hold(true, at)]);
+        let gone = delete(&rig, "Sampler, track 3");
+        together(&mut rig, [hold(false, at), gone]);
+        rig.h.event(Event::PointerGone);
+        rig.frames(3);
+        assert_eq!(tracks(&rig), [3, 6]);
+        assert_eq!(rig.app().session.project.clips[2].audio.gain, 2.0, "the clip that took the clicked one's place keeps its gain");
+        rig.run("playlist.removeClips", json!({"clips": [1, 2]}));
+        for track in [2, 3] {
+            rig.run("playlist.addClip", json!({"audio": channel, "track": track, "start": 384, "len": 768}));
+        }
+        rig.frames(3);
+
+        // Requests a screen reader sent to a clip and to its fade and gain, held back until the
+        // clip has gone and the list is drawn again, reach nothing: not the clip that has taken its
+        // place.
+        let fade_of = |track: usize| format!("Sampler, track {track}, {}, fade in", place(384, 768, 384));
+        let saved = [
+            delete(&rig, "Sampler, track 3"),
+            request(&rig, Role::Slider, &gain_of(3), Action::Increment, None),
+            request(&rig, Role::Slider, &fade_of(3), Action::SetValue, Some(ActionData::NumericValue(50.0))),
+        ];
         rig.run("playlist.removeClips", json!({"clips": [1]}));
         rig.frames(3);
+        together(&mut rig, saved);
+        assert_eq!(tracks(&rig), [3]);
+        let survivor = rig.app().session.project.clips[1].audio;
+        assert_eq!((survivor.gain, survivor.fade_in), (0.0, 0));
+        // So does one held back while a clip is consolidated: it goes, and the clip it plays comes
+        // at the end of the list, which is as long as before.
+        rig.run("playlist.addClip", json!({"audio": channel, "track": 4, "start": 384, "len": 768}));
+        rig.frames(3);
+        let saved = delete(&rig, "Sampler, track 4");
+        rig.run("playlist.consolidate", json!({"clips": [1]}));
+        rig.frames(3);
+        let before = rig.app().session.project.clips.clone();
+        assert_eq!((before.len(), before[1].track), (3, 4), "{before:?}");
         rig.h.event(saved);
         rig.frames(3);
-        assert_eq!(tracks(&rig), [3]);
-        rig.run("playlist.removeClips", json!({"clips": [1]}));
+        assert_eq!(rig.app().session.project.clips, before);
+        rig.run("playlist.removeClips", json!({"clips": [1, 2]}));
+        // (Consolidating selected the channel of what it made.)
+        rig.run("channel.select", json!({"channel": 0}));
         rig.run("playlist.addClip", json!({"audio": channel, "track": 4, "start": 384, "len": 768}));
 
         // A grouped clip moves with its group, which keeps its spacing.
@@ -1851,16 +1883,15 @@ mod tests {
     }
 
     #[test]
-    fn things_keep_their_places_through_edits_and_additions_but_not_removals_or_trades() {
+    fn things_keep_their_places_through_additions_at_the_end_and_nothing_else() {
         let was = [1, 2, 2, 3];
         assert!(same_places(&was, &was));
-        assert!(same_places(&was, &[1, 5, 2, 3]), "an edit");
-        assert!(same_places(&was, &[4, 5, 6, 7]), "an edit of all of them");
         assert!(same_places(&was, &[1, 2, 2, 3, 2]), "one more at the end");
+        assert!(!same_places(&was, &[1, 5, 2, 3]), "changed some other way: maybe one gone and one come");
+        assert!(!same_places(&was, &[2, 2, 3, 9]), "the first gone, another at the end");
         assert!(!same_places(&was, &[2, 2, 3]), "one gone");
         assert!(!same_places(&was, &[1, 2, 3, 2]), "two traded places");
         assert!(!same_places(&was, &[0, 1, 2, 2, 3]), "one put before them");
-        assert!(!same_places(&was, &[1, 2, 2, 3, 4][..3]));
     }
 
     #[test]

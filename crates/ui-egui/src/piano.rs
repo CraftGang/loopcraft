@@ -176,6 +176,10 @@ pub(crate) struct View {
     /// ([`focus::same_places`]), and the notes (with their channel and pattern) it was given for.
     places: u64,
     placed: Option<(std::sync::Arc<Project>, usize, usize)>,
+    /// The revision of the project the places hold in: the one they were given for, or one that
+    /// only a screen reader's edits of notes and stems (which leave them where they were) have
+    /// made since.
+    placed_at: Option<u64>,
 }
 
 impl Default for View {
@@ -199,6 +203,7 @@ impl Default for View {
             emptied: false,
             places: 0,
             placed: None,
+            placed_at: None,
         }
     }
 }
@@ -511,11 +516,20 @@ fn screen_reader(app: &mut LoopcraftApp, ui: &Ui) {
         return;
     }
     let step = tool_step(app);
-    let mut deleted = Vec::new();
+    let (mut deleted, before) = (Vec::new(), app.session.revision);
     for (target, asked) in asks {
         note_asked(app, ui, target, asked, step, &mut deleted);
     }
+    in_place(app, before);
     bury(app, deleted);
+}
+
+/// The edits made since the project was at revision `before` left every note where it was: when
+/// the places held then, they still do, and the nodes keep their names.
+fn in_place(app: &mut LoopcraftApp, before: u64) {
+    if app.piano.placed_at == Some(before) {
+        app.piano.placed_at = Some(app.session.revision);
+    }
 }
 
 /// The grid the note tools work on: the snap grid, or steps when snap is off.
@@ -643,13 +657,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let id = project.channels.get(channel).map(|ch| ch.id);
         project.patterns.get(pattern).and_then(|pat| pat.notes.get(&id?)).cloned().unwrap_or_default()
     };
-    let kept = app.piano.placed.as_ref().is_some_and(|(was, c, p)| {
-        (*c, *p) == (channel, pattern) && (std::sync::Arc::ptr_eq(was, &project) || focus::same_places(&notes_of(was), &notes_of(&project)))
-    });
+    let held = app.piano.placed_at == Some(app.session.revision);
+    let kept = app
+        .piano
+        .placed
+        .as_ref()
+        .is_some_and(|(was, c, p)| (*c, *p) == (channel, pattern) && (held || focus::same_places(&notes_of(was), &notes_of(&project))));
     if !kept {
         app.piano.places = app.piano.places.wrapping_add(1);
     }
-    app.piano.placed = Some((project.clone(), channel, pattern));
+    (app.piano.placed, app.piano.placed_at) = (Some((project.clone(), channel, pattern)), Some(app.session.revision));
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
     ui.allocate_rect(whole, Sense::hover());
@@ -1116,8 +1133,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // menu is open only while the project is as it was when it opened, so its node still names
     // the note it was opened on).
     if let Some((node, act)) = focus::edit_menu(app, &resp, "piano.note.acts", named) {
-        let mut deleted = Vec::new();
+        let (mut deleted, before) = (Vec::new(), app.session.revision);
         note_asked(app, ui, node.accesskit_id(), focus::Asked::Act(act), tool_grid, &mut deleted);
+        in_place(app, before);
         bury(app, deleted);
     }
     let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));

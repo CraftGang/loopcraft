@@ -154,6 +154,9 @@ pub(crate) struct View {
     /// and the project it was given for.
     places: u64,
     placed: Option<std::sync::Arc<Project>>,
+    /// The revision of the project the places hold in: the one they were given for, or one that
+    /// only edits known to leave every clip and point where it was have made since ([`in_place`]).
+    placed_at: Option<u64>,
     /// A screen reader's delete moved the clips while the pointer was held: the fade and gain
     /// handles, known by their clips' places, take nothing from it until it is let go.
     let_go: bool,
@@ -180,6 +183,7 @@ impl Default for View {
             emptied: false,
             places: 0,
             placed: None,
+            placed_at: None,
             let_go: false,
             tempo: tempolane::State::default(),
             markers: markerlane::State::default(),
@@ -468,6 +472,47 @@ fn same_places(old: &Project, new: &Project) -> bool {
         && old.automation.iter().zip(&new.automation).all(|(was, is)| focus::same_places(&was.points, &is.points))
 }
 
+/// The edits made since the project was at revision `before` left every clip and point where it
+/// was (they only changed what they are, or moved them along the time): when the places held then,
+/// they still do, and the nodes keep their names.
+fn in_place(app: &mut LoopcraftApp, before: u64) {
+    if app.playlist.placed_at == Some(before) {
+        app.playlist.placed_at = Some(app.session.revision);
+    }
+}
+
+/// The node of a fade or gain handle (`name`: `fadeIn`, `fadeOut`, `gain`) of clip `i`; its
+/// automation id stays `playlist.clip{i}.{name}`.
+fn handle_node(app: &LoopcraftApp, i: usize, name: &str) -> egui::Id {
+    egui::Id::new(("playlist.handle", app.playlist.places, i, name))
+}
+
+/// A fade or gain handle as [`widgets::hit`] makes a control, but under its node
+/// ([`handle_node`]), which names it only while the clips keep their places: a screen reader's
+/// request, a press or a click on it never passes to the clip that takes its place.
+fn handle_hit(app: &mut LoopcraftApp, ui: &Ui, i: usize, name: &str, rect: Rect, sense: Sense, hint: &str) -> egui::Response {
+    let id = format!("playlist.clip{i}.{name}");
+    app.register_in(ui, &id, rect);
+    let resp = ui.interact(rect, handle_node(app, i, name), sense);
+    app.focus.control(ui, &resp);
+    widgets::access(app, ui, resp.id, |node| focus::describe(node, &id, hint, sense));
+    if resp.hovered() {
+        app.hint = hint.to_string();
+    }
+    if resp.drag_started() {
+        app.gesture += 1;
+    }
+    resp
+}
+
+/// What a handle's slider tells agents, under its automation id (as [`widgets::access`] notes it
+/// for the controls named by theirs).
+fn note_value(app: &LoopcraftApp, i: usize, name: &str, value: String) {
+    if app.focus.reading {
+        app.focus.note(egui::Id::new(format!("playlist.clip{i}.{name}")), value);
+    }
+}
+
 /// The node of clip `i` as a screen reader is told of it.
 fn clip_node(app: &LoopcraftApp, i: usize) -> egui::Id {
     egui::Id::new(("playlist.clip", app.playlist.places, i))
@@ -496,10 +541,12 @@ fn screen_reader(app: &mut LoopcraftApp, ui: &Ui) {
         return;
     }
     let cell = grid_step(app);
-    let mut doomed = Doomed::default();
+    let (mut doomed, before) = (Doomed::default(), app.session.revision);
     for (target, asked) in asks {
         asked_of(app, ui, target, asked, cell, &mut doomed);
     }
+    // All but the deletes leave the clips and points where they were.
+    in_place(app, before);
     doomed.bury(app, ui.ctx());
 }
 
@@ -533,17 +580,16 @@ impl Doomed {
             // that went or moved up lets go, so that it never passes to the clip that takes the
             // place.
             let first = clips.first().copied().unwrap_or(count);
-            let moved =
-                |id: egui::Id| (first..count).any(|i| ["fadeIn", "fadeOut", "gain"].iter().any(|name| egui::Id::new(format!("playlist.clip{i}.{name}")) == id));
+            let moved = |id: egui::Id| (first..count).any(|i| ["fadeIn", "fadeOut", "gain"].iter().any(|name| handle_node(app, i, name) == id));
             if ctx.dragged_id().is_some_and(moved) {
                 ctx.stop_dragging();
             }
-            // (One pressed and not yet dragged is egui's to start dragging: the handles ignore the
-            // pointer until it is let go.)
-            app.playlist.let_go |= ctx.input(|i| i.pointer.any_down());
             if let Some(id) = ctx.memory(|m| m.focused()).filter(|id| moved(*id)) {
                 ctx.memory_mut(|m| m.surrender_focus(id));
             }
+            // (One pressed and not yet dragged, or let go in this very frame, is egui's to start
+            // dragging or to click: the handles ignore the pointer until it is let go.)
+            app.playlist.let_go |= ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
             // The selection, a drag and the clip menu keep the clips that stay, at their places now.
             let view = &mut app.playlist;
             let had = !view.selected.is_empty();
@@ -677,8 +723,7 @@ fn asked_of(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, as
     // A fade or gain handle: each step asked is taken, from where the last left it.
     for i in 0..clips {
         for (name, handle) in [("fadeIn", Handle::Fade(false)), ("fadeOut", Handle::Fade(true)), ("gain", Handle::Gain)] {
-            let id = egui::Id::new(format!("playlist.clip{i}.{name}"));
-            if id.accesskit_id() != target {
+            if handle_node(app, i, name).accesskit_id() != target {
                 continue;
             }
             let nudge = match asked {
@@ -737,10 +782,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     screen_reader(app, ui);
     let project = app.session.project.clone();
     app.playlist.told = Some(app.session.revision);
-    if !app.playlist.placed.as_ref().is_some_and(|was| std::sync::Arc::ptr_eq(was, &project) || same_places(was, &project)) {
+    let held = app.playlist.placed_at == Some(app.session.revision);
+    if !app.playlist.placed.as_ref().is_some_and(|was| held || same_places(was, &project)) {
         app.playlist.places = app.playlist.places.wrapping_add(1);
     }
-    app.playlist.placed = Some(project.clone());
+    (app.playlist.placed, app.playlist.placed_at) = (Some(project.clone()), Some(app.session.revision));
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
     ui.allocate_rect(whole, Sense::hover());
@@ -1424,8 +1470,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // once (the menu is open only while the project is as it was when it opened, so its node
     // still names what it was opened on).
     if let Some((node, act)) = focus::edit_menu(app, &resp, "playlist.acts", named) {
-        let mut doomed = Doomed::default();
+        let (mut doomed, before) = (Doomed::default(), app.session.revision);
         asked_of(app, ui, node.accesskit_id(), focus::Asked::Act(act), cell, &mut doomed);
+        in_place(app, before);
         doomed.bury(app, ui.ctx());
     }
     let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| shown(c) && clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
@@ -1689,7 +1736,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for (i, out, handle) in fade_handles {
         let (name, param) = if out { ("fadeOut", "fade_out") } else { ("fadeIn", "fade_in") };
         let hint = "Fade: drag along the clip to set how long it takes; Alt+drag up bends it to equal power, down to an S, back level to a straight line";
-        let resp = widgets::hit(app, ui, &format!("playlist.clip{i}.{name}"), handle, Sense::drag(), hint);
+        let resp = handle_hit(app, ui, i, name, handle, Sense::drag(), hint);
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(if alt { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal });
         }
@@ -1705,15 +1752,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 let at = tick_of(pos.x - if out { -HANDLE } else { HANDLE } / 2.0).clamp(c.start as f32, c.end() as f32);
                 params[param] = json!(if out { c.end() as f32 - at } else { at - c.start as f32 });
             }
+            let before = app.session.revision;
             app.clip_command("playlist.clipProps", params);
+            in_place(app, before);
         }
         // To a screen reader and the keyboard it is a slider of how much of the clip the fade
         // takes; a step is a cell of the grid.
         let Some(c) = project.clips.get(i) else { continue };
         let (fade, len) = (if out { c.audio.fade_out } else { c.audio.fade_in }, c.len.max(1));
         let at = fade as f32 / len as f32;
+        let reading = if fade == 0 { "none".to_string() } else { focus::length(fade, bar) };
+        note_value(app, i, name, reading.clone());
         widgets::access(app, ui, resp.id, |node| {
-            focus::slider(node, at, Some(if fade == 0 { "none".to_string() } else { focus::length(fade, bar) }));
+            focus::slider(node, at, Some(reading));
             // A step is a cell of the grid, in hundredths of the clip.
             node.set_numeric_value_step(f64::from(100.0 * cell as f32 / len as f32));
             node.set_label(format!("{}, {}", told(c), if out { "fade out" } else { "fade in" }));
@@ -1721,17 +1772,20 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // The keys turn it while it has the keyboard (and no edit this frame has moved the clips
         // about); a screen reader's steps were taken first thing in the frame.
         if let Some(nudge) = app.focus.nudge(ui, &resp).and(app.focus.keyed(&resp)).filter(|_| app.playlist.told == Some(app.session.revision)) {
+            let before = app.session.revision;
             Handle::Fade(out).nudge(app, i, nudge, cell);
+            in_place(app, before);
         }
     }
     for (i, handle) in gain_handles {
         let hint = "Clip gain: drag up or down; double-click for 0 dB";
-        let resp = widgets::hit(app, ui, &format!("playlist.clip{i}.gain"), handle, Sense::click_and_drag(), hint);
+        let resp = handle_hit(app, ui, i, "gain", handle, Sense::click_and_drag(), hint);
         // To a screen reader and the keyboard it is a slider over the gain a clip can have; a step
         // is half a decibel.
         if let Some(c) = project.clips.get(i) {
             let (gain, (lo, hi)) = (c.audio.gain, CLIP_GAIN_DB);
             let at = (gain - lo) / (hi - lo);
+            note_value(app, i, "gain", format!("{gain:+.1} dB"));
             widgets::access(app, ui, resp.id, |node| {
                 focus::slider(node, at, Some(format!("{gain:+.1} dB")));
                 // A step is half a decibel, in hundredths of the range.
@@ -1740,7 +1794,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             });
             // The keys turn it, as the fades.
             if let Some(nudge) = app.focus.nudge(ui, &resp).and(app.focus.keyed(&resp)).filter(|_| app.playlist.told == Some(app.session.revision)) {
+                let before = app.session.revision;
                 Handle::Gain.nudge(app, i, nudge, cell);
+                in_place(app, before);
             }
         }
         let Some(gain) = project.clips.get(i).map(|c| c.audio.gain).filter(|_| resp.hovered() || resp.dragged() || resp.double_clicked()) else { continue };
@@ -1763,7 +1819,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             None => gain,
         };
         if to.clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1) != gain {
+            let before = app.session.revision;
             app.clip_command("playlist.clipProps", json!({"clip": i, "gain": to, "drag": app.drag_key("gain")}));
+            in_place(app, before);
         }
     }
     let open = if opened.is_some() || point_menu.is_some() {
