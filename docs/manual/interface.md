@@ -346,7 +346,8 @@ What only a drag moves is told as a slider:
   <kbd>Delete</kbd> go to the ends and to no fade or 0 dB (and delete nothing else);
 - each point of an automation clip's curve in sight ("Tempo, point 2 of 3, bar 2 beat 1, 80%"):
   "increase" and "decrease" change its level, and pressing it opens its edit menu: **Delete**,
-  **Move earlier** and **Move later**.
+  **Move earlier** and **Move later** (no further than the clip shows of its curve, so the point
+  stays in sight).
 
 ### Seeing
 
@@ -360,9 +361,11 @@ What only a drag moves is told as a slider:
 
 ## Known limits
 
-- With the keyboard alone you cannot yet draw, move or resize a note or a clip on the grid: the
-  piano roll's own keys move a selection made with the mouse, and the step sequencer, **Tools** and
-  the commands do the rest. A screen reader acts on them through the actions above.
+- On the grid of the piano roll and the playlist the keyboard places, selects, moves, lengthens,
+  shortens and deletes notes and clips with its cursor (the table above), and an audio clip's fades
+  and gain turn with the arrows. Without a screen reader, only the pointer moves a note's or a
+  clip's start edge with its end kept, an automation clip's points in the playlist and the stems
+  of the piano roll's lane; a screen reader reaches them through the actions above.
 - <kbd>Tab</kbd> reaches what is on screen: scroll a long rack or mixer to get to the rest.
 - The Menu key does not open a control's menu: use <kbd>Shift</kbd>+<kbd>F10</kbd>.
 - Drum pads are played with the mouse or the typing keyboard, not with <kbd>Enter</kbd>.

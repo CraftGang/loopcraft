@@ -1486,6 +1486,11 @@ mod tests {
         assert_eq!(clip(&rig).len, 768);
         ask(&mut rig, Role::Slider, &last, Action::SetValue, Some(ActionData::NumericValue(30.0)));
         assert!((point(&rig, 2).value - 0.3).abs() < 1e-6);
+        // Moved no later than the clip's right edge, it stays in sight and can still be acted on.
+        act(&mut rig, Role::Slider, &last, Act::Later);
+        assert_eq!(point(&rig, 2).tick, 768);
+        ask(&mut rig, Role::Slider, &last, Action::SetValue, Some(ActionData::NumericValue(40.0)));
+        assert!((point(&rig, 2).value - 0.4).abs() < 1e-6);
         act(&mut rig, Role::Slider, &second, Act::Later);
         assert_eq!(point(&rig, 1).tick, 480);
         through_menu(&mut rig, Role::Slider, &second, Act::Delete);
@@ -1687,6 +1692,18 @@ mod tests {
         // (Consolidating selected the channel of what it made.)
         rig.run("channel.select", json!({"channel": 0}));
         rig.run("playlist.addClip", json!({"audio": channel, "track": 4, "start": 384, "len": 768}));
+        // So do ones held back while the arrangement they were sent in is deleted, and a copy of it
+        // with the very same clips takes its place.
+        rig.run("arrangement.clone", json!({}));
+        rig.run("arrangement.select", json!({"arrangement": 0}));
+        rig.frames(3);
+        let saved = [delete(&rig, "Sampler, track 5"), request(&rig, Role::Slider, &gain_of(5), Action::Increment, None)];
+        rig.run("arrangement.remove", json!({}));
+        rig.frames(3);
+        let before = rig.app().session.project.clips.clone();
+        assert_eq!((rig.app().session.project.arrangements.len(), before.len()), (1, 2));
+        together(&mut rig, saved);
+        assert_eq!(rig.app().session.project.clips, before, "the copy's clips are untouched");
 
         // A grouped clip moves with its group, which keeps its spacing.
         rig.run("playlist.addClip", json!({"audio": channel, "track": 1, "start": 0, "len": 384}));

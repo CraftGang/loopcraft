@@ -466,7 +466,10 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
 /// Whether the clips and the points of the curves of `old` are all where they were in `new`
 /// ([`focus::same_places`]): their nodes keep their names while they are.
 fn same_places(old: &Project, new: &Project) -> bool {
+    // (An arrangement deleted or added moves the others, and may put another in the current
+    // one's place with the same clips: the list is another, however alike.)
     old.arrangement == new.arrangement
+        && old.arrangements.len() == new.arrangements.len()
         && focus::same_places(&old.clips, &new.clips)
         && new.automation.len() >= old.automation.len()
         && old.automation.iter().zip(&new.automation).all(|(was, is)| focus::same_places(&was.points, &is.points))
@@ -703,6 +706,9 @@ fn asked_of(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, as
     if let Some((clip, i, j)) = point {
         let Some(point) = app.session.project.automation.get(i).and_then(|auto| auto.points.get(j)).copied() else { return };
         let at = |tick: u32, value: f32| json!({"automation": i, "index": j, "tick": tick, "value": value});
+        // A move stays in what the clip shows of its curve, where the point is drawn and told.
+        let shown = app.session.project.clips.get(clip).map_or((0, u32::MAX), |c| (c.offset, c.offset.saturating_add(c.len)));
+        let to = |tick: u32| (tick != point.tick).then(|| at(tick, point.value));
         match asked {
             // Pressed: its edit menu opens.
             focus::Asked::Select => {
@@ -713,8 +719,16 @@ fn asked_of(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, as
             }
             focus::Asked::By(by) => drop(app.exec("automation.point", at(point.tick, (point.value + by / 100.0).clamp(0.0, 1.0)))),
             focus::Asked::To(to) => drop(app.exec("automation.point", at(point.tick, (to / 100.0).clamp(0.0, 1.0)))),
-            focus::Asked::Act(focus::Act::Earlier) => drop(app.exec("automation.point", at(point.tick.saturating_sub(cell), point.value))),
-            focus::Asked::Act(focus::Act::Later) => drop(app.exec("automation.point", at(point.tick.saturating_add(cell), point.value))),
+            focus::Asked::Act(focus::Act::Earlier) => {
+                if let Some(params) = to(point.tick.saturating_sub(cell).max(shown.0.min(point.tick))) {
+                    app.exec("automation.point", params);
+                }
+            }
+            focus::Asked::Act(focus::Act::Later) => {
+                if let Some(params) = to(point.tick.saturating_add(cell).min(shown.1.max(point.tick))) {
+                    app.exec("automation.point", params);
+                }
+            }
             focus::Asked::Act(focus::Act::Delete) => doomed.points.push((i, j)),
             _ => {}
         }
