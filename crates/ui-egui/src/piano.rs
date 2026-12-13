@@ -57,7 +57,7 @@ const TRANSPOSE: [(Modifiers, Key, i32, &str, &str); 4] = [
 ];
 
 /// What the lane under the grid edits.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Lane {
     #[default]
     Velocity,
@@ -169,6 +169,9 @@ pub(crate) struct View {
     /// The revision of the project, the channel and the pattern the notes and stems told to a
     /// screen reader were drawn from: their nodes name them by their places ([`screen_reader`]).
     told: Option<(u64, usize, usize)>,
+    /// A screen reader deleted every selected note this frame: the keys that act on the selection
+    /// act on nothing, rather than on what is under the cursor.
+    emptied: bool,
 }
 
 impl Default for View {
@@ -189,6 +192,7 @@ impl Default for View {
             cursor: (0, loopcraft_project::ROOT_KEY),
             anchor: None,
             told: None,
+            emptied: false,
         }
     }
 }
@@ -225,7 +229,10 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (channel, id, pat
             .filter(|(_, n)| n.key == pitch && (n.start..n.start.saturating_add(n.len.max(1))).contains(&tick))
             .map(|(i, _)| i)
             .collect();
-        let group = if app.piano.selected.is_empty() { under.clone() } else { app.piano.selected.clone() };
+        // (What a screen reader deleted of the selection in this frame was what the first key
+        // would have taken.)
+        let group = if app.piano.selected.is_empty() && !app.piano.emptied { under.clone() } else { app.piano.selected.clone() };
+        app.piano.emptied = false;
         let on = |params: Value| {
             let mut params = params;
             (params["channel"], params["indexes"]) = (json!(channel), json!(group));
@@ -493,6 +500,7 @@ impl LoopcraftApp {
 /// Each edit reads its note as it is by then, and what is deleted goes last, so that several
 /// requests in one frame each reach the note they were sent to.
 fn screen_reader(app: &mut LoopcraftApp, ui: &Ui) {
+    app.piano.emptied = false;
     let asks = focus::requests(ui);
     if asks.is_empty() || app.piano.told != Some((app.session.revision, app.session.channel, app.session.pattern)) {
         return;
@@ -535,7 +543,16 @@ fn bury(app: &mut LoopcraftApp, mut deleted: Vec<usize>) {
     deleted.sort_unstable();
     deleted.dedup();
     if !deleted.is_empty() && app.exec("note.removeMany", json!({"channel": app.session.channel, "indexes": deleted})).is_some() {
-        focus::renumber(&mut app.piano.selected, &deleted);
+        // The selection and a drag keep the notes that stay, at their places now.
+        let view = &mut app.piano;
+        let had = !view.selected.is_empty();
+        focus::renumber(&mut view.selected, &deleted);
+        view.emptied = had && view.selected.is_empty();
+        view.drag = view.drag.and_then(|drag| match drag {
+            Drag::Move { index, grab } => Some(Drag::Move { index: focus::moved(index, &deleted)?, grab }),
+            Drag::Resize { index } => Some(Drag::Resize { index: focus::moved(index, &deleted)? }),
+            Drag::Select { .. } | Drag::Paint { .. } => Some(drag),
+        });
         app.piano.held.keep(&app.session.project);
     }
 }
@@ -588,7 +605,7 @@ fn note_asked(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, 
         }
         // Its own edits are the roll's: the selection stays.
         app.piano.held.keep(&app.session.project);
-    } else if let Some(i) = focus::which(target, count, |i| egui::Id::new(("piano.stem", i))) {
+    } else if let Some(i) = focus::which(target, count, |i| egui::Id::new(("piano.stem", app.piano.lane, i))) {
         let (Some(n), kind) = (note(app, i), app.piano.lane) else { return };
         let frac = match asked {
             focus::Asked::By(by) => kind.frac(&n) + by / 100.0,
@@ -992,7 +1009,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // slider of the value the lane shows.
     for (i, n) in notes.iter().enumerate().filter(|(_, n)| reach.contains(x_of(n.start as f32))) {
         let stem = Rect::from_center_size(pos2(x_of(n.start as f32), lane.center().y), vec2(8.0, lane.height()));
-        focus::handle(app, ui, egui::Id::new(("piano.stem", i)), stem.intersect(lane), &[], || {
+        focus::handle(app, ui, egui::Id::new(("piano.stem", kind, i)), stem.intersect(lane), &[], || {
             (format!("{}, {}", told(n), kind.names().1), kind.frac(n), kind.reading(n))
         });
     }

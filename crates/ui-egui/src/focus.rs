@@ -1080,10 +1080,13 @@ pub(crate) fn drawn(app: &LoopcraftApp, id: &str) -> Rect {
 /// A selection of places in a list from which those at `removed` (in order) have gone: what is
 /// left of it, at its places now.
 pub fn renumber(selected: &mut Vec<usize>, removed: &[usize]) {
-    selected.retain(|at| removed.binary_search(at).is_err());
-    for at in selected.iter_mut() {
-        *at -= removed.partition_point(|gone| gone < at);
-    }
+    *selected = selected.iter().filter_map(|at| moved(*at, removed)).collect();
+}
+
+/// Where the thing at place `at` of a list is once those at `removed` (in order) have gone:
+/// nowhere, if it went with them.
+pub fn moved(at: usize, removed: &[usize]) -> Option<usize> {
+    removed.binary_search(&at).is_err().then(|| at - removed.partition_point(|gone| *gone < at))
 }
 
 /// Which of `count` things drawn on a canvas, whose node ids `id` gives, `target` is: its own
@@ -1491,6 +1494,22 @@ mod tests {
         rig.run("automation.point", json!({"automation": 0, "tick": 768, "value": 0.3}));
         rig.frames(3);
         assert_eq!(ticks(&rig), [0, 768]);
+        // A click adds a point, a screen reader deletes the one before it, and a second click
+        // (which takes back what the first added) takes the added point, not the one after it.
+        let click = |rig: &mut Rig| together(rig, [Event::PointerMoved(middle), button(true), button(false)]);
+        click(&mut rig);
+        let added = ticks(&rig);
+        assert!(added.len() == 3 && added[1] > 0 && added[1] < 768, "{added:?}");
+        ask(&mut rig, Role::Slider, &format!("{curve}, point 1 of 3"), Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
+        assert_eq!(ticks(&rig), added[1..]);
+        click(&mut rig);
+        rig.h.event(Event::PointerGone);
+        rig.frames(3);
+        assert_eq!(ticks(&rig), [768], "the second click took back the point the first added");
+        rig.run("automation.point", json!({"automation": 0, "tick": 0, "value": 0.2}));
+        rig.h.state_mut().dock.top_tab = crate::Panel::Playlist;
+        rig.frames(3);
+        assert_eq!(ticks(&rig), [0, 768]);
 
         // The clip goes.
         act(&mut rig, Role::ListItem, &item, Act::Delete);
@@ -1572,7 +1591,19 @@ mod tests {
         act(&mut rig, Role::ListItem, "Sampler, track 5", Act::Earlier);
         act(&mut rig, Role::ListItem, "Sampler, track 5", Act::Earlier);
         assert_eq!(starts(&rig), [384, 0], "no earlier than the start of the song for the first");
-        rig.run("playlist.removeClips", json!({"clips": [1, 2]}));
+        // A screen reader deletes a selected grouped clip, and its group goes with it, while the
+        // grid's Delete key is pressed in the same frame with the cursor on another clip: the
+        // selection is gone, so the key takes nothing, and the clip after the group stays.
+        rig.run("playlist.addClip", json!({"audio": channel, "track": 6, "start": 0, "len": 384}));
+        rig.frames(3);
+        ask(&mut rig, Role::ListItem, "Sampler, track 7", Action::Focus, None);
+        rig.h.state_mut().playlist.selected = vec![1, 2];
+        let gone = request(&rig, Role::ListItem, "Sampler, track 5", Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
+        together(&mut rig, [key(true), gone, key(false)]);
+        let tracks = rig.app().session.project.clips.iter().skip(1).map(|c| c.track).collect::<Vec<_>>();
+        assert_eq!((tracks, rig.app().playlist.selected.clone()), (vec![6], vec![]));
+        press(&mut rig, Modifiers::NONE, Key::Escape);
+        rig.run("playlist.removeClips", json!({"clips": [1]}));
 
         // A note: focused, selected, moved, lengthened, its start moved with its end kept, its
         // velocity set from its stem, deleted.
@@ -1660,6 +1691,60 @@ mod tests {
         let left = notes(&rig);
         assert_eq!(left.iter().map(|n| (n.start, n.key)).collect::<Vec<_>>(), [(192, 64)]);
         assert!((left[0].vel - 0.51).abs() < 1e-6, "{:?}", left[0]);
+
+        // The other way about: A selected, the cursor on B, and the Delete key pressed in the frame
+        // a screen reader deletes A. The key's target was A, which is gone; B stays.
+        rig.run("note.remove", json!({"channel": 0, "index": 0}));
+        for (start, key) in [(0, 60), (96, 62), (192, 64)] {
+            rig.run("note.add", json!({"channel": 0, "start": start, "key": key, "len": 24, "vel": 0.5}));
+        }
+        rig.frames(3);
+        let all = notes(&rig);
+        ask(&mut rig, Role::ListItem, &named(&all[1]), Action::Focus, None);
+        rig.h.state_mut().piano.selected = vec![0];
+        let gone = request(&rig, Role::ListItem, &named(&all[0]), Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
+        together(&mut rig, [key(true), gone, key(false)]);
+        assert_eq!(notes(&rig).iter().map(|n| (n.start, n.key)).collect::<Vec<_>>(), [(96, 62), (192, 64)]);
+        assert!(rig.app().piano.selected.is_empty());
+        press(&mut rig, Modifiers::NONE, Key::Escape);
+
+        // A note held by the pointer while a screen reader deletes one before it is still the one
+        // the drag moves; the note that takes its old place stays.
+        rig.run("note.add", json!({"channel": 0, "start": 0, "key": 60, "len": 24, "vel": 0.5}));
+        rig.frames(3);
+        let held = rig.rect("piano.note1");
+        assert_eq!(notes(&rig).iter().map(|n| (n.start, n.key)).collect::<Vec<_>>(), [(96, 62), (192, 64), (0, 60)]);
+        let at = held.center();
+        let to = at + egui::vec2(held.width() * 2.0, 0.0);
+        let hold = |pressed, pos| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        together(&mut rig, [Event::PointerMoved(at), hold(true, at)]);
+        rig.h.event(Event::PointerMoved(at + egui::vec2(4.0, 0.0)));
+        rig.h.event(Event::PointerMoved(at + egui::vec2(8.0, 0.0)));
+        rig.frames(3);
+        assert_eq!(notes(&rig)[1].start, 192, "held, not yet moved");
+        let gone = request(&rig, Role::ListItem, &named(&notes(&rig)[0]), Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
+        rig.h.event(gone);
+        rig.frames(3);
+        rig.h.event(Event::PointerMoved(to));
+        rig.frames(3);
+        rig.h.event(hold(false, to));
+        rig.h.event(Event::PointerGone);
+        rig.frames(3);
+        let now = notes(&rig).iter().map(|n| (n.start, n.key)).collect::<Vec<_>>();
+        assert!(now.len() == 2 && now[0].0 > 192 && now[0].1 == 64 && now[1] == (0, 60), "{now:?}");
+        rig.run("note.remove", json!({"channel": 0, "index": 1}));
+
+        // A stem's slider is the lane's: a request sent to the velocity's after the lane shows pan
+        // changes neither.
+        rig.frames(3);
+        let stem = format!("{}, velocity", named(&notes(&rig)[0]));
+        let set = request(&rig, Role::Slider, &stem, Action::SetValue, Some(ActionData::NumericValue(90.0)));
+        rig.h.state_mut().piano.lane = crate::piano::Lane::Pan;
+        rig.h.event(set);
+        rig.frames(3);
+        assert!(note(&rig).is_some_and(|n| (n.vel - 0.5).abs() < 1e-6 && n.pan == 0.0), "{:?}", note(&rig));
+        rig.h.state_mut().piano.lane = crate::piano::Lane::Velocity;
+        rig.frames(3);
 
         // A note's menu, opened in the frame a note before it goes, closes: it never acts on the
         // note that takes its place in the list.

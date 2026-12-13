@@ -94,6 +94,21 @@ enum Drag {
     Paint { origin: u32, step: u32, last: (usize, i64) },
 }
 
+impl Drag {
+    /// The drag on, once the clips at `removed` (in order) have gone: none, if its clip went.
+    fn renumbered(self, removed: &[usize]) -> Option<Drag> {
+        let at = |clip| focus::moved(clip, removed);
+        Some(match self {
+            Drag::Move { clip, grab } => Drag::Move { clip: at(clip)?, grab },
+            Drag::Resize { clip, left } => Drag::Resize { clip: at(clip)?, left },
+            Drag::Stretch { clip } => Drag::Stretch { clip: at(clip)? },
+            Drag::Slip { clip, grab, offset } => Drag::Slip { clip: at(clip)?, grab, offset },
+            Drag::Curve { clip, automation, hit } => Drag::Curve { clip: at(clip)?, automation, hit },
+            Drag::Band { .. } | Drag::Paint { .. } => self,
+        })
+    }
+}
+
 pub(crate) struct View {
     pub px_per_tick: f32,
     /// Left edge of the grid in ticks, top edge in pixels.
@@ -132,6 +147,9 @@ pub(crate) struct View {
     /// The revision of the project the clips, points and handles told to a screen reader were
     /// drawn from: their nodes name them by their places in it ([`screen_reader`]).
     told: Option<u64>,
+    /// A screen reader deleted every selected clip this frame: the keys that act on the selection
+    /// act on nothing, rather than on what is under the cursor or on the selected time.
+    emptied: bool,
 }
 
 impl Default for View {
@@ -152,6 +170,7 @@ impl Default for View {
             cursor: (0, 0),
             anchor: None,
             told: None,
+            emptied: false,
             tempo: tempolane::State::default(),
             markers: markerlane::State::default(),
             overview: overview::State::default(),
@@ -223,7 +242,10 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32
         let clips = || project.clips.iter().enumerate().filter(|(_, clip)| !clip.frozen_original());
         let under: Vec<usize> = clips().filter(|(_, clip)| clip.track == track && (clip.start..clip.end()).contains(&tick)).map(|(i, _)| i).collect();
         let under = loopcraft_engine::workspace::grouped(&project, under);
-        let group = if app.playlist.selected.is_empty() { under.clone() } else { app.playlist.selected.clone() };
+        // (What a screen reader deleted of the selection in this frame was what the first key
+        // would have taken.)
+        let group = if app.playlist.selected.is_empty() && !app.playlist.emptied { under.clone() } else { app.playlist.selected.clone() };
+        app.playlist.emptied = false;
         let across = i64::from(if modifiers.command { bar } else { step });
         let (dtick, dtrack) = match key {
             Key::ArrowLeft => (-across, 0),
@@ -437,6 +459,7 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
 /// list as it is now in the next frame). Each edit reads its target as it is by then, and what is
 /// deleted goes last, so that several requests in one frame each reach the one they were sent to.
 fn screen_reader(app: &mut LoopcraftApp, ui: &Ui) {
+    app.playlist.emptied = false;
     let asks = focus::requests(ui);
     if asks.is_empty() || app.playlist.told != Some(app.session.revision) {
         return;
@@ -468,18 +491,36 @@ struct Doomed {
 
 impl Doomed {
     fn bury(mut self, app: &mut LoopcraftApp) {
-        self.clips.sort_unstable();
-        self.clips.dedup();
-        if !self.clips.is_empty() && app.exec("playlist.removeClips", json!({"clips": self.clips})).is_some() {
-            // The selection keeps the clips that stay, at their places now.
-            focus::renumber(&mut app.playlist.selected, &self.clips);
+        // A clip goes with its group, as the command takes it: all of those leave their places.
+        let clips = loopcraft_engine::workspace::grouped(&app.session.project, std::mem::take(&mut self.clips));
+        if !clips.is_empty() && app.exec("playlist.removeClips", json!({"clips": clips})).is_some() {
+            // The selection, a drag and the clip menu keep the clips that stay, at their places now.
+            let view = &mut app.playlist;
+            let had = !view.selected.is_empty();
+            focus::renumber(&mut view.selected, &clips);
+            view.emptied = had && view.selected.is_empty();
+            view.drag = view.drag.and_then(|drag| drag.renumbered(&clips));
+            view.menu = view.menu.and_then(|(clip, tick)| Some((focus::moved(clip, &clips)?, tick)));
             app.playlist.held.keep(&app.session.project);
         }
         // From the last back, so that each index still names its point.
         self.points.sort_unstable_by(|a, b| b.cmp(a));
         self.points.dedup();
         for (automation, index) in self.points {
-            app.exec("automation.removePoint", json!({"automation": automation, "index": index}));
+            if app.exec("automation.removePoint", json!({"automation": automation, "index": index})).is_none() {
+                continue;
+            }
+            // What the pointer holds of that curve's points: the point a click added (which a
+            // second click takes back) and the point menu keep theirs; a drag on the curve ends.
+            let on = |held: Option<(usize, usize)>| {
+                let (curve, point) = held?;
+                Some((curve, if curve == automation { focus::moved(point, &[index])? } else { point }))
+            };
+            app.curves.added = on(app.curves.added);
+            app.curves.menu = on(app.curves.menu);
+            if matches!(app.playlist.drag, Some(Drag::Curve { automation: curve, .. }) if curve == automation) {
+                app.playlist.drag = None;
+            }
         }
     }
 }
@@ -1826,7 +1867,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             if !group.is_empty() {
                 app.exec(&format!("playlist.{clips}Clips"), json!({"clips": group}));
-            } else if time.is_some() {
+            } else if time.is_some() && !app.playlist.emptied {
                 app.time_command(&format!("playlist.{of_time}Time"));
             }
         }
