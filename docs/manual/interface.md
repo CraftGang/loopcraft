@@ -325,7 +325,9 @@ is where the cursor stands: "C5, bar 2 beat 3", "track 2, bar 5 beat 1".
 
 The notes and clips in that list can be acted on. Moving the reader's focus to one puts the grid's
 cursor on it. Pressing it (the reader's "press", "invoke" or "click") selects it alone and opens
-its edit menu, which takes the keyboard: **Delete**, **Move earlier**, **Move later**,
+its edit menu, which takes the keyboard; so does the **Edit** button listed beside it ("Edit C5,
+bar 1 step 5, 1 steps"), also while it is already selected (on Windows, pressing a selected item
+only selects it). In the menu: **Delete**, **Move earlier**, **Move later**,
 **Start earlier**, **Start later** (its start edge, with its end kept; a clip keeps what it plays
 where it is), **Shorter** and **Longer**, a grid step at a time. Choose one as in any menu, or
 press <kbd>Escape</kbd> to close it. Every one is a step to undo. The same edits are also

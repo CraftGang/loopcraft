@@ -1109,7 +1109,21 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // frame began; each edit reads its target as it is by then, and what is deleted goes last, so
     // that several requests in one frame each reach the one they were sent to.
     let mut asks = focus::requests(ui);
-    asks.extend(focus::edit_menu(app, &resp, "playlist.acts").map(|(node, act)| (node.accesskit_id(), focus::Asked::Act(act))));
+    // What a clip's or a point's node names now, for its edit menu: the clip, or the point with
+    // the clip it is drawn in.
+    let named = |app: &LoopcraftApp, node: egui::Id| {
+        let clips = &app.session.project.clips;
+        if let Some(clip) = (0..clips.len()).find(|i| egui::Id::new(("playlist.clip", *i)) == node) {
+            return Some(json!({"clip": clips.get(clip)?}));
+        }
+        clips.iter().enumerate().find_map(|(i, c)| {
+            let ClipSource::Automation { index } = c.source else { return None };
+            let points = &app.session.project.automation.get(index)?.points;
+            let j = (0..points.len()).find(|j| egui::Id::new(("playlist.point", i, *j)) == node)?;
+            Some(json!({"clip": c, "point": points.get(j)?}))
+        })
+    };
+    asks.extend(focus::edit_menu(app, &resp, "playlist.acts", named).map(|(node, act)| (node.accesskit_id(), focus::Asked::Act(act))));
     let (mut doomed_clips, mut doomed_points) = (Vec::new(), Vec::new());
     for (target, asked) in asks {
         let clips = project.clips.len();
@@ -1126,7 +1140,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 // Pressed: selected (with its group), and its edit menu opens.
                 focus::Asked::Select => {
                     app.playlist.selected = loopcraft_engine::workspace::grouped(&app.session.project, vec![i]);
-                    app.focus.act_on(resp.id, egui::Id::new(("playlist.clip", i)), clip_rect(&c).intersect(grid), CLIP_ACTS);
+                    let node = egui::Id::new(("playlist.clip", i));
+                    let was = named(app, node).unwrap_or_default();
+                    app.focus.act_on(resp.id, node, clip_rect(&c).intersect(grid), CLIP_ACTS, was);
                     None
                 }
                 focus::Asked::Act(focus::Act::Delete) => {
@@ -1163,7 +1179,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 focus::Asked::Select => {
                     if let Some(c) = project.clips.get(clip) {
                         let dot = Rect::from_center_size(curve_of(c, clip_rect(c)).pos(&point), vec2(2.0 * HANDLE, 2.0 * HANDLE));
-                        app.focus.act_on(resp.id, egui::Id::new(("playlist.point", clip, j)), dot.intersect(grid), POINT_ACTS);
+                        let node = egui::Id::new(("playlist.point", clip, j));
+                        let was = named(app, node).unwrap_or_default();
+                        app.focus.act_on(resp.id, node, dot.intersect(grid), POINT_ACTS, was);
                     }
                 }
                 focus::Asked::By(by) => drop(app.exec("automation.point", at(point.tick, (point.value + by / 100.0).clamp(0.0, 1.0)))),
@@ -1174,18 +1192,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 _ => {}
             }
         }
-    }
-    doomed_clips.sort_unstable();
-    doomed_clips.dedup();
-    if !doomed_clips.is_empty() {
-        app.playlist.selected.clear();
-        app.exec("playlist.removeClips", json!({"clips": doomed_clips}));
-    }
-    // From the last back, so that each index still names its point.
-    doomed_points.sort_unstable_by(|a, b| b.cmp(a));
-    doomed_points.dedup();
-    for (automation, index) in doomed_points {
-        app.exec("automation.removePoint", json!({"automation": automation, "index": index}));
     }
     let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| shown(c) && clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
     // An automation clip is drawn in, not moved about: under the pencil the hint says how.
@@ -1476,10 +1482,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             node.set_numeric_value_step(f64::from(100.0 * cell as f32 / len as f32));
             node.set_label(format!("{}, track {}, {}", clip_name(&project, &c.source).0, c.track + 1, if out { "fade out" } else { "fade in" }));
         });
-        if let Some(nudge) = app.focus.nudge(ui, &resp) {
+        // Each step asked is taken, from where the last left the fade.
+        app.focus.nudge(ui, &resp);
+        for nudge in app.focus.nudges(&resp).collect::<Vec<_>>() {
+            let Some(c) = app.session.project.clips.get(i) else { break };
+            let (fade, len) = (if out { c.audio.fade_out } else { c.audio.fade_in }, c.len.max(1));
             let to = match nudge.steps() {
                 Some(steps) => (fade as f32 + steps * cell as f32).round().clamp(0.0, len as f32),
-                None => (nudge.of(at, 0.0) * len as f32).round(),
+                None => (nudge.of(fade as f32 / len as f32, 0.0) * len as f32).round(),
             };
             if to as u32 != fade {
                 app.clip_command("playlist.clipProps", json!({"clip": i, param: to as u32}));
@@ -1500,10 +1510,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 node.set_numeric_value_step(f64::from(100.0 * GAIN_STEP / (hi - lo)));
                 node.set_label(format!("{}, track {}, gain", clip_name(&project, &c.source).0, c.track + 1));
             });
-            if let Some(nudge) = app.focus.nudge(ui, &resp) {
+            // Each step asked is taken, from where the last left the gain.
+            app.focus.nudge(ui, &resp);
+            for nudge in app.focus.nudges(&resp).collect::<Vec<_>>() {
+                let Some(gain) = app.session.project.clips.get(i).map(|c| c.audio.gain) else { break };
                 let to = match nudge.steps() {
                     Some(steps) => gain + steps * GAIN_STEP,
-                    None => lo + nudge.of(at, -lo / (hi - lo)) * (hi - lo),
+                    None => lo + nudge.of((gain - lo) / (hi - lo), -lo / (hi - lo)) * (hi - lo),
                 };
                 let to = (to.clamp(lo, hi) * 10.0).round() / 10.0;
                 if to != gain {
@@ -1530,6 +1543,20 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if to.clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1) != gain {
             app.clip_command("playlist.clipProps", json!({"clip": i, "gain": to, "drag": app.drag_key("gain")}));
         }
+    }
+    // What a screen reader deleted goes now, after everything else this frame has done to the
+    // clips by the indexes they had when it began (their fade and gain handles too).
+    doomed_clips.sort_unstable();
+    doomed_clips.dedup();
+    if !doomed_clips.is_empty() {
+        app.playlist.selected.clear();
+        app.exec("playlist.removeClips", json!({"clips": doomed_clips}));
+    }
+    // From the last back, so that each index still names its point.
+    doomed_points.sort_unstable_by(|a, b| b.cmp(a));
+    doomed_points.dedup();
+    for (automation, index) in doomed_points {
+        app.exec("automation.removePoint", json!({"automation": automation, "index": index}));
     }
     let open = if opened.is_some() || point_menu.is_some() {
         (app.playlist.menu, app.curves.menu) = (opened, point_menu);

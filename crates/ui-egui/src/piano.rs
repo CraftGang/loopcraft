@@ -951,7 +951,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // began; each edit reads the note as it is by then, and what is deleted goes last, so that
     // several requests in one frame each reach the note they were sent to.
     let mut asks = focus::requests(ui);
-    asks.extend(focus::edit_menu(app, &resp, "piano.note.acts").map(|(node, act)| (node.accesskit_id(), focus::Asked::Act(act))));
+    // What a note's node names now, for its edit menu: the note, of this channel in this pattern.
+    let named = |app: &LoopcraftApp, node: egui::Id| {
+        let notes = app.session.project.patterns.get(pattern)?.notes.get(&ch.id)?;
+        let i = (0..notes.len()).find(|i| egui::Id::new(("piano.note", *i)) == node)?;
+        Some(json!({"channel": ch.id, "pattern": pattern, "note": notes.get(i)?}))
+    };
+    asks.extend(focus::edit_menu(app, &resp, "piano.note.acts", named).map(|(node, act)| (node.accesskit_id(), focus::Asked::Act(act))));
     let mut deleted = Vec::new();
     for (target, asked) in asks {
         let live = |app: &LoopcraftApp, i: usize| {
@@ -979,7 +985,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 // Pressed: selected alone, and its edit menu opens.
                 focus::Asked::Select => {
                     app.piano.selected = vec![i];
-                    app.focus.act_on(resp.id, egui::Id::new(("piano.note", i)), note_rect(&n).intersect(grid), NOTE_ACTS);
+                    let node = egui::Id::new(("piano.note", i));
+                    let was = named(app, node).unwrap_or_default();
+                    app.focus.act_on(resp.id, node, note_rect(&n).intersect(grid), NOTE_ACTS, was);
                 }
                 focus::Asked::Act(focus::Act::Delete) => deleted.push(i),
                 focus::Asked::Act(focus::Act::Earlier) => drop(app.exec("note.set", set(&[("start", n.start.saturating_sub(tool_grid))]))),
