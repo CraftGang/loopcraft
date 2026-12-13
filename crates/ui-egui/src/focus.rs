@@ -1089,14 +1089,14 @@ pub fn moved(at: usize, removed: &[usize]) -> Option<usize> {
     removed.binary_search(&at).is_err().then(|| at - removed.partition_point(|gone| *gone < at))
 }
 
-/// Whether every thing of the list `old` is surely at the same place in `new`: the list is as it
-/// was, or only has more at its end. (A list changed in any other way may have lost or gained
-/// things before its end, even with the same length, so the places may name others: only the
-/// edits known to leave everything where it was say otherwise.) A canvas tells a screen reader of
-/// its things by their places, under a name that changes when this does not hold, so that a
-/// request sent to one never reaches another that has taken its place.
+/// Whether every thing of the list `old` is surely at the same place in `new`: only when the list
+/// is as it was. (A list changed in any way may have lost or gained things before its end, even
+/// one only longer with the same things first, as when an undo puts back the first of two alike:
+/// only the edits known to leave everything where it was say otherwise.) A canvas tells a screen
+/// reader of its things by their places, under a name that changes when this does not hold, so
+/// that a request sent to one never reaches another that has taken its place.
 pub fn same_places<T: PartialEq>(old: &[T], new: &[T]) -> bool {
-    new.get(..old.len()).is_some_and(|kept| kept == old)
+    old == new
 }
 
 /// Which of `count` things drawn on a canvas, whose node ids `id` gives, `target` is: its own
@@ -1975,7 +1975,8 @@ mod tests {
         for (at_once, path) in opens {
             let saved = request(&rig, Role::ListItem, &named(&notes(&rig)[0]), Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
             let revision = rig.app().session.revision;
-            rig.run("file.open", json!({"path": path}));
+            // (Opened between two frames, as a menu's command is: the next frame is the first after it.)
+            rig.h.state_mut().session.execute("file.open", &json!({"path": path})).unwrap();
             assert_eq!(rig.app().session.revision, revision, "the same project, as far as the revision goes");
             if !at_once {
                 rig.frames(3);
@@ -1990,7 +1991,7 @@ mod tests {
         rig.frames(3);
         for (at_once, path) in opens {
             let saved = [delete(&rig, "Sampler, track 5"), request(&rig, Role::Slider, &gain_of(5), Action::Increment, None)];
-            rig.run("file.open", json!({"path": path}));
+            rig.h.state_mut().session.execute("file.open", &json!({"path": path})).unwrap();
             if !at_once {
                 rig.frames(3);
             }
@@ -2000,13 +2001,30 @@ mod tests {
             assert_eq!(rig.app().session.project.clips, before, "the clips of the project opened stay (at once: {at_once})");
         }
         let _ = std::fs::remove_dir_all(&dir);
+
+        // Of two clips alike, the first deleted and put back by undo: a request held back for the
+        // one that took its place (and then went back to its own) reaches neither.
+        for _ in 0..2 {
+            rig.run("playlist.addClip", json!({"audio": channel, "track": 6, "start": 384, "len": 768}));
+        }
+        rig.run("playlist.removeClips", json!({"clips": [2]}));
+        rig.frames(3);
+        let saved = request(&rig, Role::Slider, &gain_of(7), Action::Increment, None);
+        rig.run("edit.undo", json!({}));
+        rig.frames(3);
+        let alike = rig.app().session.project.clips.clone();
+        assert!(alike.len() == 4 && alike[2] == alike[3], "{alike:?}");
+        rig.h.event(saved);
+        rig.frames(3);
+        assert_eq!(rig.app().session.project.clips, alike, "neither clip's gain moved");
     }
 
     #[test]
-    fn things_keep_their_places_through_additions_at_the_end_and_nothing_else() {
+    fn things_keep_their_places_only_while_the_list_is_as_it_was() {
         let was = [1, 2, 2, 3];
         assert!(same_places(&was, &was));
-        assert!(same_places(&was, &[1, 2, 2, 3, 2]), "one more at the end");
+        assert!(!same_places(&[2, 3], &[2, 2, 3]), "the first of two alike put back before the other");
+        assert!(!same_places(&was, &[1, 2, 2, 3, 2]), "one more at the end: maybe another put back before");
         assert!(!same_places(&was, &[1, 5, 2, 3]), "changed some other way: maybe one gone and one come");
         assert!(!same_places(&was, &[2, 2, 3, 9]), "the first gone, another at the end");
         assert!(!same_places(&was, &[2, 2, 3]), "one gone");
