@@ -92,6 +92,12 @@ impl Nudge {
     pub fn pixels(self) -> Option<f32> {
         if let Nudge::By(pixels) = self { Some(pixels) } else { None }
     }
+
+    /// For a value that moves by steps of its own (a grid cell, half a decibel): the steps asked
+    /// for, a tenth of one with Shift, if it is a step.
+    pub fn steps(self) -> Option<f32> {
+        self.pixels().map(|pixels| pixels / STEP)
+    }
 }
 
 /// A tool window or an open menu, and the control that had the keyboard when it opened.
@@ -893,16 +899,122 @@ pub fn slider(node: &mut accesskit::Node, at: f32, reading: Option<String>) {
     }
 }
 
+/// What assistive technology can ask of something drawn on a canvas beyond focusing and
+/// selecting it: offered as custom actions, named by [`Act::label`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Delete,
+    /// The whole of it a grid step earlier or later.
+    Earlier,
+    Later,
+    /// Its start (the edge a drag takes hold of) a grid step earlier or later; what it ends on stays.
+    StartEarlier,
+    StartLater,
+    /// Its end a grid step earlier or later.
+    Shorter,
+    Longer,
+}
+
+impl Act {
+    const ALL: [Act; 7] = [Act::Delete, Act::Earlier, Act::Later, Act::StartEarlier, Act::StartLater, Act::Shorter, Act::Longer];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Act::Delete => "Delete",
+            Act::Earlier => "Move earlier",
+            Act::Later => "Move later",
+            Act::StartEarlier => "Start earlier",
+            Act::StartLater => "Start later",
+            Act::Shorter => "Shorter",
+            Act::Longer => "Longer",
+        }
+    }
+
+    /// The id it is offered under (its place in [`Act::ALL`], from one).
+    pub fn id(self) -> i32 {
+        Act::ALL.iter().position(|act| *act == self).map_or(0, |at| at as i32 + 1)
+    }
+
+    fn of(id: i32) -> Option<Act> {
+        usize::try_from(id - 1).ok().and_then(|at| Act::ALL.get(at)).copied()
+    }
+
+    /// Offers `acts` on `node`.
+    fn offer(node: &mut accesskit::Node, acts: &[Act]) {
+        if !acts.is_empty() {
+            node.add_action(Action::CustomAction);
+            node.set_custom_actions(acts.iter().map(|act| accesskit::CustomAction { id: act.id(), description: act.label().into() }).collect::<Vec<_>>());
+        }
+    }
+}
+
+/// What assistive technology asks of something drawn on a canvas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Asked {
+    /// The keyboard to it: the canvas's cursor goes there.
+    Focus,
+    /// It alone selected (the default action, as a click).
+    Select,
+    Act(Act),
+    /// A slider's value moved by so many hundredths of its travel, or set to so many.
+    By(f32),
+    To(f32),
+}
+
+/// This frame's requests from assistive technology, by the node they are for. Empty, and nearly
+/// free, unless a screen reader has asked something.
+pub fn requests(ui: &Ui) -> Vec<(accesskit::NodeId, Asked)> {
+    ui.input(|input| {
+        let asked = |request: &accesskit::ActionRequest| match (&request.action, &request.data) {
+            (Action::Focus, _) => Some(Asked::Focus),
+            (Action::Click, _) => Some(Asked::Select),
+            (Action::CustomAction, Some(ActionData::CustomAction(id))) => Act::of(*id).map(Asked::Act),
+            (Action::Increment, _) => Some(Asked::By(100.0 * STEP / TRAVEL)),
+            (Action::Decrement, _) => Some(Asked::By(-100.0 * STEP / TRAVEL)),
+            (Action::SetValue, Some(ActionData::NumericValue(value))) if value.is_finite() => Some(Asked::To(*value as f32)),
+            _ => None,
+        };
+        let told = |event: &Event| match event {
+            Event::AccessKitActionRequest(request) => Some((request.target_node, asked(request)?)),
+            _ => None,
+        };
+        input.events.iter().filter_map(told).collect()
+    })
+}
+
+/// Which of `count` things drawn on a canvas, whose node ids `id` gives, `target` is.
+pub fn which(target: accesskit::NodeId, count: usize, id: impl Fn(usize) -> Id) -> Option<usize> {
+    (0..count).find(|i| id(*i).accesskit_id() == target)
+}
+
 /// Something drawn on a canvas that is no control of its own (a note, a clip), told as an item of
-/// a list under `id`: assistive technology can read what and where it is, not press it. `told`
-/// gives its name and whether it is selected, and runs only while a screen reader is listening.
-pub fn item(app: &LoopcraftApp, ui: &Ui, id: Id, rect: Rect, told: impl FnOnce() -> (String, bool)) {
+/// a list under `id`: assistive technology can read what and where it is, focus it (the canvas's
+/// cursor goes to it), select it by its default action, and ask the `acts` of it, which the
+/// canvas answers from [`requests`]. `told` gives its name and whether it is selected, and runs
+/// only while a screen reader is listening.
+pub fn item(app: &LoopcraftApp, ui: &Ui, id: Id, rect: Rect, acts: &[Act], told: impl FnOnce() -> (String, bool)) {
     crate::widgets::access(app, ui, id, |node| {
         let (name, selected) = told();
         node.set_role(Role::ListItem);
         node.set_bounds(bounds(rect));
         node.set_label(name);
         node.set_selected(selected);
+        node.add_action(Action::Focus);
+        node.add_action(Action::Click);
+        Act::offer(node, acts);
+    });
+}
+
+/// A handle drawn on a canvas that only a drag moves (a stem of the velocity lane, a point of a
+/// curve), told as a slider under `id` that assistive technology can step, set and ask the `acts`
+/// of. `told` gives its name, where it stands (0 to 1) and its value in its own units.
+pub fn handle(app: &LoopcraftApp, ui: &Ui, id: Id, rect: Rect, acts: &[Act], told: impl FnOnce() -> (String, f32, String)) {
+    crate::widgets::access(app, ui, id, |node| {
+        let (name, at, reading) = told();
+        slider(node, at, Some(reading));
+        node.set_bounds(bounds(rect));
+        node.set_label(name);
+        Act::offer(node, acts);
     });
 }
 
@@ -927,12 +1039,17 @@ pub fn beat_place(tick: u32, beat: u32, bar: u32) -> String {
 /// Where `tick` is and how long `len` ticks are, in the words of the grid: `bar 2 step 5, 2 steps`.
 pub fn place(tick: u32, len: u32, bar: u32) -> String {
     let (bar, step) = (bar.max(1), loopcraft_project::STEP);
-    let long = match len {
+    format!("bar {} step {}, {}", tick / bar + 1, tick % bar / step + 1, length(len, bar))
+}
+
+/// How long `len` ticks are, in the words of the grid: `2 bars`, `3 steps`, `10 ticks`.
+pub fn length(len: u32, bar: u32) -> String {
+    let (bar, step) = (bar.max(1), loopcraft_project::STEP);
+    match len {
         len if len % bar == 0 => format!("{} bars", len / bar),
         len if len % step == 0 => format!("{} steps", len / step),
         len => format!("{len} ticks"),
-    };
-    format!("bar {} step {}, {long}", tick / bar + 1, tick % bar / step + 1)
+    }
 }
 
 #[cfg(test)]
@@ -1056,6 +1173,117 @@ mod tests {
         rig.frames(3);
         rig.h.get_by_label_contains("Playlist, 1 clips on");
         rig.h.get_by_role_and_label(Role::ListItem, "Pattern 1, track 2, bar 1 step 1, 1 bars");
+    }
+
+    /// Sends what a screen reader asks of the node with `role` whose name begins with `name`.
+    fn ask(rig: &mut Rig, role: Role, name: &str, action: Action, data: Option<ActionData>) {
+        let node = rig.h.get_by(|node| node.role() == role && node.label().is_some_and(|label| label.starts_with(name)));
+        let acts = node.accesskit_node().data().custom_actions().iter().map(|act| act.description.to_string()).collect::<Vec<_>>();
+        if let Some(ActionData::CustomAction(id)) = data {
+            let act = Act::of(id).map(Act::label).unwrap_or_default();
+            assert!(acts.iter().any(|offered| offered == act), "{name} does not offer {act}: {acts:?}");
+        }
+        let (target_node, target_tree) = node.accesskit_node().locate();
+        rig.h.event(Event::AccessKitActionRequest(ActionRequest { action, target_node, target_tree, data }));
+        rig.frames(3);
+    }
+
+    fn act(rig: &mut Rig, role: Role, name: &str, act: Act) {
+        ask(rig, role, name, Action::CustomAction, Some(ActionData::CustomAction(act.id())));
+    }
+
+    #[test]
+    fn a_screen_reader_acts_on_the_notes_clips_and_handles_it_lists() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        // Ten seconds of a tone on an audio clip at bar 2, and a curve of three points.
+        let tone = (0..80_000).map(|i| (i as f32 * 0.05).sin() * 0.4).collect();
+        session.add_sample("take.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![tone] });
+        let channel = session.execute("channel.add", &json!({"kind": "sampler", "sample": "take.wav"})).unwrap()["channel"].clone();
+        session.execute("playlist.addClip", &json!({"audio": channel, "start": 384, "len": 768})).unwrap();
+        session.execute("automation.add", &json!({"target": {"type": "tempo"}, "place": true, "points": [[0, 0.2], [384, 0.8], [768, 0.4]]})).unwrap();
+        session.execute("channel.select", &json!({"channel": 0})).unwrap();
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.h.state_mut().dock.top_tab = crate::Panel::Playlist;
+        rig.frames(3);
+        let clip = |rig: &Rig| rig.app().session.project.clips[0].clone();
+        // An audio clip goes by its instrument's name.
+        let item = "Sampler, track 1".to_string();
+
+        // A clip: focused, the playlist's cursor goes to it; selected by its default action.
+        ask(&mut rig, Role::ListItem, &item, Action::Focus, None);
+        assert_eq!(rig.app().playlist.cursor, (384, 0));
+        assert!(focused(&rig).starts_with("Playlist, "), "{}", focused(&rig));
+        ask(&mut rig, Role::ListItem, &item, Action::Click, None);
+        assert_eq!(rig.app().playlist.selected, vec![0]);
+        // Moved and trimmed a cell (a beat) at a time; the start keeps what the clip plays in place.
+        act(&mut rig, Role::ListItem, &item, Act::Later);
+        assert_eq!((clip(&rig).start, clip(&rig).len), (480, 768));
+        act(&mut rig, Role::ListItem, &item, Act::Earlier);
+        act(&mut rig, Role::ListItem, &item, Act::StartLater);
+        assert_eq!((clip(&rig).start, clip(&rig).len, clip(&rig).offset), (480, 672, 96));
+        act(&mut rig, Role::ListItem, &item, Act::StartEarlier);
+        act(&mut rig, Role::ListItem, &item, Act::StartEarlier);
+        assert_eq!((clip(&rig).start, clip(&rig).len, clip(&rig).offset), (384, 768, 0), "no earlier than the start of the sample");
+        act(&mut rig, Role::ListItem, &item, Act::Longer);
+        assert_eq!(clip(&rig).len, 864);
+        act(&mut rig, Role::ListItem, &item, Act::Shorter);
+        assert_eq!(clip(&rig).len, 768);
+
+        // Its fades and its gain are sliders.
+        ask(&mut rig, Role::Slider, &format!("{item}, fade in"), Action::Increment, None);
+        assert_eq!(clip(&rig).audio.fade_in, 96);
+        ask(&mut rig, Role::Slider, &format!("{item}, fade out"), Action::SetValue, Some(ActionData::NumericValue(25.0)));
+        assert_eq!(clip(&rig).audio.fade_out, 192);
+        let gain = format!("{item}, gain");
+        assert_eq!(rig.h.get_by_role_and_label(Role::Slider, &gain).value().as_deref(), Some("+0.0 dB"));
+        ask(&mut rig, Role::Slider, &format!("{item}, gain"), Action::Decrement, None);
+        assert_eq!(clip(&rig).audio.gain, -0.5);
+        assert_eq!(rig.h.get_by_role_and_label(Role::Slider, &format!("{item}, gain")).value().as_deref(), Some("-0.5 dB"));
+
+        // A point of a curve: its level set and stepped, moved a cell, and deleted.
+        let point = |rig: &Rig, j: usize| rig.app().session.project.automation[0].points[j];
+        let second = rig.app().session.project.automation[0].name.clone() + ", point 2 of 3";
+        assert_eq!(rig.h.get_by(|node| node.label().is_some_and(|label| label.starts_with(&second))).value().as_deref(), Some("80%"));
+        ask(&mut rig, Role::Slider, &second, Action::SetValue, Some(ActionData::NumericValue(50.0)));
+        assert!((point(&rig, 1).value - 0.5).abs() < 1e-6);
+        ask(&mut rig, Role::Slider, &second, Action::Increment, None);
+        assert!((point(&rig, 1).value - 0.51).abs() < 1e-6);
+        act(&mut rig, Role::Slider, &second, Act::Later);
+        assert_eq!(point(&rig, 1).tick, 480);
+        act(&mut rig, Role::Slider, &second, Act::Delete);
+        assert_eq!(rig.app().session.project.automation[0].points.len(), 2);
+
+        // The clip goes.
+        act(&mut rig, Role::ListItem, &item, Act::Delete);
+        let clips = &rig.app().session.project.clips;
+        assert!(clips.len() == 1 && matches!(clips[0].source, loopcraft_project::ClipSource::Automation { .. }));
+
+        // A note: focused, selected, moved, lengthened, its velocity set from its stem, deleted.
+        rig.run("note.add", json!({"channel": 0, "start": 96, "key": 60, "len": 24, "vel": 0.8}));
+        rig.run("view.pianoRoll", json!({"open": true}));
+        rig.frames(3);
+        let note = |rig: &Rig| {
+            let project = &rig.app().session.project;
+            project.patterns[0].notes.get(&project.channels[0].id).and_then(|notes| notes.first()).cloned()
+        };
+        ask(&mut rig, Role::ListItem, "C5, bar 1", Action::Focus, None);
+        assert_eq!(rig.app().piano.cursor, (96, 60));
+        assert!(focused(&rig).starts_with("Piano roll, "), "{}", focused(&rig));
+        ask(&mut rig, Role::ListItem, "C5, bar 1", Action::Click, None);
+        assert_eq!(rig.app().piano.selected, vec![0]);
+        act(&mut rig, Role::ListItem, "C5, bar 1", Act::Later);
+        act(&mut rig, Role::ListItem, "C5, bar 1", Act::Longer);
+        assert_eq!(note(&rig).map(|n| (n.start, n.len)), Some((120, 48)));
+        act(&mut rig, Role::ListItem, "C5, bar 1", Act::Shorter);
+        act(&mut rig, Role::ListItem, "C5, bar 1", Act::Shorter);
+        assert_eq!(note(&rig).map(|n| n.len), Some(24), "no shorter than a step");
+        let stem = "C5, bar 1 step 6, 1 steps, velocity";
+        assert_eq!(rig.h.get_by_role_and_label(Role::Slider, stem).value().as_deref(), Some("80%"));
+        ask(&mut rig, Role::Slider, stem, Action::SetValue, Some(ActionData::NumericValue(50.0)));
+        assert!(note(&rig).is_some_and(|n| (n.vel - 0.5).abs() < 1e-6));
+        act(&mut rig, Role::ListItem, "C5, bar 1", Act::Delete);
+        assert_eq!(note(&rig), None);
     }
 
     #[test]

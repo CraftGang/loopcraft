@@ -25,6 +25,8 @@ const TOOLS_H: f32 = 26.0;
 const RULER_H: f32 = 18.0;
 const VEL_H: f32 = 64.0;
 const EDGE: f32 = 5.0;
+/// What a screen reader can ask of a note besides focusing and selecting it.
+const NOTE_ACTS: &[focus::Act] = &[focus::Act::Delete, focus::Act::Earlier, focus::Act::Later, focus::Act::Shorter, focus::Act::Longer];
 const WHITE_KEY: Color32 = Color32::from_rgb(214, 220, 224);
 const BLACK_KEY: Color32 = Color32::from_rgb(40, 48, 54);
 pub(crate) const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
@@ -85,6 +87,15 @@ impl Lane {
             Lane::Velocity => n.vel,
             Lane::Pan => (n.pan + 1.0) / 2.0,
             Lane::Fine => (n.fine + 100.0) / 200.0,
+        }
+    }
+
+    /// The note's value as a screen reader says it: `80%`, `30% left`, `+12 cents`.
+    fn reading(self, n: &Note) -> String {
+        match self {
+            Lane::Velocity => format!("{:.0}%", n.vel * 100.0),
+            Lane::Pan => crate::mixer::pan_reading(n.pan),
+            Lane::Fine => format!("{:+.0} cents", n.fine),
         }
     }
 
@@ -817,8 +828,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
         // A note of a kit goes by its pad's name, to the eye and to a screen reader.
         let name = || crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
-        focus::item(app, ui, egui::Id::new(("piano.note", i)), nr.intersect(grid), || {
-            (format!("{}, {}", name(), focus::place(n.start, n.len, project.bar_ticks())), app.piano.selected.contains(&i))
+        let place = || format!("{}, {}", name(), focus::place(n.start, n.len, project.bar_ticks()));
+        focus::item(app, ui, egui::Id::new(("piano.note", i)), nr.intersect(grid), NOTE_ACTS, || (place(), app.piano.selected.contains(&i)));
+        // Its stem in the lane, as a slider of the value the lane shows.
+        let stem = Rect::from_center_size(pos2(nr.left(), lane.center().y), vec2(8.0, lane.height()));
+        focus::handle(app, ui, egui::Id::new(("piano.stem", i)), stem.intersect(lane), &[], || {
+            (format!("{}, {}", place(), kind.names().1), kind.frac(n), kind.reading(n))
         });
         // Shaded, a note is as bright as it is loud.
         let fill = color.gamma_multiply(if set.velocity_shade { 0.4 + 0.6 * n.vel.clamp(0.0, 1.0) } else { 1.0 });
@@ -921,6 +936,43 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let at = Rect::from_min_max(pos2(x_of(tick as f32), top), pos2(x_of(tick.saturating_add(tool_grid) as f32), top + key_h));
         g.rect_stroke(at, 2.0, Stroke::new(2.0, t::FOCUS()), egui::StrokeKind::Inside);
         widgets::access(app, ui, resp.id, |node| node.set_value(format!("{}, {}", key_name(pitch), focus::beat_place(tick, project.beat_ticks(), bar))));
+    }
+    // What a screen reader asks of the notes it lists and of their stems in the lane: by the
+    // same commands the pointer and the keys use, a grid step at a time.
+    for (target, asked) in focus::requests(ui) {
+        let note = |i: usize| notes.get(i).map(|n| (i, n.clone()));
+        if let Some((i, n)) = focus::which(target, notes.len(), |i| egui::Id::new(("piano.note", i))).and_then(note) {
+            let set = |what: &str, to: u32| {
+                let mut params = json!({"channel": channel, "index": i});
+                params[what] = json!(to);
+                params
+            };
+            match asked {
+                focus::Asked::Focus => {
+                    app.piano.cursor = (n.start, n.key);
+                    ui.memory_mut(|m| m.request_focus(resp.id));
+                }
+                focus::Asked::Select => app.piano.selected = vec![i],
+                focus::Asked::Act(focus::Act::Delete) => {
+                    app.piano.selected.clear();
+                    app.exec("note.remove", json!({"channel": channel, "index": i}));
+                }
+                focus::Asked::Act(focus::Act::Earlier) => drop(app.exec("note.set", set("start", n.start.saturating_sub(tool_grid)))),
+                focus::Asked::Act(focus::Act::Later) => drop(app.exec("note.set", set("start", n.start.saturating_add(tool_grid).min(MAX_TICK)))),
+                focus::Asked::Act(focus::Act::Shorter) => drop(app.exec("note.set", set("len", n.len.saturating_sub(tool_grid).max(tool_grid.min(n.len))))),
+                focus::Asked::Act(focus::Act::Longer) => drop(app.exec("note.set", set("len", n.len.saturating_add(tool_grid)))),
+                _ => {}
+            }
+        } else if let Some((i, n)) = focus::which(target, notes.len(), |i| egui::Id::new(("piano.stem", i))).and_then(note) {
+            let frac = match asked {
+                focus::Asked::By(by) => kind.frac(&n) + by / 100.0,
+                focus::Asked::To(to) => to / 100.0,
+                _ => continue,
+            };
+            let (command, mut params) = kind.set(i, frac.clamp(0.0, 1.0));
+            params["channel"] = json!(channel);
+            app.exec(command, params);
+        }
     }
     let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));
     // A ghost note that can be grabbed: unlocked, and with none of this channel's notes over it.

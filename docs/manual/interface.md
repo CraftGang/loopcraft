@@ -323,6 +323,24 @@ Lead in Pattern 3, 2 selected"), and every note or clip in sight is listed with 
 its place and its length, and whether it is selected. While the grid has the keyboard, its value
 is where the cursor stands: "C5, bar 2 beat 3", "track 2, bar 5 beat 1".
 
+The notes and clips in that list can be acted on. Moving the reader's focus to one puts the grid's
+cursor on it; its default action ("press", "select") selects it alone; and its actions (VoiceOver's
+Actions rotor, for one) are **Delete**, **Move earlier**, **Move later**, **Shorter** and
+**Longer**, a grid step at a time, and on a clip also **Start earlier** and **Start later**, which
+move its start edge and leave what it plays where it is. Every one is a step to undo.
+
+What only a drag moves is told as a slider:
+
+- in the piano roll, each note's stem in the lane under the grid ("C5, bar 1 step 5, 1 steps,
+  velocity, 80%"), for whichever value the lane shows (velocity, pan or fine pitch);
+- in the playlist, an audio clip's fade in, fade out ("Kick, track 1, fade in, slider, 2 steps") and gain ("+0.0 dB"),
+  which also take the arrow keys when they have the keyboard: a press is a grid step of fade or
+  half a decibel; <kbd>Home</kbd>, <kbd>End</kbd> and <kbd>Delete</kbd> go to the ends and to none
+  or 0 dB;
+- each point of an automation clip's curve in sight ("Tempo, point 2 of 3, bar 2 beat 1, 80%"):
+  "increase" and "decrease" change its level, and it has **Delete**, **Move earlier** and
+  **Move later**.
+
 ### Seeing
 
 - **Options ▸ General settings ▸ High contrast** gives every theme stronger lettering and a clear
@@ -337,7 +355,10 @@ is where the cursor stands: "C5, bar 2 beat 3", "track 2, bar 5 beat 1".
 
 - With the keyboard alone you cannot yet draw, move or resize a note or a clip on the grid: the
   piano roll's own keys move a selection made with the mouse, and the step sequencer, **Tools** and
-  the commands do the rest. A screen reader can read the notes and clips but not act on one.
+  the commands do the rest. A screen reader acts on them through the actions above.
+- A screen reader that does not list a node's own actions (named actions such as **Delete** are
+  published, but not every reader offers them) can still focus, select and set, and the grid's
+  keys do the rest.
 - <kbd>Tab</kbd> reaches what is on screen: scroll a long rack or mixer to get to the rest.
 - The Menu key does not open a control's menu: use <kbd>Shift</kbd>+<kbd>F10</kbd>.
 - Drum pads are played with the mouse or the typing keyboard, not with <kbd>Enter</kbd>.

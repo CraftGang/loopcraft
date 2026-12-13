@@ -118,7 +118,9 @@ fn journey_9_a_drum_kit_from_samples() {
     rig.key("Escape");
     rig.key("F7");
     assert!(rig.has("piano.note3") && rig.app().plugin_windows.is_empty());
-    assert_eq!((rig.h.query_all_by_label_contains("kick, ").count(), rig.h.query_all_by_label_contains("snare, ").count()), (2, 2));
+    let listed =
+        |pad: &str| rig.h.query_all_by(|node| node.role() == egui::accesskit::Role::ListItem && node.label().is_some_and(|label| label.contains(pad))).count();
+    assert_eq!((listed("kick, "), listed("snare, ")), (2, 2));
 
     // The kit's row in the rack splits it into a sampler channel a pad, the notes with them; undo is the kit again.
     let (before, row) = (project(&rig), rig.rect(&format!("rack.{kit}.name")).center());
