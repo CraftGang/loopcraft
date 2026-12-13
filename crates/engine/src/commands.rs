@@ -23,8 +23,16 @@ pub struct Command {
     pub params: &'static str,
     /// Whether a project change made by this command is an undo step.
     pub history: bool,
+    /// Where the shortcut works: empty for everywhere, else only while that place has the keyboard
+    /// ([`PLAYLIST_GRID`]). There the place runs the command itself, with what it knows (its
+    /// cursor); a shortcut only clashes with the shortcuts of commands of the same place.
+    pub scope: &'static str,
     pub run: fn(&mut Session, &Value) -> Result<Value>,
 }
+
+/// The scope of the commands whose shortcuts work on the playlist's grid while its keyboard cursor
+/// is there.
+pub const PLAYLIST_GRID: &str = "playlist.grid";
 
 pub(crate) const fn cmd(
     id: &'static str,
@@ -34,11 +42,17 @@ pub(crate) const fn cmd(
     params: &'static str,
     run: fn(&mut Session, &Value) -> Result<Value>,
 ) -> Command {
-    Command { id, label, menu, shortcut, params, history: true, run }
+    Command { id, label, menu, shortcut, params, history: true, scope: "", run }
 }
 
 pub(crate) const fn no_history(mut c: Command) -> Command {
     c.history = false;
+    c
+}
+
+/// A command whose shortcut works only in `scope` (see [`Command::scope`]).
+pub(crate) const fn scoped(scope: &'static str, mut c: Command) -> Command {
+    c.scope = scope;
     c
 }
 

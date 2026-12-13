@@ -907,7 +907,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     });
     // The keyboard's cursor, while the grid has the keyboard: kept in sight, ringed in the focus
     // colour, and told to a screen reader as where it stands ("C5, bar 2 beat 3").
-    let keys = app.focus.canvas(ui, &resp);
+    let keys = app.focus.canvas(ui, &resp, "");
     if !keys.is_empty() {
         keyboard(app, &keys, (channel, ch.id, pattern), (tool_grid, bar));
         let (tick, pitch, view) = (app.piano.cursor.0 as f32, f32::from(app.piano.cursor.1), &mut app.piano);

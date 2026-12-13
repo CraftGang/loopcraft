@@ -35,7 +35,8 @@
 //!   Down turn). A knob or a fader in a grid is turned by Up and Down only: Left and Right go on to
 //!   the cell beside it, Tab and Shift+Tab step off it;
 //! - **canvases** ([`Focus::canvas`]): the grids of the piano roll and the playlist have a cursor
-//!   of their own, moved and used by the keys listed there.
+//!   of their own, moved and used by the keys listed there, and by the shortcuts of the commands
+//!   whose shortcuts work there only ([`bindings`]).
 //!
 //! **The rule for keys.** A control that has the focus keeps only the bare keys it answers to
 //! itself: Space and Enter press it, Tab and the arrows move from it or adjust it, Home, End and
@@ -44,8 +45,9 @@
 //! A text field that is typed in keeps everything but the shortcuts with Ctrl. Escape (or a click
 //! anywhere else) lets go of the focus and gives Space and the rest back. Two things with the
 //! keyboard take more, and say so: an open menu takes the bare letters (they jump to its
-//! entries), and a canvas takes the keys of its cursor ([`CANVAS_KEYS`], with any modifier) but
-//! leaves Space to the transport, since it has nothing to press.
+//! entries), and a canvas takes the keys of its cursor ([`CANVAS_KEYS`], with any modifier) and
+//! the shortcuts of its own commands, but leaves Space to the transport, since it has nothing to
+//! press.
 //!
 //! What a screen reader hears is written into egui's AccessKit tree by `hit` ([`describe`]) and
 //! refined by the helpers and call sites that know more ([`crate::widgets::access`]). All of it
@@ -168,6 +170,23 @@ struct Entry {
 pub const CANVAS_KEYS: [Key; 11] =
     [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Insert, Key::Delete, Key::Backspace, Key::Plus, Key::Equals, Key::Minus];
 
+/// The shortcuts of the commands whose shortcuts work only in `scope`
+/// ([`loopcraft_engine::Command::scope`]), as the user has bound them; none for no scope.
+pub fn bindings(scope: &str) -> Vec<(egui::KeyboardShortcut, &'static str)> {
+    let own = loopcraft_engine::COMMANDS.iter().filter(|c| !scope.is_empty() && c.scope == scope);
+    own.filter_map(|c| Some((crate::control::parse_shortcut(&loopcraft_engine::prefs::shortcut_of(c.id))?, c.id))).collect()
+}
+
+/// Whether the key `key`, pressed with `modifiers`, is the combination `shortcut`. Ctrl and Alt are
+/// as it says. So is Shift, but for + and −, which take Shift to type on some keyboards; and the
+/// key that has + on it (=) is +.
+pub fn matches(shortcut: &egui::KeyboardShortcut, modifiers: Modifiers, key: Key) -> bool {
+    let plain = |key: Key| if key == Key::Equals { Key::Plus } else { key };
+    let (want, key) = (plain(shortcut.logical_key), plain(key));
+    let shift = shortcut.modifiers.shift == modifiers.shift || (!shortcut.modifiers.shift && matches!(key, Key::Plus | Key::Minus));
+    want == key && shortcut.modifiers.command == modifiers.command && shortcut.modifiers.alt == modifiers.alt && shift
+}
+
 /// The Tab stops whose last cell is remembered.
 const KEPT: usize = 64;
 /// More columns than a grid has: Home and End go that far, and land on the row's ends.
@@ -243,10 +262,10 @@ pub struct Focus {
     entries_last: Vec<Entry>,
     /// Frames a menu that opens is still waited for: its first entry takes the focus.
     enter_menu: u8,
-    /// The canvas that has the keyboard, the one that says it has while the frame is laid out,
-    /// and the keys taken for it.
+    /// The canvas that has the keyboard, the one that says it has while the frame is laid out
+    /// (with the scope of its commands), and the keys taken for it.
     canvas: Option<Id>,
-    canvas_next: Option<Id>,
+    canvas_next: Option<(Id, &'static str)>,
     keys: Vec<(Modifiers, Key)>,
 }
 
@@ -345,16 +364,20 @@ impl Focus {
         self.tabbed = std::mem::replace(&mut self.tab, tab.is_some());
         std::mem::swap(&mut self.entries, &mut self.entries_last);
         self.entries.clear();
-        self.canvas = self.canvas_next.take().filter(|id| Some(*id) == at);
+        let canvas = self.canvas_next.take().filter(|(id, _)| Some(*id) == at);
+        self.canvas = canvas.map(|(id, _)| id);
         self.keys.clear();
         if let Some(entry) = self.entries_last.iter().copied().find(|entry| Some(entry.id) == in_menu) {
             self.menu_keys(ctx, entry);
-        } else if self.canvas.is_some() {
-            // The keys of its cursor are the canvas's whatever is held with them: no shortcut gets them.
-            let keys = &mut self.keys;
+        } else if let Some((_, scope)) = canvas {
+            // The keys of its cursor are the canvas's whatever is held with them, and so are the
+            // shortcuts of its commands: no other shortcut gets them.
+            let (keys, own) = (&mut self.keys, bindings(scope));
             ctx.input_mut(|i| {
                 i.events.retain(|event| match event {
-                    Event::Key { key, pressed: true, modifiers, .. } if CANVAS_KEYS.contains(key) => {
+                    Event::Key { key, pressed: true, modifiers, .. }
+                        if CANVAS_KEYS.contains(key) || own.iter().any(|(shortcut, _)| matches(shortcut, *modifiers, *key)) =>
+                    {
                         keys.push((*modifiers, *key));
                         false
                     }
@@ -696,12 +719,13 @@ impl Focus {
     }
 
     /// The grid of an editor is laid out as `resp`: while it has the keyboard, the keys of its
-    /// cursor ([`CANVAS_KEYS`]) are its own, held modifiers and all, and are handed over here.
-    pub fn canvas(&mut self, ui: &Ui, resp: &Response) -> Vec<(Modifiers, Key)> {
+    /// cursor ([`CANVAS_KEYS`]) are its own, held modifiers and all, and so are the shortcuts of
+    /// the commands of `scope` ([`bindings`]; none for ""). They are handed over here.
+    pub fn canvas(&mut self, ui: &Ui, resp: &Response, scope: &'static str) -> Vec<(Modifiers, Key)> {
         if self.at != Some(resp.id) {
             return Vec::new();
         }
-        self.canvas_next = Some(resp.id);
+        self.canvas_next = Some((resp.id, scope));
         let arrows = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
         ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, arrows));
         std::mem::take(&mut self.keys)

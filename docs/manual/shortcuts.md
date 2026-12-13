@@ -44,7 +44,9 @@ and the shortcut editor does not list them.
 - On macOS, <kbd>Ctrl</kbd> in these tables is <kbd>Cmd</kbd>.
 - While the typing keyboard is on, letter keys without a modifier play notes.
 - A window's own keys cannot be changed, and neither can the keys that move the keyboard among
-  the controls (<kbd>Tab</kbd>, <kbd>F10</kbd>, the arrows).
+  the controls (<kbd>Tab</kbd>, <kbd>F10</kbd>, the arrows). The keys of the playlist grid's
+  cursor are the exception: placing, moving, trimming and removing clips there are commands
+  (`playlist.cursor…`), and their keys work on that grid only, so they clash only with one another.
 - Record is <kbd>Shift</kbd>+<kbd>R</kbd> and not <kbd>R</kbd> alone, which is a note of the
   typing keyboard. <kbd>Alt</kbd>+<kbd>T</kbd> is Add time marker, so it does not open the Tools
   menu: use <kbd>F10</kbd> and the arrows, or rebind the marker.

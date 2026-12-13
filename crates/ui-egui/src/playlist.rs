@@ -11,7 +11,7 @@
 //! inside it to slide what it plays under it. Two that are crossed over show an X where they overlap.
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use loopcraft_engine::Held;
+use loopcraft_engine::{Held, PLAYLIST_GRID};
 use loopcraft_project::{CLIP_GAIN_DB, ClipSource, FadeCurve, Project, Section, TRACK_H, TRACK_HEIGHTS, Track};
 use serde_json::{Value, json};
 
@@ -200,69 +200,80 @@ impl LoopcraftApp {
 }
 
 /// The keyboard on the grid ([`focus::Focus::canvas`]): a cursor a grid step (`step`) wide on one
-/// track. The arrows move it (Left and Right with Ctrl a `bar`). With Shift they select the clips
-/// between where it stood and where it goes; with Alt they take the selection, or the clips under
-/// the cursor, along. Enter and Insert place what the picker has chosen there (on a clip, they
-/// select it), Delete and Backspace take away the selection or what is under the cursor, + and −
-/// make those clips a grid step longer or shorter.
+/// track. The plain arrows move it (Left and Right with Ctrl a `bar`); with Shift they select the
+/// clips between where it stood and where it goes. The rest are the grid's commands
+/// (`playlist.cursor…`, [`PLAYLIST_GRID`]), by the shortcuts the user has given them: as they come,
+/// Enter places what the picker has chosen (on a clip, selects it), Delete takes away the selection
+/// or what is under the cursor, Alt and the arrows move those clips and the cursor along, + and −
+/// move their end and Alt with + and − their start. Insert and Backspace are Enter and Delete too,
+/// and a command's shortcut with Ctrl added does what it does by a bar.
 fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32, u32)) {
+    let bound = focus::bindings(PLAYLIST_GRID);
     for &(modifiers, key) in keys {
-        // (As the key before left them.)
-        let project = app.session.project.clone();
+        let command = |modifiers: Modifiers| bound.iter().find(|(shortcut, _)| focus::matches(shortcut, modifiers, key)).map(|(_, id)| *id);
+        let by_bar = || command(Modifiers { command: false, ctrl: false, ..modifiers }).filter(|_| modifiers.command);
+        let alias = match key {
+            Key::Insert if !modifiers.any() => Some("playlist.cursorPlace"),
+            Key::Backspace if !modifiers.any() => Some("playlist.cursorDelete"),
+            _ => None,
+        };
+        if let Some((id, by)) = command(modifiers).or(alias).map(|id| (id, step)).or_else(|| by_bar().map(|id| (id, bar))) {
+            grid_command(app, id, by);
+            continue;
+        }
         let (tick, track) = app.playlist.cursor;
-        let clips = || project.clips.iter().enumerate().filter(|(_, clip)| !clip.frozen_original());
-        let under: Vec<usize> = clips().filter(|(_, clip)| clip.track == track && (clip.start..clip.end()).contains(&tick)).map(|(i, _)| i).collect();
-        let under = loopcraft_engine::workspace::grouped(&project, under);
-        let group = if app.playlist.selected.is_empty() { under.clone() } else { app.playlist.selected.clone() };
         let across = i64::from(if modifiers.command { bar } else { step });
         let (dtick, dtrack) = match key {
             Key::ArrowLeft => (-across, 0),
             Key::ArrowRight => (across, 0),
             Key::ArrowUp => (0, -1),
             Key::ArrowDown => (0, 1),
-            Key::Enter | Key::Insert => {
-                app.playlist.selected = under;
-                if app.playlist.selected.is_empty() {
-                    app.place_clip(track, tick, None);
-                }
-                continue;
-            }
-            Key::Delete | Key::Backspace => {
-                app.playlist.selected.clear();
-                if !group.is_empty() {
-                    app.exec("playlist.removeClips", json!({"clips": group}));
-                }
-                continue;
-            }
-            _ => {
-                // One press is one step to undo, however many clips it is for.
-                app.gesture += 1;
-                let (longer, drag) = (if key == Key::Minus { -i64::from(step) } else { i64::from(step) }, app.drag_key("clipLength"));
-                for (clip, len) in group.iter().filter_map(|i| Some((*i, project.clips.get(*i)?.len))) {
-                    let len = (i64::from(len) + longer).max(i64::from(step.min(len)));
-                    app.clip_command("playlist.setClip", json!({"clip": clip, "len": len, "drag": drag}));
-                }
-                continue;
-            }
+            _ => continue,
         };
+        let project = &app.session.project;
         let last_track = project.tracks.len().saturating_sub(1) as i64;
         let to = ((i64::from(tick) + dtick).clamp(0, i64::from(loopcraft_project::MAX_TICK)) as u32, (track as i64 + dtrack).clamp(0, last_track) as usize);
-        if modifiers.alt {
-            let by = json!({"clips": group, "dstart": i64::from(to.0) - i64::from(tick), "dtrack": to.1 as i64 - track as i64});
-            // (Clips that cannot go there stay, and the cursor with them.)
-            if !group.is_empty() && app.clip_command("playlist.moveClips", by).is_none() {
-                continue;
-            }
-            app.playlist.selected = group;
-        } else if modifiers.shift {
+        if modifiers.shift {
+            let clips = || project.clips.iter().enumerate().filter(|(_, clip)| !clip.frozen_original());
             let from = *app.playlist.anchor.get_or_insert((tick, track));
             let (first, last, tracks) = (from.0.min(to.0), from.0.max(to.0).saturating_add(step), from.1.min(to.1)..=from.1.max(to.1));
             let inside = clips().filter(|(_, clip)| tracks.contains(&clip.track) && clip.start < last && clip.end() > first).map(|(i, _)| i).collect();
-            app.playlist.selected = loopcraft_engine::workspace::grouped(&project, inside);
+            app.playlist.selected = loopcraft_engine::workspace::grouped(project, inside);
         } else if app.playlist.anchor.take().is_some() {
             app.playlist.selected.clear();
         }
         app.playlist.cursor = to;
+    }
+}
+
+/// Runs the grid command `id` at the cursor, a grid step being `step`: on the selection, if there
+/// is one, else on what is under the cursor. What it selects (or moves) is the selection after it,
+/// and the cursor goes where it says.
+fn grid_command(app: &mut LoopcraftApp, id: &str, step: u32) {
+    let (tick, track) = app.playlist.cursor;
+    let mut params = json!({"tick": tick, "track": track, "step": step});
+    match id {
+        "playlist.cursorPlace" => {
+            // On a clip it is selected; else the picker's choice is placed, and nothing is selected.
+            app.playlist.selected.clear();
+            if let Some(automation) = app.playlist.source {
+                params["automation"] = json!(automation);
+            }
+        }
+        _ if !app.playlist.selected.is_empty() => params["clips"] = json!(app.playlist.selected),
+        _ => {}
+    }
+    if id == "playlist.cursorDelete" {
+        app.playlist.selected.clear();
+        app.exec(id, params);
+        return;
+    }
+    // (Clips that cannot go where they are asked to stay, and the cursor with them.)
+    let cursor = app.clip_command(id, params).map(|done| done["cursor"].clone());
+    if let Some([tick, track]) = cursor.as_ref().and_then(Value::as_array).map(Vec::as_slice)
+        && let (Some(tick), Some(track)) = (tick.as_u64(), track.as_u64())
+    {
+        app.playlist.cursor = (u32::try_from(tick).unwrap_or(loopcraft_project::MAX_TICK), track as usize);
     }
 }
 
@@ -1048,7 +1059,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     });
     // The keyboard's cursor, while the grid has the keyboard: kept in sight, ringed in the focus
     // colour, and told to a screen reader as where it stands ("track 2, bar 2 beat 3").
-    let keys = app.focus.canvas(ui, &resp);
+    let keys = app.focus.canvas(ui, &resp, PLAYLIST_GRID);
     let cell = match app.snap_grid(project.beat_ticks(), bar) {
         1 => project.beat_ticks(),
         cell => cell,

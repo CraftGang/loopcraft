@@ -286,13 +286,22 @@ any focused control:
 | <kbd>Enter</kbd> or <kbd>Insert</kbd> | Adds a note at the cursor, as long as the last one drawn; on a note, selects it | Places the selected pattern (or automation clip); on a clip, selects it |
 | <kbd>Delete</kbd> or <kbd>Backspace</kbd> | Removes the selection, else the note under the cursor | Removes the selection, else the clip under the cursor |
 | <kbd>Shift</kbd>+arrows | Selects the notes between where the cursor stood and where it goes | Selects the clips likewise |
-| <kbd>Alt</kbd>+arrows | Moves the selection (else the note under the cursor) and the cursor with it | Moves the clips likewise |
-| <kbd>+</kbd> <kbd>−</kbd> | Makes those notes a snap step longer or shorter; with none, the next note drawn | Makes those clips a snap step longer or shorter |
+| <kbd>Alt</kbd>+arrows | Moves the selection (else the note under the cursor) and the cursor with it | Moves the clips likewise (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd>: a bar) |
+| <kbd>+</kbd> <kbd>−</kbd> | Makes those notes a snap step longer or shorter; with none, the next note drawn | Moves those clips' end a snap step later or earlier |
+| <kbd>Alt</kbd>+<kbd>+</kbd> <kbd>Alt</kbd>+<kbd>−</kbd> | | Moves those clips' start a snap step earlier or later; what they play stays where it is |
 | <kbd>Space</kbd> | Plays and stops, as everywhere | The same |
 
 With snap off the step is a sixteenth in the piano roll and a beat in the playlist. The view
 scrolls to keep the cursor in sight. These keys are the grid's only while it has the keyboard; the
 piano roll's and playlist's other keys (on their pages) go by where the pointer is.
+
+On the playlist's grid, every key but the plain and <kbd>Shift</kbd> arrows runs a command of its
+own (`playlist.cursorPlace`, `playlist.cursorDelete`, `playlist.cursorEarlier`,
+`playlist.cursorEndLater`, `playlist.cursorStartLater` and the rest), one step to undo each, and
+**Options ▸ Keyboard shortcuts** changes their keys like any other. Their keys work on that grid
+only and are taken only from one another: binding <kbd>Q</kbd> there leaves <kbd>Q</kbd> a note of
+the typing keyboard everywhere else. A command's key with <kbd>Ctrl</kbd> added does the same by a
+bar, and <kbd>Insert</kbd> and <kbd>Backspace</kbd> also place and remove.
 
 ### Which keys go where
 
@@ -335,9 +344,9 @@ is where the cursor stands: "C5, bar 2 beat 3", "track 2, bar 5 beat 1".
 
 ## Known limits
 
-- With the keyboard alone you cannot yet draw, move or resize a note or a clip on the grid: the
-  piano roll's own keys move a selection made with the mouse, and the step sequencer, **Tools** and
-  the commands do the rest. A screen reader can read the notes and clips but not act on one.
+- From the keyboard a note's start cannot be moved apart from its end, and the keys of the piano
+  roll's cursor cannot be changed yet (the playlist's can). A screen reader can read the notes and
+  clips but not act on one.
 - <kbd>Tab</kbd> reaches what is on screen: scroll a long rack or mixer to get to the rest.
 - The Menu key does not open a control's menu: use <kbd>Shift</kbd>+<kbd>F10</kbd>.
 - Drum pads are played with the mouse or the typing keyboard, not with <kbd>Enter</kbd>.

@@ -528,7 +528,10 @@ fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
         Some(given) => given.and_then(spelled).ok_or_else(|| Error::BadParam(format!("{} is not a shortcut: write it like Ctrl+Shift+K", p["shortcut"])))?,
     };
     let mut prefs = s.prefs();
-    let unbound: Vec<&str> = ALL.iter().map(|c| c.id).filter(|other| !wanted.is_empty() && *other != id && prefs.shortcut_of(other) == wanted).collect();
+    // A combination is taken only from a command whose shortcut works in the same place.
+    let scope = ALL.iter().find(|c| c.id == id).map_or("", |c| c.scope);
+    let clashes = |other: &Command| !wanted.is_empty() && other.id != id && other.scope == scope && prefs.shortcut_of(other.id) == wanted;
+    let unbound: Vec<&str> = ALL.iter().filter(|other| clashes(other)).map(|c| c.id).collect();
     for (id, keys) in unbound.iter().map(|other| (*other, String::new())).chain([(id, wanted)]) {
         // Only what differs from the command's own is kept.
         if own_shortcut(id) == Some(keys.as_str()) {
@@ -599,6 +602,15 @@ pub(crate) mod tests {
         assert_eq!(shortcut_of("edit.undo"), "");
         let out = bind(s, json!({"command": "file.save"})).unwrap();
         assert_eq!((&out["unbound"], &out["shortcuts"]), (&json!(["file.open"]), &json!({"file.open": "", "edit.undo": ""})));
+
+        // A shortcut of the playlist's grid clashes only with the grid's: Alt+Left stays the marker's too.
+        let out = bind(s, json!({"command": "playlist.cursorEarlier", "shortcut": "Ctrl+S"})).unwrap();
+        assert_eq!((&out["unbound"], shortcut_of("file.save")), (&json!([]), "Ctrl+S".into()));
+        let out = bind(s, json!({"command": "playlist.cursorDelete", "shortcut": "Ctrl+S"})).unwrap();
+        assert_eq!((&out["unbound"], shortcut_of("playlist.cursorEarlier")), (&json!(["playlist.cursorEarlier"]), String::new()));
+        let out = bind(s, json!({"command": "playlist.cursorEarlier"})).unwrap();
+        assert_eq!((&out["unbound"], shortcut_of("marker.prev")), (&json!([]), "Alt+Left".into()));
+        bind(s, json!({"command": "playlist.cursorDelete"})).unwrap();
 
         // A command that does not exist or a string that is no shortcut is an error, and changes nothing.
         let kept = s.prefs();
