@@ -157,6 +157,10 @@ pub(crate) struct View {
     /// The revision of the project the places hold in: the one they were given for, or one that
     /// only edits known to leave every clip and point where it was have made since ([`in_place`]).
     placed_at: Option<u64>,
+    /// The file the project the places were given for was saved under, and whether it had edits
+    /// to undo or redo ([`focus::replaced`]).
+    placed_path: Option<String>,
+    placed_history: bool,
     /// A screen reader's delete moved the clips while the pointer was held: the fade and gain
     /// handles, known by their clips' places, take nothing from it until it is let go.
     let_go: bool,
@@ -184,6 +188,8 @@ impl Default for View {
             places: 0,
             placed: None,
             placed_at: None,
+            placed_path: None,
+            placed_history: false,
             let_go: false,
             tempo: tempolane::State::default(),
             markers: markerlane::State::default(),
@@ -719,14 +725,18 @@ fn asked_of(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, as
             }
             focus::Asked::By(by) => drop(app.exec("automation.point", at(point.tick, (point.value + by / 100.0).clamp(0.0, 1.0)))),
             focus::Asked::To(to) => drop(app.exec("automation.point", at(point.tick, (to / 100.0).clamp(0.0, 1.0)))),
-            focus::Asked::Act(focus::Act::Earlier) => {
-                if let Some(params) = to(point.tick.saturating_sub(cell).max(shown.0.min(point.tick))) {
-                    app.exec("automation.point", params);
-                }
-            }
-            focus::Asked::Act(focus::Act::Later) => {
-                if let Some(params) = to(point.tick.saturating_add(cell).min(shown.1.max(point.tick))) {
-                    app.exec("automation.point", params);
+            focus::Asked::Act(act @ (focus::Act::Earlier | focus::Act::Later)) => {
+                let tick = if act == focus::Act::Earlier {
+                    point.tick.saturating_sub(cell).max(shown.0.min(point.tick))
+                } else {
+                    point.tick.saturating_add(cell).min(shown.1.max(point.tick))
+                };
+                if let Some(params) = to(tick)
+                    && app.exec("automation.point", params).is_some()
+                {
+                    // Scrolled to where it went, so that it is still in sight (and told).
+                    let from = app.session.project.clips.get(clip).map_or(0, |c| c.start.saturating_sub(c.offset));
+                    reveal(app, from.saturating_add(tick));
                 }
             }
             focus::Asked::Act(focus::Act::Delete) => doomed.points.push((i, j)),
@@ -748,6 +758,24 @@ fn asked_of(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, as
             handle.nudge(app, i, nudge, cell);
             return;
         }
+    }
+}
+
+/// Scrolls the playlist so that the song's tick `tick` is in sight, a beat (or a quarter of what
+/// shows) in from the edge it was beyond; where it is in sight already, nothing moves.
+fn reveal(app: &mut LoopcraftApp, tick: u32) {
+    let grid = focus::drawn(app, "playlist.grid");
+    let ppt = app.playlist.px_per_tick;
+    if !grid.is_positive() || ppt <= 0.0 {
+        return;
+    }
+    let (span, at) = (grid.width() / ppt, tick as f32);
+    let room = (app.session.project.beat_ticks() as f32).min(span / 4.0);
+    let view = &mut app.playlist;
+    if at < view.scroll + room {
+        view.scroll = (at - room).max(0.0);
+    } else if at > view.scroll + span - room {
+        view.scroll = at - span + room;
     }
 }
 
@@ -796,11 +824,18 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     screen_reader(app, ui);
     let project = app.session.project.clone();
     app.playlist.told = Some(app.session.revision);
-    let held = app.playlist.placed_at == Some(app.session.revision);
-    if !app.playlist.placed.as_ref().is_some_and(|was| held || same_places(was, &project)) {
+    // (A project put in place of one just like it leaves the revision, and the project itself, as
+    // they were: it is told by the edits to undo or redo it forgot.)
+    let edited = !focus::replaced(&app.session, &app.playlist.placed_path);
+    let forgot = app.playlist.placed_history && !app.session.can_undo() && !app.session.can_redo();
+    let same = app.playlist.placed.as_ref().is_some_and(|was| std::sync::Arc::ptr_eq(was, &project));
+    let held = app.playlist.placed_at == Some(app.session.revision) && ((same && !forgot) || edited);
+    if !app.playlist.placed.as_ref().is_some_and(|was| held || (edited && same_places(was, &project))) {
         app.playlist.places = app.playlist.places.wrapping_add(1);
     }
     (app.playlist.placed, app.playlist.placed_at) = (Some(project.clone()), Some(app.session.revision));
+    app.playlist.placed_path.clone_from(&app.session.path);
+    app.playlist.placed_history = app.session.can_undo() || app.session.can_redo();
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
     ui.allocate_rect(whole, Sense::hover());

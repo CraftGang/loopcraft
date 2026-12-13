@@ -1099,6 +1099,16 @@ pub fn same_places<T: PartialEq>(old: &[T], new: &[T]) -> bool {
     new.get(..old.len()).is_some_and(|kept| kept == old)
 }
 
+/// Whether the project changed since a canvas drew it at a revision of the session saved under
+/// `path` may have been another project put in its place (opened, new, reverted, recovered) rather
+/// than an edit: one put in place is saved as it is (not dirty) with nothing to undo, or comes from
+/// another file. (An edit leaves the project dirty with a step to undo; one taken for a new project
+/// by mistake only renames the nodes.) A canvas's things in a project put in place are others,
+/// however alike.
+pub fn replaced(session: &loopcraft_engine::Session, path: &Option<String>) -> bool {
+    !session.dirty || !session.can_undo() || session.path != *path
+}
+
 /// Which of `count` things drawn on a canvas, whose node ids `id` gives, `target` is: its own
 /// node, or its edit button ([`edit_id`]), whose press is the thing's own.
 pub fn which(target: accesskit::NodeId, count: usize, id: impl Fn(usize) -> Id) -> Option<usize> {
@@ -1493,6 +1503,20 @@ mod tests {
         assert!((point(&rig, 2).value - 0.4).abs() < 1e-6);
         act(&mut rig, Role::Slider, &second, Act::Later);
         assert_eq!(point(&rig, 1).tick, 480);
+        // In a playlist zoomed in so far that a step takes the point past the grid's right edge,
+        // the playlist scrolls with it: it is still told, and can be moved back.
+        let (zoom, scroll) = (rig.app().playlist.px_per_tick, rig.app().playlist.scroll);
+        let curve_at = rig.app().session.project.clips.get(1).map_or(0, |c| c.start.saturating_sub(c.offset));
+        let width = rig.rect("playlist.grid").width();
+        rig.h.state_mut().playlist.px_per_tick = width / 200.0;
+        rig.h.state_mut().playlist.scroll = curve_at as f32 + 480.0 - 190.0;
+        rig.frames(3);
+        act(&mut rig, Role::Slider, &second, Act::Later);
+        assert_eq!(point(&rig, 1).tick, 576);
+        act(&mut rig, Role::Slider, &second, Act::Earlier);
+        assert_eq!(point(&rig, 1).tick, 480);
+        (rig.h.state_mut().playlist.px_per_tick, rig.h.state_mut().playlist.scroll) = (zoom, scroll);
+        rig.frames(3);
         through_menu(&mut rig, Role::Slider, &second, Act::Delete);
         assert_eq!(rig.app().session.project.automation[0].points.len(), 2);
         // A point the pointer adds before another in the frame a screen reader deletes that one
@@ -1897,6 +1921,36 @@ mod tests {
         let left = notes(&rig);
         assert_eq!(left.iter().map(|n| (n.start, n.key)).collect::<Vec<_>>(), [(96, 62)]);
         assert!((left[0].vel - 0.5).abs() < 1e-6, "{:?}", left[0]);
+
+        // Requests held back while another project is opened in this one's place, with the very
+        // same notes and clips, reach nothing in it.
+        let dir = std::env::temp_dir().join(format!("loopcraft-screen-reader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("same.loopcraft").to_string_lossy().to_string();
+        rig.run("playlist.addClip", json!({"audio": channel, "track": 4, "start": 384, "len": 768}));
+        rig.run("file.save", json!({"path": path}));
+        rig.frames(3);
+        let saved = request(&rig, Role::ListItem, &named(&notes(&rig)[0]), Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
+        rig.run("file.open", json!({"path": path}));
+        rig.frames(3);
+        let were = notes(&rig);
+        assert_eq!(were.len(), 1);
+        together(&mut rig, [saved]);
+        assert_eq!(notes(&rig), were, "the note of the project opened stays");
+        rig.run("view.pianoRoll", json!({"open": false}));
+        rig.h.state_mut().dock.top_tab = crate::Panel::Playlist;
+        // (Edited since, and back as it was saved.)
+        rig.run("playlist.addClip", json!({"audio": channel, "track": 6, "start": 0, "len": 384}));
+        rig.run("playlist.removeClips", json!({"clips": [2]}));
+        rig.frames(3);
+        let saved = [delete(&rig, "Sampler, track 5"), request(&rig, Role::Slider, &gain_of(5), Action::Increment, None)];
+        rig.run("file.open", json!({"path": path}));
+        rig.frames(3);
+        let before = rig.app().session.project.clips.clone();
+        assert_eq!(before.len(), 2);
+        together(&mut rig, saved);
+        assert_eq!(rig.app().session.project.clips, before, "the clips of the project opened stay");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

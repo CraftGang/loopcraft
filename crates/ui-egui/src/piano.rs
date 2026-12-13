@@ -180,6 +180,10 @@ pub(crate) struct View {
     /// only a screen reader's edits of notes and stems (which leave them where they were) have
     /// made since.
     placed_at: Option<u64>,
+    /// The file the project the places were given for was saved under, and whether it had edits
+    /// to undo or redo ([`focus::replaced`]).
+    placed_path: Option<String>,
+    placed_history: bool,
 }
 
 impl Default for View {
@@ -204,6 +208,8 @@ impl Default for View {
             places: 0,
             placed: None,
             placed_at: None,
+            placed_path: None,
+            placed_history: false,
         }
     }
 }
@@ -657,16 +663,23 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let id = project.channels.get(channel).map(|ch| ch.id);
         project.patterns.get(pattern).and_then(|pat| pat.notes.get(&id?)).cloned().unwrap_or_default()
     };
-    let held = app.piano.placed_at == Some(app.session.revision);
+    // (A project put in place of one just like it leaves the revision, and the project itself, as
+    // they were: it is told by the edits to undo or redo it forgot.)
+    let edited = !focus::replaced(&app.session, &app.piano.placed_path);
+    let forgot = app.piano.placed_history && !app.session.can_undo() && !app.session.can_redo();
+    let same = app.piano.placed.as_ref().is_some_and(|(was, ..)| std::sync::Arc::ptr_eq(was, &project));
+    let held = app.piano.placed_at == Some(app.session.revision) && ((same && !forgot) || edited);
     let kept = app
         .piano
         .placed
         .as_ref()
-        .is_some_and(|(was, c, p)| (*c, *p) == (channel, pattern) && (held || focus::same_places(&notes_of(was), &notes_of(&project))));
+        .is_some_and(|(was, c, p)| (*c, *p) == (channel, pattern) && (held || (edited && focus::same_places(&notes_of(was), &notes_of(&project)))));
     if !kept {
         app.piano.places = app.piano.places.wrapping_add(1);
     }
     (app.piano.placed, app.piano.placed_at) = (Some((project.clone(), channel, pattern)), Some(app.session.revision));
+    app.piano.placed_path.clone_from(&app.session.path);
+    app.piano.placed_history = app.session.can_undo() || app.session.can_redo();
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
     ui.allocate_rect(whole, Sense::hover());

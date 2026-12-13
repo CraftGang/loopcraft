@@ -346,8 +346,8 @@ What only a drag moves is told as a slider:
   <kbd>Delete</kbd> go to the ends and to no fade or 0 dB (and delete nothing else);
 - each point of an automation clip's curve in sight ("Tempo, point 2 of 3, bar 2 beat 1, 80%"):
   "increase" and "decrease" change its level, and pressing it opens its edit menu: **Delete**,
-  **Move earlier** and **Move later** (no further than the clip shows of its curve, so the point
-  stays in sight).
+  **Move earlier** and **Move later** (no further than the clip shows of its curve; the playlist
+  scrolls with the point, so that it stays in sight).
 
 ### Seeing
 
