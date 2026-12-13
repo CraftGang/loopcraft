@@ -987,7 +987,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     app.piano.selected = vec![i];
                     let node = egui::Id::new(("piano.note", i));
                     let was = named(app, node).unwrap_or_default();
-                    app.focus.act_on(resp.id, node, note_rect(&n).intersect(grid), NOTE_ACTS, was);
+                    app.focus.act_on(resp.id, node, note_rect(&n).intersect(grid), NOTE_ACTS, was, app.session.revision);
                 }
                 focus::Asked::Act(focus::Act::Delete) => deleted.push(i),
                 focus::Asked::Act(focus::Act::Earlier) => drop(app.exec("note.set", set(&[("start", n.start.saturating_sub(tool_grid))]))),

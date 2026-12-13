@@ -748,10 +748,12 @@ impl Focus {
 
     /// Opens the edit menu of the thing drawn on the canvas `canvas` whose node is `node`, at `at`,
     /// with `acts` in it ([`edit_menu`] shows it); the keyboard goes to its first entry.
-    /// `was` is what the thing is (its note, its clip): the menu stays open only while the node
-    /// still names that, since nodes are named by their place in a list.
-    pub fn act_on(&mut self, canvas: Id, node: Id, at: Rect, acts: &'static [Act], was: serde_json::Value) {
-        self.acting = Some(Acting { canvas, node, at, acts, was });
+    /// `was` is what the thing is (its note, its clip) and `revision` the project's: nodes are
+    /// named by their place in a list, so the menu stays open only while the project is not
+    /// edited at all (a list that lost an item can leave an equal one in its place, an
+    /// arrangement switched to can hold an equal clip) and the node still names that.
+    pub fn act_on(&mut self, canvas: Id, node: Id, at: Rect, acts: &'static [Act], was: serde_json::Value, revision: u64) {
+        self.acting = Some(Acting { canvas, node, at, acts, was, revision });
         self.acting_opens = true;
         self.enter_menu = 3;
     }
@@ -993,6 +995,7 @@ struct Acting {
     at: Rect,
     acts: &'static [Act],
     was: serde_json::Value,
+    revision: u64,
 }
 
 /// The edit menu of the thing drawn on the canvas behind `resp` that a screen reader pressed
@@ -1000,13 +1003,15 @@ struct Acting {
 /// platform's screen reader can press where not every one offers custom actions. Gives the node
 /// and the act chosen.
 ///
-/// `now` tells what the node names now (as [`Focus::act_on`] was told it): when that is no longer
-/// what the menu was opened on (something before it in its list went, the pattern or the channel
-/// changed), the menu closes, so that it never acts on what has taken the thing's place.
+/// `now` tells what the node names now (as [`Focus::act_on`] was told it): when the project has
+/// been edited since the menu opened, or the node no longer names what it was opened on (the
+/// pattern or the channel changed), the menu closes, so that it never acts on what has taken the
+/// thing's place.
 pub fn edit_menu(app: &mut LoopcraftApp, resp: &Response, menu: &str, now: impl FnOnce(&LoopcraftApp, Id) -> Option<serde_json::Value>) -> Option<(Id, Act)> {
     let (node, at, acts) = app.focus.acting.as_ref().filter(|acting| acting.canvas == resp.id).map(|acting| (acting.node, acting.at, acting.acts))?;
     let popup = Id::new(("focus.acts", resp.id));
-    if app.focus.acting.as_ref().map(|acting| &acting.was) != now(app, node).as_ref() {
+    let edited = app.focus.acting.as_ref().is_some_and(|acting| acting.revision != app.session.revision);
+    if edited || app.focus.acting.as_ref().map(|acting| &acting.was) != now(app, node).as_ref() {
         app.focus.acting = None;
         egui::Popup::close_id(&resp.ctx, popup);
         return None;
@@ -1361,6 +1366,34 @@ mod tests {
         assert_eq!((clip(&rig).start, clip(&rig).len, clip(&rig).offset), (480, 672, 96));
         through_menu(&mut rig, Role::ListItem, &item, Act::StartEarlier);
         assert_eq!((clip(&rig).start, clip(&rig).len, clip(&rig).offset), (384, 768, 0));
+        // A clip's menu closes when the project changes under it: switched to a cloned
+        // arrangement, whose first clip is an equal one, it is no longer the clip it was opened on.
+        let menu_open = |rig: &Rig| rig.h.query_all_by_role(Role::MenuItem).next().is_some();
+        ask(&mut rig, Role::ListItem, &item, Action::Click, None);
+        rig.frames(4);
+        assert!(menu_open(&rig));
+        rig.run("arrangement.clone", json!({}));
+        rig.frames(4);
+        assert!(!menu_open(&rig), "the menu closed with the arrangement switched");
+        rig.run("arrangement.remove", json!({}));
+        rig.frames(3);
+        assert_eq!(rig.app().session.project.clips.len(), 2);
+        // Nor does it stay open when a clip before it goes and an equal one takes its place.
+        for track in [5, 4, 4] {
+            rig.run("playlist.addClip", json!({"audio": channel, "track": track, "start": 0, "len": 384}));
+        }
+        rig.frames(3);
+        let twin = rig.h.query_all_by(|node| node.role() == Role::ListItem && node.label().is_some_and(|label| label.starts_with("Sampler, track 5,"))).next();
+        let (target_node, target_tree) = twin.map(|node| node.accesskit_node().locate()).unwrap();
+        rig.h.event(Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_node, target_tree, data: None }));
+        rig.frames(6);
+        assert!(menu_open(&rig));
+        rig.run("playlist.removeClips", json!({"clips": [2]}));
+        rig.frames(4);
+        assert!(!menu_open(&rig), "the menu closed with the list compacted");
+        rig.run("playlist.removeClips", json!({"clips": [2, 3]}));
+        rig.frames(3);
+        assert_eq!(rig.app().session.project.clips.len(), 2);
         // An id no action has asks nothing, and breaks nothing.
         for id in [i32::MIN, 0, 99] {
             ask(&mut rig, Role::ListItem, &item, Action::CustomAction, Some(ActionData::CustomAction(id)));
@@ -1422,20 +1455,38 @@ mod tests {
         let clips = &rig.app().session.project.clips;
         assert!(clips.len() == 1 && matches!(clips[0].source, loopcraft_project::ClipSource::Automation { .. }));
 
-        // A clip deleted and another's gain stepped in one frame: the step reaches the clip it was
+        // A clip deleted and another's gain stepped in one frame, the one by the grid's Delete key
+        // or by a screen reader, the other by a screen reader: the step reaches the clip it was
         // asked of, not the one that takes its place; two steps of one gain are two steps.
         for track in [2, 3, 4] {
             rig.run("playlist.addClip", json!({"audio": channel, "track": track, "start": 384, "len": 768}));
         }
         rig.frames(3);
         let gains = |rig: &Rig| rig.app().session.project.clips.iter().skip(1).map(|c| (c.track, c.audio.gain)).collect::<Vec<_>>();
-        let gone = request(&rig, Role::ListItem, "Sampler, track 3", Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
+        ask(&mut rig, Role::ListItem, "Sampler, track 3", Action::Focus, None);
+        rig.h.state_mut().playlist.selected = vec![1];
         let step = request(&rig, Role::Slider, "Sampler, track 4, gain", Action::Increment, None);
+        together(&mut rig, [key(true), step, key(false)]);
+        assert_eq!(gains(&rig), [(3, 0.5), (4, 0.0)], "the grid's Delete took the first");
+        press(&mut rig, Modifiers::NONE, Key::Escape);
+        let gone = request(&rig, Role::ListItem, "Sampler, track 4", Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
+        let step = request(&rig, Role::Slider, "Sampler, track 5, gain", Action::Increment, None);
         together(&mut rig, [gone, step]);
-        assert_eq!(gains(&rig), [(3, 0.5), (4, 0.0)]);
-        let twice = [0, 1].map(|_| request(&rig, Role::Slider, "Sampler, track 4, gain", Action::Increment, None));
+        assert_eq!(gains(&rig), [(4, 0.5)]);
+        let twice = [0, 1].map(|_| request(&rig, Role::Slider, "Sampler, track 5, gain", Action::Increment, None));
         together(&mut rig, twice);
-        assert_eq!(gains(&rig), [(3, 1.5), (4, 0.0)]);
+        assert_eq!(gains(&rig), [(4, 1.5)]);
+
+        // A grouped clip moves with its group, which keeps its spacing.
+        rig.run("playlist.addClip", json!({"audio": channel, "track": 1, "start": 0, "len": 384}));
+        rig.run("playlist.group", json!({"clips": [1, 2]}));
+        rig.frames(3);
+        let starts = |rig: &Rig| rig.app().session.project.clips.iter().skip(1).map(|c| c.start).collect::<Vec<_>>();
+        act(&mut rig, Role::ListItem, "Sampler, track 5", Act::Later);
+        assert_eq!(starts(&rig), [480, 96]);
+        act(&mut rig, Role::ListItem, "Sampler, track 5", Act::Earlier);
+        act(&mut rig, Role::ListItem, "Sampler, track 5", Act::Earlier);
+        assert_eq!(starts(&rig), [384, 0], "no earlier than the start of the song for the first");
         rig.run("playlist.removeClips", json!({"clips": [1, 2]}));
 
         // A note: focused, selected, moved, lengthened, its start moved with its end kept, its

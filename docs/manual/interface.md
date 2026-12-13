@@ -330,7 +330,9 @@ bar 1 step 5, 1 steps"), also while it is already selected (on Windows, pressing
 only selects it). In the menu: **Delete**, **Move earlier**, **Move later**,
 **Start earlier**, **Start later** (its start edge, with its end kept; a clip keeps what it plays
 where it is), **Shorter** and **Longer**, a grid step at a time. Choose one as in any menu, or
-press <kbd>Escape</kbd> to close it. Every one is a step to undo. The same edits are also
+press <kbd>Escape</kbd> to close it. A grouped clip moves with its group, as a drag moves it. Every
+one is a step to undo. The menu closes by itself when the project changes while it is open
+(another edit, another arrangement): press the item again for a fresh one. The same edits are also
 published as the node's own named actions, for a reader that lists those.
 
 What only a drag moves is told as a slider:
