@@ -146,7 +146,7 @@ pub(crate) struct View {
     wheel: (f64, f32),
     /// The revision of the project the clips, points and handles told to a screen reader were
     /// drawn from: their nodes name them by their places in it ([`screen_reader`]).
-    told: Option<u64>,
+    told: Option<(u64, u64)>,
     /// A screen reader deleted every selected clip this frame: the keys that act on the selection
     /// act on nothing, rather than on what is under the cursor or on the selected time.
     emptied: bool,
@@ -157,10 +157,8 @@ pub(crate) struct View {
     /// The revision of the project the places hold in: the one they were given for, or one that
     /// only edits known to leave every clip and point where it was have made since ([`in_place`]).
     placed_at: Option<u64>,
-    /// The file the project the places were given for was saved under, and whether it had edits
-    /// to undo or redo ([`focus::replaced`]).
-    placed_path: Option<String>,
-    placed_history: bool,
+    /// The project load ([`loopcraft_engine::Session::loads`]) the places were given in.
+    placed_load: Option<u64>,
     /// A screen reader's delete moved the clips while the pointer was held: the fade and gain
     /// handles, known by their clips' places, take nothing from it until it is let go.
     let_go: bool,
@@ -188,8 +186,7 @@ impl Default for View {
             places: 0,
             placed: None,
             placed_at: None,
-            placed_path: None,
-            placed_history: false,
+            placed_load: None,
             let_go: false,
             tempo: tempolane::State::default(),
             markers: markerlane::State::default(),
@@ -546,7 +543,7 @@ fn screen_reader(app: &mut LoopcraftApp, ui: &Ui) {
         app.playlist.let_go = false;
     }
     let asks = focus::requests(ui);
-    if asks.is_empty() || app.playlist.told != Some(app.session.revision) {
+    if asks.is_empty() || app.playlist.told != Some((app.session.revision, app.session.loads)) {
         return;
     }
     let cell = grid_step(app);
@@ -734,9 +731,15 @@ fn asked_of(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, as
                 if let Some(params) = to(tick)
                     && app.exec("automation.point", params).is_some()
                 {
-                    // Scrolled to where it went, so that it is still in sight (and told).
-                    let from = app.session.project.clips.get(clip).map_or(0, |c| c.start.saturating_sub(c.offset));
-                    reveal(app, from.saturating_add(tick));
+                    // Scrolled to where it went (where its neighbours let it), so that it is still
+                    // in sight and told: in song time as the clip draws it, from where its curve's
+                    // tick 0 falls (before the song's start, for a clip trimmed near it).
+                    let project = &app.session.project;
+                    let went = project.automation.get(i).and_then(|auto| auto.points.get(j)).map(|p| p.tick);
+                    let origin = project.clips.get(clip).map(|c| c.start as f32 - c.offset as f32);
+                    if let (Some(went), Some(origin)) = (went, origin) {
+                        reveal(app, origin + went as f32);
+                    }
                 }
             }
             focus::Asked::Act(focus::Act::Delete) => doomed.points.push((i, j)),
@@ -762,14 +765,15 @@ fn asked_of(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, as
 }
 
 /// Scrolls the playlist so that the song's tick `tick` is in sight, a beat (or a quarter of what
-/// shows) in from the edge it was beyond; where it is in sight already, nothing moves.
-fn reveal(app: &mut LoopcraftApp, tick: u32) {
+/// shows) in from the edge it was beyond; where it is in sight already, nothing moves. (While the
+/// song plays with the playhead followed, the page is the playhead's: see the manual.)
+fn reveal(app: &mut LoopcraftApp, tick: f32) {
     let grid = focus::drawn(app, "playlist.grid");
     let ppt = app.playlist.px_per_tick;
     if !grid.is_positive() || ppt <= 0.0 {
         return;
     }
-    let (span, at) = (grid.width() / ppt, tick as f32);
+    let (span, at) = (grid.width() / ppt, tick);
     let room = (app.session.project.beat_ticks() as f32).min(span / 4.0);
     let view = &mut app.playlist;
     if at < view.scroll + room {
@@ -823,19 +827,15 @@ impl Handle {
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     screen_reader(app, ui);
     let project = app.session.project.clone();
-    app.playlist.told = Some(app.session.revision);
-    // (A project put in place of one just like it leaves the revision, and the project itself, as
-    // they were: it is told by the edits to undo or redo it forgot.)
-    let edited = !focus::replaced(&app.session, &app.playlist.placed_path);
-    let forgot = app.playlist.placed_history && !app.session.can_undo() && !app.session.can_redo();
-    let same = app.playlist.placed.as_ref().is_some_and(|was| std::sync::Arc::ptr_eq(was, &project));
-    let held = app.playlist.placed_at == Some(app.session.revision) && ((same && !forgot) || edited);
-    if !app.playlist.placed.as_ref().is_some_and(|was| held || (edited && same_places(was, &project))) {
+    app.playlist.told = Some((app.session.revision, app.session.loads));
+    // (A project put in place of another is another, however alike: see `loads`.)
+    let loaded = app.playlist.placed_load == Some(app.session.loads);
+    let held = app.playlist.placed_at == Some(app.session.revision);
+    if !(loaded && app.playlist.placed.as_ref().is_some_and(|was| held || same_places(was, &project))) {
         app.playlist.places = app.playlist.places.wrapping_add(1);
     }
     (app.playlist.placed, app.playlist.placed_at) = (Some(project.clone()), Some(app.session.revision));
-    app.playlist.placed_path.clone_from(&app.session.path);
-    app.playlist.placed_history = app.session.can_undo() || app.session.can_redo();
+    app.playlist.placed_load = Some(app.session.loads);
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
     ui.allocate_rect(whole, Sense::hover());
@@ -1820,7 +1820,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         });
         // The keys turn it while it has the keyboard (and no edit this frame has moved the clips
         // about); a screen reader's steps were taken first thing in the frame.
-        if let Some(nudge) = app.focus.nudge(ui, &resp).and(app.focus.keyed(&resp)).filter(|_| app.playlist.told == Some(app.session.revision)) {
+        if let Some(nudge) =
+            app.focus.nudge(ui, &resp).and(app.focus.keyed(&resp)).filter(|_| app.playlist.told == Some((app.session.revision, app.session.loads)))
+        {
             let before = app.session.revision;
             Handle::Fade(out).nudge(app, i, nudge, cell);
             in_place(app, before);
@@ -1842,7 +1844,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 node.set_label(format!("{}, gain", told(c)));
             });
             // The keys turn it, as the fades.
-            if let Some(nudge) = app.focus.nudge(ui, &resp).and(app.focus.keyed(&resp)).filter(|_| app.playlist.told == Some(app.session.revision)) {
+            if let Some(nudge) =
+                app.focus.nudge(ui, &resp).and(app.focus.keyed(&resp)).filter(|_| app.playlist.told == Some((app.session.revision, app.session.loads)))
+            {
                 let before = app.session.revision;
                 Handle::Gain.nudge(app, i, nudge, cell);
                 in_place(app, before);

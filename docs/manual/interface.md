@@ -347,7 +347,9 @@ What only a drag moves is told as a slider:
 - each point of an automation clip's curve in sight ("Tempo, point 2 of 3, bar 2 beat 1, 80%"):
   "increase" and "decrease" change its level, and pressing it opens its edit menu: **Delete**,
   **Move earlier** and **Move later** (no further than the clip shows of its curve; the playlist
-  scrolls with the point, so that it stays in sight).
+  scrolls with the point, so that it stays in sight, except while the song plays with
+  **Follow the playhead** on: then the page stays the playhead's, and a point moved off it is
+  listed again when the page comes to it).
 
 ### Seeing
 

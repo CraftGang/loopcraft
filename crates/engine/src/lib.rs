@@ -348,6 +348,10 @@ pub struct Session {
     pub dirty: bool,
     /// Bumped on every project change; UIs cache against it.
     pub revision: u64,
+    /// Bumped each time a project is put in place of the one before (new, open, revert, recovery),
+    /// even one equal to it, which leaves `revision` as it was: what a UI tells of the old one's
+    /// contents by their places no longer names them.
+    pub loads: u64,
     last_drag: Option<String>,
     /// Clock readings of the current run of tempo taps.
     pub(crate) taps: Vec<f64>,
@@ -415,6 +419,7 @@ impl Session {
             path: None,
             dirty: false,
             revision: 0,
+            loads: 0,
             last_drag: None,
             taps: Vec::new(),
             autosaved: None,
@@ -615,6 +620,7 @@ impl Session {
             r.stop();
         });
         self.cancel_placing_jobs();
+        self.loads += 1;
         self.project = Arc::new(project);
         prune(&mut self.project);
         self.undo.clear();

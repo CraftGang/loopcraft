@@ -168,7 +168,7 @@ pub(crate) struct View {
     anchor: Option<(u32, u8)>,
     /// The revision of the project, the channel and the pattern the notes and stems told to a
     /// screen reader were drawn from: their nodes name them by their places ([`screen_reader`]).
-    told: Option<(u64, usize, usize)>,
+    told: Option<(u64, u64, usize, usize)>,
     /// A screen reader deleted every selected note this frame: the keys that act on the selection
     /// act on nothing, rather than on what is under the cursor.
     emptied: bool,
@@ -180,10 +180,8 @@ pub(crate) struct View {
     /// only a screen reader's edits of notes and stems (which leave them where they were) have
     /// made since.
     placed_at: Option<u64>,
-    /// The file the project the places were given for was saved under, and whether it had edits
-    /// to undo or redo ([`focus::replaced`]).
-    placed_path: Option<String>,
-    placed_history: bool,
+    /// The project load ([`loopcraft_engine::Session::loads`]) the places were given in.
+    placed_load: Option<u64>,
 }
 
 impl Default for View {
@@ -208,8 +206,7 @@ impl Default for View {
             places: 0,
             placed: None,
             placed_at: None,
-            placed_path: None,
-            placed_history: false,
+            placed_load: None,
         }
     }
 }
@@ -518,7 +515,7 @@ impl LoopcraftApp {
 fn screen_reader(app: &mut LoopcraftApp, ui: &Ui) {
     app.piano.emptied = false;
     let asks = focus::requests(ui);
-    if asks.is_empty() || app.piano.told != Some((app.session.revision, app.session.channel, app.session.pattern)) {
+    if asks.is_empty() || app.piano.told != Some((app.session.revision, app.session.loads, app.session.channel, app.session.pattern)) {
         return;
     }
     let step = tool_step(app);
@@ -658,28 +655,24 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     screen_reader(app, ui);
     let project = app.session.project.clone();
     let (channel, pattern) = (app.session.channel, app.session.pattern);
-    app.piano.told = Some((app.session.revision, channel, pattern));
+    app.piano.told = Some((app.session.revision, app.session.loads, channel, pattern));
     let notes_of = |project: &Project| -> Vec<Note> {
         let id = project.channels.get(channel).map(|ch| ch.id);
         project.patterns.get(pattern).and_then(|pat| pat.notes.get(&id?)).cloned().unwrap_or_default()
     };
-    // (A project put in place of one just like it leaves the revision, and the project itself, as
-    // they were: it is told by the edits to undo or redo it forgot.)
-    let edited = !focus::replaced(&app.session, &app.piano.placed_path);
-    let forgot = app.piano.placed_history && !app.session.can_undo() && !app.session.can_redo();
-    let same = app.piano.placed.as_ref().is_some_and(|(was, ..)| std::sync::Arc::ptr_eq(was, &project));
-    let held = app.piano.placed_at == Some(app.session.revision) && ((same && !forgot) || edited);
+    // (A project put in place of another is another, however alike: see `loads`.)
+    let loaded = app.piano.placed_load == Some(app.session.loads);
+    let held = app.piano.placed_at == Some(app.session.revision);
     let kept = app
         .piano
         .placed
         .as_ref()
-        .is_some_and(|(was, c, p)| (*c, *p) == (channel, pattern) && (held || (edited && focus::same_places(&notes_of(was), &notes_of(&project)))));
+        .is_some_and(|(was, c, p)| (*c, *p) == (channel, pattern) && loaded && (held || focus::same_places(&notes_of(was), &notes_of(&project))));
     if !kept {
         app.piano.places = app.piano.places.wrapping_add(1);
     }
     (app.piano.placed, app.piano.placed_at) = (Some((project.clone(), channel, pattern)), Some(app.session.revision));
-    app.piano.placed_path.clone_from(&app.session.path);
-    app.piano.placed_history = app.session.can_undo() || app.session.can_redo();
+    app.piano.placed_load = Some(app.session.loads);
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
     ui.allocate_rect(whole, Sense::hover());
