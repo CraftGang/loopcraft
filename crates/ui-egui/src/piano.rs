@@ -26,7 +26,8 @@ const RULER_H: f32 = 18.0;
 const VEL_H: f32 = 64.0;
 const EDGE: f32 = 5.0;
 /// What a screen reader can ask of a note besides focusing and selecting it.
-const NOTE_ACTS: &[focus::Act] = &[focus::Act::Delete, focus::Act::Earlier, focus::Act::Later, focus::Act::Shorter, focus::Act::Longer];
+const NOTE_ACTS: &[focus::Act] =
+    &[focus::Act::Delete, focus::Act::Earlier, focus::Act::Later, focus::Act::StartEarlier, focus::Act::StartLater, focus::Act::Shorter, focus::Act::Longer];
 const WHITE_KEY: Color32 = Color32::from_rgb(214, 220, 224);
 const BLACK_KEY: Color32 = Color32::from_rgb(40, 48, 54);
 pub(crate) const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
@@ -823,18 +824,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if kind.bipolar() {
         v.line_segment([pos2(lane.left(), rest), pos2(lane.right(), rest)], line(t::GRID_LINE()));
     }
+    // What a screen reader is told a note is: its name (a kit's pad's), place and length.
+    let told = |n: &Note| {
+        let name = crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
+        format!("{name}, {}", focus::place(n.start, n.len, project.bar_ticks()))
+    };
     for (i, n) in notes.iter().enumerate().filter(|(_, n)| in_sight(n)) {
         let nr = note_rect(n);
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
         // A note of a kit goes by its pad's name, to the eye and to a screen reader.
         let name = || crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
-        let place = || format!("{}, {}", name(), focus::place(n.start, n.len, project.bar_ticks()));
-        focus::item(app, ui, egui::Id::new(("piano.note", i)), nr.intersect(grid), NOTE_ACTS, || (place(), app.piano.selected.contains(&i)));
-        // Its stem in the lane, as a slider of the value the lane shows.
-        let stem = Rect::from_center_size(pos2(nr.left(), lane.center().y), vec2(8.0, lane.height()));
-        focus::handle(app, ui, egui::Id::new(("piano.stem", i)), stem.intersect(lane), &[], || {
-            (format!("{}, {}", place(), kind.names().1), kind.frac(n), kind.reading(n))
-        });
+        focus::item(app, ui, egui::Id::new(("piano.note", i)), nr.intersect(grid), NOTE_ACTS, || (told(n), app.piano.selected.contains(&i)));
         // Shaded, a note is as bright as it is loud.
         let fill = color.gamma_multiply(if set.velocity_shade { 0.4 + 0.6 * n.vel.clamp(0.0, 1.0) } else { 1.0 });
         // A muted note is hollow and dim, in the grid and in the lane.
@@ -864,6 +864,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let (top, stem) = (lane_y(kind.frac(n).clamp(0.0, 1.0)), color.gamma_multiply(if n.muted { 0.4 } else { 1.0 }));
         [Shape::line_segment([pos2(x, rest), pos2(x, top)], Stroke::new(2.0, stem)), Shape::circle_filled(pos2(x, top), 3.0, stem)]
     }));
+    // Each stem in sight (whether or not its note is, scrolled above or below the grid), as a
+    // slider of the value the lane shows.
+    for (i, n) in notes.iter().enumerate().filter(|(_, n)| reach.contains(x_of(n.start as f32))) {
+        let stem = Rect::from_center_size(pos2(x_of(n.start as f32), lane.center().y), vec2(8.0, lane.height()));
+        focus::handle(app, ui, egui::Id::new(("piano.stem", i)), stem.intersect(lane), &[], || {
+            (format!("{}, {}", told(n), kind.names().1), kind.frac(n), kind.reading(n))
+        });
+    }
 
     // Playhead (pattern mode: the pattern is what plays).
     if !app.session.song_mode && app.transport.playing {
@@ -937,33 +945,57 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         g.rect_stroke(at, 2.0, Stroke::new(2.0, t::FOCUS()), egui::StrokeKind::Inside);
         widgets::access(app, ui, resp.id, |node| node.set_value(format!("{}, {}", key_name(pitch), focus::beat_place(tick, project.beat_ticks(), bar))));
     }
-    // What a screen reader asks of the notes it lists and of their stems in the lane: by the
-    // same commands the pointer and the keys use, a grid step at a time.
-    for (target, asked) in focus::requests(ui) {
-        let note = |i: usize| notes.get(i).map(|n| (i, n.clone()));
-        if let Some((i, n)) = focus::which(target, notes.len(), |i| egui::Id::new(("piano.note", i))).and_then(note) {
-            let set = |what: &str, to: u32| {
+    // What a screen reader asks of the notes it lists and of their stems in the lane, by their
+    // nodes or by the edit menu that pressing a note opens: by the same commands the pointer and
+    // the keys use, a grid step at a time. The nodes name notes by where they were when the frame
+    // began; each edit reads the note as it is by then, and what is deleted goes last, so that
+    // several requests in one frame each reach the note they were sent to.
+    let mut asks = focus::requests(ui);
+    asks.extend(focus::edit_menu(app, &resp, "piano.note.acts").map(|(node, act)| (node.accesskit_id(), focus::Asked::Act(act))));
+    let mut deleted = Vec::new();
+    for (target, asked) in asks {
+        let live = |app: &LoopcraftApp, i: usize| {
+            let project = &app.session.project;
+            project.patterns.get(pattern).and_then(|pat| pat.notes.get(&ch.id)).and_then(|notes| notes.get(i)).cloned()
+        };
+        if let Some(i) = focus::which(target, notes.len(), |i| egui::Id::new(("piano.note", i))) {
+            let Some(n) = live(app, i) else { continue };
+            let set = |what: &[(&str, u32)]| {
                 let mut params = json!({"channel": channel, "index": i});
-                params[what] = json!(to);
+                for (key, to) in what {
+                    params[*key] = json!(to);
+                }
                 params
             };
+            // The start moved in or out leaves the end where it is, with at least a grid step (or
+            // what there is) of the note.
+            let (end, least) = (n.start.saturating_add(n.len), tool_grid.min(n.len).max(1));
+            let start_to = |start: u32| start.min(end.saturating_sub(least));
             match asked {
                 focus::Asked::Focus => {
                     app.piano.cursor = (n.start, n.key);
                     ui.memory_mut(|m| m.request_focus(resp.id));
                 }
-                focus::Asked::Select => app.piano.selected = vec![i],
-                focus::Asked::Act(focus::Act::Delete) => {
-                    app.piano.selected.clear();
-                    app.exec("note.remove", json!({"channel": channel, "index": i}));
+                // Pressed: selected alone, and its edit menu opens.
+                focus::Asked::Select => {
+                    app.piano.selected = vec![i];
+                    app.focus.act_on(resp.id, egui::Id::new(("piano.note", i)), note_rect(&n).intersect(grid), NOTE_ACTS);
                 }
-                focus::Asked::Act(focus::Act::Earlier) => drop(app.exec("note.set", set("start", n.start.saturating_sub(tool_grid)))),
-                focus::Asked::Act(focus::Act::Later) => drop(app.exec("note.set", set("start", n.start.saturating_add(tool_grid).min(MAX_TICK)))),
-                focus::Asked::Act(focus::Act::Shorter) => drop(app.exec("note.set", set("len", n.len.saturating_sub(tool_grid).max(tool_grid.min(n.len))))),
-                focus::Asked::Act(focus::Act::Longer) => drop(app.exec("note.set", set("len", n.len.saturating_add(tool_grid)))),
-                _ => {}
+                focus::Asked::Act(focus::Act::Delete) => deleted.push(i),
+                focus::Asked::Act(focus::Act::Earlier) => drop(app.exec("note.set", set(&[("start", n.start.saturating_sub(tool_grid))]))),
+                focus::Asked::Act(focus::Act::Later) => drop(app.exec("note.set", set(&[("start", n.start.saturating_add(tool_grid).min(MAX_TICK))]))),
+                focus::Asked::Act(act @ (focus::Act::StartEarlier | focus::Act::StartLater)) => {
+                    let start = start_to(if act == focus::Act::StartEarlier { n.start.saturating_sub(tool_grid) } else { n.start.saturating_add(tool_grid) });
+                    if start != n.start {
+                        app.exec("note.set", set(&[("start", start), ("len", end.saturating_sub(start))]));
+                    }
+                }
+                focus::Asked::Act(focus::Act::Shorter) => drop(app.exec("note.set", set(&[("len", n.len.saturating_sub(tool_grid).max(least))]))),
+                focus::Asked::Act(focus::Act::Longer) => drop(app.exec("note.set", set(&[("len", n.len.saturating_add(tool_grid))]))),
+                focus::Asked::By(_) | focus::Asked::To(_) => {}
             }
-        } else if let Some((i, n)) = focus::which(target, notes.len(), |i| egui::Id::new(("piano.stem", i))).and_then(note) {
+        } else if let Some(i) = focus::which(target, notes.len(), |i| egui::Id::new(("piano.stem", i))) {
+            let Some(n) = live(app, i) else { continue };
             let frac = match asked {
                 focus::Asked::By(by) => kind.frac(&n) + by / 100.0,
                 focus::Asked::To(to) => to / 100.0,
@@ -973,6 +1005,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             params["channel"] = json!(channel);
             app.exec(command, params);
         }
+    }
+    deleted.sort_unstable();
+    deleted.dedup();
+    if !deleted.is_empty() {
+        app.piano.selected.clear();
+        app.exec("note.removeMany", json!({"channel": channel, "indexes": deleted}));
     }
     let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));
     // A ghost note that can be grabbed: unlocked, and with none of this channel's notes over it.

@@ -249,6 +249,10 @@ pub struct Focus {
     entries_last: Vec<Entry>,
     /// Frames a menu that opens is still waited for: its first entry takes the focus.
     enter_menu: u8,
+    /// The thing drawn on a canvas whose edit menu a screen reader opened by pressing it, and
+    /// whether the menu is still to be opened.
+    acting: Option<Acting>,
+    acting_opens: bool,
     /// The canvas that has the keyboard, the one that says it has while the frame is laid out,
     /// and the keys taken for it.
     canvas: Option<Id>,
@@ -721,11 +725,31 @@ impl Focus {
     /// What is asked of the slider behind `resp` this frame. While it has the keyboard the arrows
     /// are its own: they do not move the focus.
     pub fn nudge(&self, ui: &Ui, resp: &Response) -> Option<Nudge> {
+        let nudge = self.nudge.filter(|(node, _)| *node == resp.id.accesskit_id()).map(|(_, nudge)| nudge);
         if self.at == Some(resp.id) {
             let arrows = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
             ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, arrows));
+            // The keys that set it are spent on it: the panel under the pointer does not also take
+            // them (Delete there would delete what is selected).
+            if nudge.is_some() {
+                ui.input_mut(|i| {
+                    for key in [Key::Home, Key::End, Key::Delete] {
+                        for modifiers in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND] {
+                            i.consume_key(modifiers, key);
+                        }
+                    }
+                });
+            }
         }
-        self.nudge.filter(|(node, _)| *node == resp.id.accesskit_id()).map(|(_, nudge)| nudge)
+        nudge
+    }
+
+    /// Opens the edit menu of the thing drawn on the canvas `canvas` whose node is `node`, at `at`,
+    /// with `acts` in it ([`edit_menu`] shows it); the keyboard goes to its first entry.
+    pub fn act_on(&mut self, canvas: Id, node: Id, at: Rect, acts: &'static [Act]) {
+        self.acting = Some(Acting { canvas, node, at, acts });
+        self.acting_opens = true;
+        self.enter_menu = 3;
     }
 
     /// Puts the focus on the first control of the next panel (the previous one, going `back`).
@@ -900,7 +924,8 @@ pub fn slider(node: &mut accesskit::Node, at: f32, reading: Option<String>) {
 }
 
 /// What assistive technology can ask of something drawn on a canvas beyond focusing and
-/// selecting it: offered as custom actions, named by [`Act::label`].
+/// selecting it: offered as custom actions, named by [`Act::label`], and as the entries of the
+/// menu that pressing it opens ([`edit_menu`]), for the screen readers that list no custom actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     Delete,
@@ -936,7 +961,7 @@ impl Act {
     }
 
     fn of(id: i32) -> Option<Act> {
-        usize::try_from(id - 1).ok().and_then(|at| Act::ALL.get(at)).copied()
+        id.checked_sub(1).and_then(|at| usize::try_from(at).ok()).and_then(|at| Act::ALL.get(at)).copied()
     }
 
     /// Offers `acts` on `node`.
@@ -946,6 +971,37 @@ impl Act {
             node.set_custom_actions(acts.iter().map(|act| accesskit::CustomAction { id: act.id(), description: act.label().into() }).collect::<Vec<_>>());
         }
     }
+}
+
+/// Something drawn on a canvas whose edit menu is open: the canvas, its node, where it is and
+/// what it offers.
+struct Acting {
+    canvas: Id,
+    node: Id,
+    at: Rect,
+    acts: &'static [Act],
+}
+
+/// The edit menu of the thing drawn on the canvas behind `resp` that a screen reader pressed
+/// ([`Focus::act_on`]): its [`Act`]s as entries of a menu (`<menu>.<act>` for agents), which every
+/// platform's screen reader can press where not every one offers custom actions. Gives the node
+/// and the act chosen.
+pub fn edit_menu(app: &mut LoopcraftApp, resp: &Response, menu: &str) -> Option<(Id, Act)> {
+    let (node, at, acts) = app.focus.acting.as_ref().filter(|acting| acting.canvas == resp.id).map(|acting| (acting.node, acting.at, acting.acts))?;
+    let opens = std::mem::take(&mut app.focus.acting_opens);
+    let mut chosen = None;
+    let shown =
+        egui::Popup::menu(resp).id(Id::new(("focus.acts", resp.id))).anchor(at).open_memory(opens.then_some(egui::SetOpenCommand::Bool(true))).show(|ui| {
+            for act in acts {
+                if crate::widgets::menu_item(app, ui, menu, &crate::widgets::menu_id(act.label()), act.label(), true) {
+                    chosen = Some((node, *act));
+                }
+            }
+        });
+    if shown.is_none() && !opens {
+        app.focus.acting = None;
+    }
+    chosen
 }
 
 /// What assistive technology asks of something drawn on a canvas.
@@ -989,8 +1045,8 @@ pub fn which(target: accesskit::NodeId, count: usize, id: impl Fn(usize) -> Id) 
 
 /// Something drawn on a canvas that is no control of its own (a note, a clip), told as an item of
 /// a list under `id`: assistive technology can read what and where it is, focus it (the canvas's
-/// cursor goes to it), select it by its default action, and ask the `acts` of it, which the
-/// canvas answers from [`requests`]. `told` gives its name and whether it is selected, and runs
+/// cursor goes to it), select it by its default action (which also opens its [`edit_menu`]), and
+/// ask the `acts` of it, which the canvas answers from [`requests`]. `told` gives its name and whether it is selected, and runs
 /// only while a screen reader is listening.
 pub fn item(app: &LoopcraftApp, ui: &Ui, id: Id, rect: Rect, acts: &[Act], told: impl FnOnce() -> (String, bool)) {
     crate::widgets::access(app, ui, id, |node| {
@@ -1007,7 +1063,8 @@ pub fn item(app: &LoopcraftApp, ui: &Ui, id: Id, rect: Rect, acts: &[Act], told:
 
 /// A handle drawn on a canvas that only a drag moves (a stem of the velocity lane, a point of a
 /// curve), told as a slider under `id` that assistive technology can step, set and ask the `acts`
-/// of. `told` gives its name, where it stands (0 to 1) and its value in its own units.
+/// of (pressed, it opens its [`edit_menu`]). `told` gives its name, where it stands (0 to 1) and
+/// its value in its own units.
 pub fn handle(app: &LoopcraftApp, ui: &Ui, id: Id, rect: Rect, acts: &[Act], told: impl FnOnce() -> (String, f32, String)) {
     crate::widgets::access(app, ui, id, |node| {
         let (name, at, reading) = told();
@@ -1015,6 +1072,10 @@ pub fn handle(app: &LoopcraftApp, ui: &Ui, id: Id, rect: Rect, acts: &[Act], tol
         node.set_bounds(bounds(rect));
         node.set_label(name);
         Act::offer(node, acts);
+        // Pressed, it opens its edit menu.
+        if !acts.is_empty() {
+            node.add_action(Action::Click);
+        }
     });
 }
 
@@ -1175,21 +1236,45 @@ mod tests {
         rig.h.get_by_role_and_label(Role::ListItem, "Pattern 1, track 2, bar 1 step 1, 1 bars");
     }
 
-    /// Sends what a screen reader asks of the node with `role` whose name begins with `name`.
-    fn ask(rig: &mut Rig, role: Role, name: &str, action: Action, data: Option<ActionData>) {
+    /// What a screen reader would send the node with `role` whose name begins with `name`.
+    fn request(rig: &Rig, role: Role, name: &str, action: Action, data: Option<ActionData>) -> Event {
         let node = rig.h.get_by(|node| node.role() == role && node.label().is_some_and(|label| label.starts_with(name)));
         let acts = node.accesskit_node().data().custom_actions().iter().map(|act| act.description.to_string()).collect::<Vec<_>>();
-        if let Some(ActionData::CustomAction(id)) = data {
-            let act = Act::of(id).map(Act::label).unwrap_or_default();
+        // (An id no act has is sent as it is.)
+        if let Some(act) = data.as_ref().and_then(|data| if let ActionData::CustomAction(id) = data { Act::of(*id) } else { None }) {
+            let act = act.label();
             assert!(acts.iter().any(|offered| offered == act), "{name} does not offer {act}: {acts:?}");
         }
         let (target_node, target_tree) = node.accesskit_node().locate();
-        rig.h.event(Event::AccessKitActionRequest(ActionRequest { action, target_node, target_tree, data }));
+        Event::AccessKitActionRequest(ActionRequest { action, target_node, target_tree, data })
+    }
+
+    /// Sends it, and runs the frames it takes.
+    fn ask(rig: &mut Rig, role: Role, name: &str, action: Action, data: Option<ActionData>) {
+        let event = request(rig, role, name, action, data);
+        rig.h.event(event);
+        rig.frames(3);
+    }
+
+    /// Sends requests in one frame, as a screen reader that asks quickly does.
+    fn together(rig: &mut Rig, events: impl IntoIterator<Item = Event>) {
+        rig.h.input_mut().events.extend(events);
         rig.frames(3);
     }
 
     fn act(rig: &mut Rig, role: Role, name: &str, act: Act) {
         ask(rig, role, name, Action::CustomAction, Some(ActionData::CustomAction(act.id())));
+    }
+
+    /// The way every platform's screen reader has: presses the node, then the entry of the edit
+    /// menu that opens.
+    fn through_menu(rig: &mut Rig, role: Role, name: &str, act: Act) {
+        ask(rig, role, name, Action::Click, None);
+        rig.frames(4);
+        assert_eq!(focused(rig), Act::Delete.label(), "the menu takes the keyboard, on its first entry");
+        rig.h.get_by_role_and_label(Role::MenuItem, act.label()).click_accesskit();
+        rig.frames(3);
+        assert!(rig.h.query_by_role(Role::MenuItem).is_none(), "the menu closes");
     }
 
     #[test]
@@ -1216,6 +1301,7 @@ mod tests {
         assert!(focused(&rig).starts_with("Playlist, "), "{}", focused(&rig));
         ask(&mut rig, Role::ListItem, &item, Action::Click, None);
         assert_eq!(rig.app().playlist.selected, vec![0]);
+        press(&mut rig, Modifiers::NONE, Key::Escape);
         // Moved and trimmed a cell (a beat) at a time; the start keeps what the clip plays in place.
         act(&mut rig, Role::ListItem, &item, Act::Later);
         assert_eq!((clip(&rig).start, clip(&rig).len), (480, 768));
@@ -1229,29 +1315,61 @@ mod tests {
         assert_eq!(clip(&rig).len, 864);
         act(&mut rig, Role::ListItem, &item, Act::Shorter);
         assert_eq!(clip(&rig).len, 768);
+        // The same by the edit menu its press opens, as a reader without custom actions does it.
+        through_menu(&mut rig, Role::ListItem, &item, Act::StartLater);
+        assert_eq!((clip(&rig).start, clip(&rig).len, clip(&rig).offset), (480, 672, 96));
+        through_menu(&mut rig, Role::ListItem, &item, Act::StartEarlier);
+        assert_eq!((clip(&rig).start, clip(&rig).len, clip(&rig).offset), (384, 768, 0));
+        // An id no action has asks nothing, and breaks nothing.
+        for id in [i32::MIN, 0, 99] {
+            ask(&mut rig, Role::ListItem, &item, Action::CustomAction, Some(ActionData::CustomAction(id)));
+            assert_eq!((clip(&rig).start, clip(&rig).len), (384, 768));
+        }
 
-        // Its fades and its gain are sliders.
+        // Its fades and its gain are sliders, whose steps are told as they are taken.
+        let fade_in = rig.h.get_by_role_and_label(Role::Slider, &format!("{item}, fade in")).accesskit_node().numeric_value_step();
+        assert_eq!(fade_in, Some(12.5), "a beat of a clip of eight");
         ask(&mut rig, Role::Slider, &format!("{item}, fade in"), Action::Increment, None);
         assert_eq!(clip(&rig).audio.fade_in, 96);
         ask(&mut rig, Role::Slider, &format!("{item}, fade out"), Action::SetValue, Some(ActionData::NumericValue(25.0)));
         assert_eq!(clip(&rig).audio.fade_out, 192);
         let gain = format!("{item}, gain");
-        assert_eq!(rig.h.get_by_role_and_label(Role::Slider, &gain).value().as_deref(), Some("+0.0 dB"));
-        ask(&mut rig, Role::Slider, &format!("{item}, gain"), Action::Decrement, None);
+        let told = rig.h.get_by_role_and_label(Role::Slider, &gain);
+        assert_eq!((told.value().as_deref(), told.accesskit_node().numeric_value_step()), (Some("+0.0 dB"), Some(f64::from(50.0_f32 / 72.0))));
+        ask(&mut rig, Role::Slider, &gain, Action::Decrement, None);
         assert_eq!(clip(&rig).audio.gain, -0.5);
-        assert_eq!(rig.h.get_by_role_and_label(Role::Slider, &format!("{item}, gain")).value().as_deref(), Some("-0.5 dB"));
+        assert_eq!(rig.h.get_by_role_and_label(Role::Slider, &gain).value().as_deref(), Some("-0.5 dB"));
+        // Delete on the focused gain sets it to 0 dB, and with the clip selected and the pointer
+        // over the playlist it deletes nothing.
+        ask(&mut rig, Role::Slider, &gain, Action::Focus, None);
+        assert_eq!(focused(&rig), gain);
+        rig.h.state_mut().playlist.selected = vec![0];
+        let over = rig.rect("playlist.grid").center();
+        rig.h.event(Event::PointerMoved(over));
+        press(&mut rig, Modifiers::NONE, Key::Delete);
+        assert_eq!((rig.app().session.project.clips.len(), clip(&rig).audio.gain), (2, 0.0));
+        press(&mut rig, Modifiers::NONE, Key::Escape);
 
         // A point of a curve: its level set and stepped, moved a cell, and deleted.
         let point = |rig: &Rig, j: usize| rig.app().session.project.automation[0].points[j];
-        let second = rig.app().session.project.automation[0].name.clone() + ", point 2 of 3";
+        let curve = rig.app().session.project.automation[0].name.clone();
+        let (second, last) = (format!("{curve}, point 2 of 3"), format!("{curve}, point 3 of 3"));
         assert_eq!(rig.h.get_by(|node| node.label().is_some_and(|label| label.starts_with(&second))).value().as_deref(), Some("80%"));
         ask(&mut rig, Role::Slider, &second, Action::SetValue, Some(ActionData::NumericValue(50.0)));
         assert!((point(&rig, 1).value - 0.5).abs() < 1e-6);
         ask(&mut rig, Role::Slider, &second, Action::Increment, None);
         assert!((point(&rig, 1).value - 0.51).abs() < 1e-6);
+        // Two steps asked in one frame are two steps.
+        let twice = [0, 1].map(|_| request(&rig, Role::Slider, &second, Action::Increment, None));
+        together(&mut rig, twice);
+        assert!((point(&rig, 1).value - 0.53).abs() < 1e-6, "{}", point(&rig, 1).value);
+        // The last point sits on the clip's right edge, and is told and set all the same.
+        assert_eq!(clip(&rig).len, 768);
+        ask(&mut rig, Role::Slider, &last, Action::SetValue, Some(ActionData::NumericValue(30.0)));
+        assert!((point(&rig, 2).value - 0.3).abs() < 1e-6);
         act(&mut rig, Role::Slider, &second, Act::Later);
         assert_eq!(point(&rig, 1).tick, 480);
-        act(&mut rig, Role::Slider, &second, Act::Delete);
+        through_menu(&mut rig, Role::Slider, &second, Act::Delete);
         assert_eq!(rig.app().session.project.automation[0].points.len(), 2);
 
         // The clip goes.
@@ -1259,22 +1377,31 @@ mod tests {
         let clips = &rig.app().session.project.clips;
         assert!(clips.len() == 1 && matches!(clips[0].source, loopcraft_project::ClipSource::Automation { .. }));
 
-        // A note: focused, selected, moved, lengthened, its velocity set from its stem, deleted.
+        // A note: focused, selected, moved, lengthened, its start moved with its end kept, its
+        // velocity set from its stem, deleted.
         rig.run("note.add", json!({"channel": 0, "start": 96, "key": 60, "len": 24, "vel": 0.8}));
         rig.run("view.pianoRoll", json!({"open": true}));
         rig.frames(3);
-        let note = |rig: &Rig| {
+        let notes = |rig: &Rig| {
             let project = &rig.app().session.project;
-            project.patterns[0].notes.get(&project.channels[0].id).and_then(|notes| notes.first()).cloned()
+            project.patterns[0].notes.get(&project.channels[0].id).cloned().unwrap_or_default()
         };
+        let note = |rig: &Rig| notes(rig).first().cloned();
         ask(&mut rig, Role::ListItem, "C5, bar 1", Action::Focus, None);
         assert_eq!(rig.app().piano.cursor, (96, 60));
         assert!(focused(&rig).starts_with("Piano roll, "), "{}", focused(&rig));
         ask(&mut rig, Role::ListItem, "C5, bar 1", Action::Click, None);
         assert_eq!(rig.app().piano.selected, vec![0]);
+        press(&mut rig, Modifiers::NONE, Key::Escape);
         act(&mut rig, Role::ListItem, "C5, bar 1", Act::Later);
         act(&mut rig, Role::ListItem, "C5, bar 1", Act::Longer);
         assert_eq!(note(&rig).map(|n| (n.start, n.len)), Some((120, 48)));
+        act(&mut rig, Role::ListItem, "C5, bar 1", Act::StartLater);
+        assert_eq!(note(&rig).map(|n| (n.start, n.len)), Some((144, 24)), "the end stays");
+        act(&mut rig, Role::ListItem, "C5, bar 1", Act::StartLater);
+        assert_eq!(note(&rig).map(|n| (n.start, n.len)), Some((144, 24)), "no shorter than a step");
+        through_menu(&mut rig, Role::ListItem, "C5, bar 1", Act::StartEarlier);
+        assert_eq!(note(&rig).map(|n| (n.start, n.len)), Some((120, 48)), "the end stays");
         act(&mut rig, Role::ListItem, "C5, bar 1", Act::Shorter);
         act(&mut rig, Role::ListItem, "C5, bar 1", Act::Shorter);
         assert_eq!(note(&rig).map(|n| n.len), Some(24), "no shorter than a step");
@@ -1284,6 +1411,31 @@ mod tests {
         assert!(note(&rig).is_some_and(|n| (n.vel - 0.5).abs() < 1e-6));
         act(&mut rig, Role::ListItem, "C5, bar 1", Act::Delete);
         assert_eq!(note(&rig), None);
+
+        // A stem in sight is told when its note is scrolled out of the grid, above or below.
+        rig.run("note.add", json!({"channel": 0, "start": 0, "key": 120, "len": 24, "vel": 0.8}));
+        rig.frames(3);
+        let high = format!("{}, bar 1 step 1", crate::piano::key_name(120));
+        assert!(rig.h.query_by(|node| node.role() == Role::ListItem && node.label().is_some_and(|label| label.starts_with(&high))).is_none());
+        ask(&mut rig, Role::Slider, &high, Action::SetValue, Some(ActionData::NumericValue(25.0)));
+        assert!(note(&rig).is_some_and(|n| (n.vel - 0.25).abs() < 1e-6));
+        rig.run("note.remove", json!({"channel": 0, "index": 0}));
+
+        // Requests sent together each reach the note they were sent to: deleting the first two of
+        // three leaves the third, and two steps of a stem are two steps.
+        for (start, key) in [(0, 60), (96, 62), (192, 64)] {
+            rig.run("note.add", json!({"channel": 0, "start": start, "key": key, "len": 24, "vel": 0.5}));
+        }
+        rig.frames(3);
+        let (first, second) = (notes(&rig)[0].clone(), notes(&rig)[1].clone());
+        let named = |n: &loopcraft_project::Note| format!("{}, {}", crate::piano::key_name(n.key), place(n.start, n.len, 384));
+        let both = [&first, &second].map(|n| request(&rig, Role::ListItem, &named(n), Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id()))));
+        together(&mut rig, both);
+        assert_eq!(notes(&rig).iter().map(|n| (n.start, n.key)).collect::<Vec<_>>(), [(192, 64)]);
+        let stem = format!("{}, velocity", named(&notes(&rig)[0]));
+        let twice = [0, 1].map(|_| request(&rig, Role::Slider, &stem, Action::Increment, None));
+        together(&mut rig, twice);
+        assert!(note(&rig).is_some_and(|n| (n.vel - 0.52).abs() < 1e-6), "{:?}", note(&rig));
     }
 
     #[test]
