@@ -98,6 +98,12 @@ impl Nudge {
     pub fn steps(self) -> Option<f32> {
         self.pixels().map(|pixels| pixels / STEP)
     }
+
+    /// A move by so many hundredths of a slider's travel, as assistive technology asks one
+    /// ([`Asked::By`]).
+    pub fn hundredths(by: f32) -> Nudge {
+        Nudge::By(by / 100.0 * TRAVEL)
+    }
 }
 
 /// A tool window or an open menu, and the control that had the keyboard when it opened.
@@ -196,8 +202,9 @@ pub struct Focus {
     /// The control it was last on: Tab with nothing focused goes back there.
     last: Option<Id>,
     /// What this frame's keys (or assistive technology) ask of which slider.
-    /// (The keys' come first; then each of assistive technology's, in the order it asked.)
-    nudge: Vec<(accesskit::NodeId, Nudge)>,
+    /// (The keys' come first, marked as theirs; then each of assistive technology's, in the
+    /// order it asked.)
+    nudge: Vec<(accesskit::NodeId, Nudge, bool)>,
     /// Panels begun so far this frame, how many the last frame had, and the one the focus is in.
     panels: usize,
     panels_last: usize,
@@ -267,7 +274,7 @@ fn popup() -> Id {
 
 /// What the events of a frame ask of sliders: the keys of the one that has the keyboard, then
 /// each request from assistive technology, which names its own.
-fn asked(input: &egui::InputState, at: Option<Id>, sideways: bool) -> Vec<(accesskit::NodeId, Nudge)> {
+fn asked(input: &egui::InputState, at: Option<Id>, sideways: bool) -> Vec<(accesskit::NodeId, Nudge, bool)> {
     let (mut by, mut set, mut requests) = (0.0, None, Vec::new());
     for event in &input.events {
         match event {
@@ -299,12 +306,12 @@ fn asked(input: &egui::InputState, at: Option<Id>, sideways: bool) -> Vec<(acces
                     (Action::SetValue, Some(ActionData::NumericValue(value))) => Nudge::To(*value as f32 / 100.0),
                     _ => continue,
                 };
-                requests.push((request.target_node, nudge));
+                requests.push((request.target_node, nudge, false));
             }
             _ => {}
         }
     }
-    let keys = at.zip(set.or((by != 0.0).then_some(Nudge::By(by)))).map(|(at, nudge)| (at.accesskit_id(), nudge));
+    let keys = at.zip(set.or((by != 0.0).then_some(Nudge::By(by)))).map(|(at, nudge)| (at.accesskit_id(), nudge, true));
     keys.into_iter().chain(requests).collect()
 }
 
@@ -727,7 +734,8 @@ impl Focus {
     /// What is asked of the slider behind `resp` this frame. While it has the keyboard the arrows
     /// are its own: they do not move the focus.
     pub fn nudge(&self, ui: &Ui, resp: &Response) -> Option<Nudge> {
-        let nudge = self.nudges(resp).next();
+        let node = resp.id.accesskit_id();
+        let nudge = self.nudge.iter().find(|(at, ..)| *at == node).map(|(_, nudge, _)| *nudge);
         if self.at == Some(resp.id) {
             let arrows = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
             ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, arrows));
@@ -758,12 +766,11 @@ impl Focus {
         self.enter_menu = 3;
     }
 
-    /// Everything asked of the slider behind `resp` this frame, in order: a slider whose value
-    /// moves by steps of its own takes each (two steps asked together are two steps). Call
-    /// [`Focus::nudge`] for it as well: that keeps its keys its own.
-    pub fn nudges(&self, resp: &Response) -> impl Iterator<Item = Nudge> + '_ {
+    /// What this frame's keys alone ask of the slider behind `resp`. Call [`Focus::nudge`] for it
+    /// as well: that keeps its keys its own.
+    pub fn keyed(&self, resp: &Response) -> Option<Nudge> {
         let node = resp.id.accesskit_id();
-        self.nudge.iter().filter(move |(at, _)| *at == node).map(|(_, nudge)| *nudge)
+        self.nudge.iter().find(|(at, _, keys)| *keys && *at == node).map(|(_, nudge, _)| *nudge)
     }
 
     /// Puts the focus on the first control of the next panel (the previous one, going `back`).
@@ -1063,6 +1070,20 @@ pub fn requests(ui: &Ui) -> Vec<(accesskit::NodeId, Asked)> {
         };
         input.events.iter().filter_map(told).collect()
     })
+}
+
+/// Where the control `id` was drawn last frame (nothing, if it was not).
+pub(crate) fn drawn(app: &LoopcraftApp, id: &str) -> Rect {
+    app.last_widgets.iter().rev().find(|(widget, _)| widget == id).map_or(Rect::NOTHING, |(_, rect)| *rect)
+}
+
+/// A selection of places in a list from which those at `removed` (in order) have gone: what is
+/// left of it, at its places now.
+pub fn renumber(selected: &mut Vec<usize>, removed: &[usize]) {
+    selected.retain(|at| removed.binary_search(at).is_err());
+    for at in selected.iter_mut() {
+        *at -= removed.partition_point(|gone| gone < at);
+    }
 }
 
 /// Which of `count` things drawn on a canvas, whose node ids `id` gives, `target` is: its own
@@ -1400,7 +1421,10 @@ mod tests {
             assert_eq!((clip(&rig).start, clip(&rig).len), (384, 768));
         }
 
-        // Its fades and its gain are sliders, whose steps are told as they are taken.
+        // Its fades and its gain are sliders named by the clip and its place, whose steps are told
+        // as they are taken.
+        let item = format!("{item}, {}", place(384, 768, 384));
+        assert_eq!(item, "Sampler, track 1, bar 2 step 1, 2 bars");
         let fade_in = rig.h.get_by_role_and_label(Role::Slider, &format!("{item}, fade in")).accesskit_node().numeric_value_step();
         assert_eq!(fade_in, Some(12.5), "a beat of a clip of eight");
         ask(&mut rig, Role::Slider, &format!("{item}, fade in"), Action::Increment, None);
@@ -1428,6 +1452,8 @@ mod tests {
         assert_eq!((rig.app().session.project.clips.len(), clip(&rig).audio.gain, clip(&rig).audio.fade_in), (2, 0.0, 192));
         press(&mut rig, Modifiers::NONE, Key::Escape);
 
+        let item = "Sampler, track 1".to_string();
+
         // A point of a curve: its level set and stepped, moved a cell, and deleted.
         let point = |rig: &Rig, j: usize| rig.app().session.project.automation[0].points[j];
         let curve = rig.app().session.project.automation[0].name.clone();
@@ -1449,6 +1475,22 @@ mod tests {
         assert_eq!(point(&rig, 1).tick, 480);
         through_menu(&mut rig, Role::Slider, &second, Act::Delete);
         assert_eq!(rig.app().session.project.automation[0].points.len(), 2);
+        // A point the pointer adds before another in the frame a screen reader deletes that one
+        // takes nothing with it: the point asked of goes, the one added stays.
+        let ticks = |rig: &Rig| rig.app().session.project.automation[0].points.iter().map(|p| p.tick).collect::<Vec<_>>();
+        assert_eq!(ticks(&rig), [0, 768]);
+        let middle = rig.rect("playlist.clip1").center();
+        let gone = request(&rig, Role::Slider, &format!("{curve}, point 2 of 2"), Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
+        let button = |pressed| Event::PointerButton { pos: middle, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        together(&mut rig, [Event::PointerMoved(middle), gone, button(true), button(false)]);
+        rig.h.event(Event::PointerGone);
+        rig.frames(10);
+        let now = ticks(&rig);
+        assert!(now.len() == 2 && now[0] == 0 && now[1] > 0 && now[1] < 768, "{now:?}");
+        rig.run("automation.removePoint", json!({"automation": 0, "index": 1}));
+        rig.run("automation.point", json!({"automation": 0, "tick": 768, "value": 0.3}));
+        rig.frames(3);
+        assert_eq!(ticks(&rig), [0, 768]);
 
         // The clip goes.
         act(&mut rig, Role::ListItem, &item, Act::Delete);
@@ -1463,19 +1505,62 @@ mod tests {
         }
         rig.frames(3);
         let gains = |rig: &Rig| rig.app().session.project.clips.iter().skip(1).map(|c| (c.track, c.audio.gain)).collect::<Vec<_>>();
+        let gain_of = |track: usize| format!("Sampler, track {track}, {}, gain", place(384, 768, 384));
         ask(&mut rig, Role::ListItem, "Sampler, track 3", Action::Focus, None);
         rig.h.state_mut().playlist.selected = vec![1];
-        let step = request(&rig, Role::Slider, "Sampler, track 4, gain", Action::Increment, None);
+        let step = request(&rig, Role::Slider, &gain_of(4), Action::Increment, None);
         together(&mut rig, [key(true), step, key(false)]);
         assert_eq!(gains(&rig), [(3, 0.5), (4, 0.0)], "the grid's Delete took the first");
         press(&mut rig, Modifiers::NONE, Key::Escape);
         let gone = request(&rig, Role::ListItem, "Sampler, track 4", Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
-        let step = request(&rig, Role::Slider, "Sampler, track 5, gain", Action::Increment, None);
+        let step = request(&rig, Role::Slider, &gain_of(5), Action::Increment, None);
         together(&mut rig, [gone, step]);
         assert_eq!(gains(&rig), [(4, 0.5)]);
-        let twice = [0, 1].map(|_| request(&rig, Role::Slider, "Sampler, track 5, gain", Action::Increment, None));
+        let twice = [0, 1].map(|_| request(&rig, Role::Slider, &gain_of(5), Action::Increment, None));
         together(&mut rig, twice);
         assert_eq!(gains(&rig), [(4, 1.5)]);
+        rig.run("playlist.removeClips", json!({"clips": [1]}));
+
+        // The same with copies that are equal in every way: the grid's Delete takes the selected
+        // one while a step goes to the other; a screen reader deletes one while stepping another
+        // twice. Each request reaches the copy it was sent to, never one that looks the same.
+        let copies = |rig: &Rig, n: usize| {
+            let mut out = Vec::new();
+            for node in rig.h.query_all_by(|node| node.role() == Role::Slider && node.label().is_some_and(|label| label == gain_of(7))) {
+                out.push(node.accesskit_node().locate());
+            }
+            assert_eq!(out.len(), n);
+            out
+        };
+        let sent = |(target_node, target_tree), action, data| Event::AccessKitActionRequest(ActionRequest { action, target_node, target_tree, data });
+        for _ in 0..2 {
+            rig.run("playlist.addClip", json!({"audio": channel, "track": 6, "start": 384, "len": 768}));
+        }
+        rig.frames(3);
+        assert_eq!(rig.app().session.project.clips[1], rig.app().session.project.clips[2]);
+        let item_of = |rig: &Rig| {
+            let node =
+                rig.h.query_all_by(|node| node.role() == Role::ListItem && node.label().is_some_and(|label| label.starts_with("Sampler, track 7"))).next();
+            node.map(|node| node.accesskit_node().locate()).unwrap()
+        };
+        rig.h.event(sent(item_of(&rig), Action::Focus, None));
+        rig.frames(3);
+        rig.h.state_mut().playlist.selected = vec![1];
+        let step = sent(copies(&rig, 2)[1], Action::Increment, None);
+        together(&mut rig, [key(true), step, key(false)]);
+        assert_eq!(gains(&rig), [(6, 0.5)], "the step reached the copy that stays");
+        press(&mut rig, Modifiers::NONE, Key::Escape);
+        rig.run("playlist.removeClips", json!({"clips": [1]}));
+        for _ in 0..3 {
+            rig.run("playlist.addClip", json!({"audio": channel, "track": 6, "start": 384, "len": 768}));
+        }
+        rig.frames(3);
+        let [_, _, third] = <[_; 3]>::try_from(copies(&rig, 3)).unwrap();
+        let gone = sent(item_of(&rig), Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
+        together(&mut rig, [gone, sent(third, Action::Increment, None), sent(third, Action::Increment, None)]);
+        assert_eq!(gains(&rig), [(6, 0.0), (6, 1.0)], "two steps of the third, the first gone");
+        rig.run("playlist.removeClips", json!({"clips": [1, 2]}));
+        rig.run("playlist.addClip", json!({"audio": channel, "track": 4, "start": 384, "len": 768}));
 
         // A grouped clip moves with its group, which keeps its spacing.
         rig.run("playlist.addClip", json!({"audio": channel, "track": 1, "start": 0, "len": 384}));
@@ -1558,6 +1643,23 @@ mod tests {
         let twice = [0, 1].map(|_| request(&rig, Role::Slider, &stem, Action::Increment, None));
         together(&mut rig, twice);
         assert!(note(&rig).is_some_and(|n| (n.vel - 0.52).abs() < 1e-6), "{:?}", note(&rig));
+
+        // The grid's Delete key takes the selected note while a screen reader deletes another and
+        // steps the stem of a third, in one frame: of A, B and C, C stays, its velocity stepped.
+        rig.run("note.remove", json!({"channel": 0, "index": 0}));
+        for (start, key) in [(0, 60), (96, 62), (192, 64)] {
+            rig.run("note.add", json!({"channel": 0, "start": start, "key": key, "len": 24, "vel": 0.5}));
+        }
+        rig.frames(3);
+        let all = notes(&rig);
+        ask(&mut rig, Role::ListItem, &named(&all[0]), Action::Focus, None);
+        rig.h.state_mut().piano.selected = vec![0];
+        let gone = request(&rig, Role::ListItem, &named(&all[1]), Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
+        let step = request(&rig, Role::Slider, &format!("{}, velocity", named(&all[2])), Action::Increment, None);
+        together(&mut rig, [key(true), gone, step, key(false)]);
+        let left = notes(&rig);
+        assert_eq!(left.iter().map(|n| (n.start, n.key)).collect::<Vec<_>>(), [(192, 64)]);
+        assert!((left[0].vel - 0.51).abs() < 1e-6, "{:?}", left[0]);
 
         // A note's menu, opened in the frame a note before it goes, closes: it never acts on the
         // note that takes its place in the list.

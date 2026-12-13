@@ -340,8 +340,8 @@ What only a drag moves is told as a slider:
 - in the piano roll, each note's stem in sight in the lane under the grid ("C5, bar 1 step 5,
   1 steps, velocity, 80%"), for whichever value the lane shows (velocity, pan or fine pitch), also
   when the note itself is scrolled above or below the grid;
-- in the playlist, an audio clip's fade in and fade out ("Kick, track 1, fade in, slider,
-  2 steps") and gain ("+0.0 dB"), which also take the arrow keys when they have the keyboard: a
+- in the playlist, an audio clip's fade in and fade out ("Kick, track 1, bar 2 step 1,
+  2 bars, fade in, slider, 2 steps") and gain ("+0.0 dB"), which also take the arrow keys when they have the keyboard: a
   press is a grid step of fade or half a decibel; <kbd>Home</kbd>, <kbd>End</kbd> and
   <kbd>Delete</kbd> go to the ends and to no fade or 0 dB (and delete nothing else);
 - each point of an automation clip's curve in sight ("Tempo, point 2 of 3, bar 2 beat 1, 80%"):

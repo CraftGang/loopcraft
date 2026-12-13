@@ -129,6 +129,9 @@ pub(crate) struct View {
     pub(crate) overview: overview::State,
     /// When the wheel last turned a track's height, and the part of a notch it has turned since.
     wheel: (f64, f32),
+    /// The revision of the project the clips, points and handles told to a screen reader were
+    /// drawn from: their nodes name them by their places in it ([`screen_reader`]).
+    told: Option<u64>,
 }
 
 impl Default for View {
@@ -148,6 +151,7 @@ impl Default for View {
             gain_grab: 0.0,
             cursor: (0, 0),
             anchor: None,
+            told: None,
             tempo: tempolane::State::default(),
             markers: markerlane::State::default(),
             overview: overview::State::default(),
@@ -424,25 +428,224 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
     });
 }
 
-/// Where clip `i` of `project` (the frame's own copy, by whose indexes the clips were drawn and
-/// told to a screen reader) is in the project as it is now: at the same place while the
-/// arrangement is the same and no clip has come or gone (an edit of its own keeps it there),
-/// else wherever the one clip equal to it is. None when it is gone, or cannot be told apart.
-fn now_at(app: &LoopcraftApp, project: &Project, i: usize) -> Option<usize> {
-    let live = &app.session.project;
-    if live.arrangement == project.arrangement && live.clips.len() == project.clips.len() {
-        return (i < live.clips.len()).then_some(i);
+/// What a screen reader asks of the clips the playlist told it of, of the points of their curves
+/// and of the clips' fade and gain handles: answered first thing in the frame, before the keys,
+/// the ruler or the pointer have changed anything, by the same commands the pointer uses, a cell
+/// of the grid at a time. The nodes name what they tell of by its place in the project they were
+/// drawn from: while the project is still that one, those places hold; once anything else has
+/// changed it, a request could reach something else, and none is answered (the reader sees the
+/// list as it is now in the next frame). Each edit reads its target as it is by then, and what is
+/// deleted goes last, so that several requests in one frame each reach the one they were sent to.
+fn screen_reader(app: &mut LoopcraftApp, ui: &Ui) {
+    let asks = focus::requests(ui);
+    if asks.is_empty() || app.playlist.told != Some(app.session.revision) {
+        return;
     }
-    let was = project.clips.get(i)?;
-    let mut same = live.clips.iter().enumerate().filter(|(_, c)| *c == was).map(|(at, _)| at);
-    match (same.next(), same.next()) {
-        (Some(at), None) => Some(at),
-        _ => None,
+    let cell = grid_step(app);
+    let mut doomed = Doomed::default();
+    for (target, asked) in asks {
+        asked_of(app, ui, target, asked, cell, &mut doomed);
+    }
+    doomed.bury(app);
+}
+
+/// The step a screen reader's edits take: a cell of the snap grid, a beat when snap is off.
+fn grid_step(app: &LoopcraftApp) -> u32 {
+    let (beat, bar) = (app.session.project.beat_ticks(), app.session.project.bar_ticks());
+    match app.snap_grid(beat, bar) {
+        1 => beat,
+        cell => cell,
+    }
+}
+
+/// What a screen reader's requests deleted, done once every request has found its target.
+#[derive(Default)]
+struct Doomed {
+    clips: Vec<usize>,
+    /// (automation clip, point)
+    points: Vec<(usize, usize)>,
+}
+
+impl Doomed {
+    fn bury(mut self, app: &mut LoopcraftApp) {
+        self.clips.sort_unstable();
+        self.clips.dedup();
+        if !self.clips.is_empty() && app.exec("playlist.removeClips", json!({"clips": self.clips})).is_some() {
+            // The selection keeps the clips that stay, at their places now.
+            focus::renumber(&mut app.playlist.selected, &self.clips);
+            app.playlist.held.keep(&app.session.project);
+        }
+        // From the last back, so that each index still names its point.
+        self.points.sort_unstable_by(|a, b| b.cmp(a));
+        self.points.dedup();
+        for (automation, index) in self.points {
+            app.exec("automation.removePoint", json!({"automation": automation, "index": index}));
+        }
+    }
+}
+
+/// What the node of a clip or a point names in the project as it is: the clip, or the point with
+/// the clip it is drawn in (an edit menu stays open only while that holds).
+fn named(app: &LoopcraftApp, node: egui::Id) -> Option<Value> {
+    let clips = &app.session.project.clips;
+    if let Some(clip) = (0..clips.len()).find(|i| egui::Id::new(("playlist.clip", *i)) == node) {
+        return Some(json!({"clip": clips.get(clip)?}));
+    }
+    clips.iter().enumerate().find_map(|(i, c)| {
+        let ClipSource::Automation { index } = c.source else { return None };
+        let points = &app.session.project.automation.get(index)?.points;
+        let j = (0..points.len()).find(|j| egui::Id::new(("playlist.point", i, *j)) == node)?;
+        Some(json!({"clip": c, "point": points.get(j)?}))
+    })
+}
+
+/// Does what a screen reader asks of the node `target` (a clip, its edit button, a point, a fade
+/// or gain handle), in the project as it is, whose places the node's are; `cell` is the step.
+fn asked_of(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, asked: focus::Asked, cell: u32, doomed: &mut Doomed) {
+    let grid = egui::Id::new("playlist.grid");
+    let clips = app.session.project.clips.len();
+    if let Some(i) = focus::which(target, clips, |i| egui::Id::new(("playlist.clip", i))) {
+        let Some(c) = app.session.project.clips.get(i).cloned() else { return };
+        // What it keeps of itself when its start or end is moved in: a cell, or all it has.
+        let least = cell.min(c.len).max(1);
+        let change = match asked {
+            focus::Asked::Focus => {
+                app.playlist.cursor = (c.start, c.track);
+                ui.memory_mut(|m| m.request_focus(grid));
+                None
+            }
+            // Pressed: selected (with its group), and its edit menu opens.
+            focus::Asked::Select => {
+                app.playlist.selected = loopcraft_engine::workspace::grouped(&app.session.project, vec![i]);
+                app.playlist.held.keep(&app.session.project);
+                let node = egui::Id::new(("playlist.clip", i));
+                let was = named(app, node).unwrap_or_default();
+                let at = focus::drawn(app, &format!("playlist.clip{i}"));
+                app.focus.act_on(grid, node, at, CLIP_ACTS, was, app.session.revision);
+                None
+            }
+            focus::Asked::Act(focus::Act::Delete) => {
+                doomed.clips.push(i);
+                None
+            }
+            // The whole of it moves with its group, as a drag moves them: no earlier than the
+            // start of the song for the first of them.
+            focus::Asked::Act(act @ (focus::Act::Earlier | focus::Act::Later)) => {
+                let live = &app.session.project;
+                let group = loopcraft_engine::workspace::grouped(live, vec![i]);
+                let first = group.iter().filter_map(|g| live.clips.get(*g)).map(|c| c.start).min().unwrap_or(c.start);
+                let by = if act == focus::Act::Earlier { -i64::from(cell.min(first)) } else { i64::from(cell) };
+                if by != 0 {
+                    app.clip_command("playlist.moveClips", json!({"clips": group, "dstart": by, "dtrack": 0}));
+                }
+                None
+            }
+            // The start gives up or takes back what the clip plays, which stays where it is: no
+            // earlier than the start of its source.
+            focus::Asked::Act(act @ (focus::Act::StartEarlier | focus::Act::StartLater)) => {
+                let to = if act == focus::Act::StartEarlier { c.start.saturating_sub(cell) } else { c.start.saturating_add(cell) };
+                let first = c.start.saturating_sub(c.offset);
+                let start = to.clamp(first, c.end().saturating_sub(least).max(first));
+                let offset = c.offset.saturating_add(start).saturating_sub(c.start);
+                (start != c.start).then(|| json!({"clip": i, "start": start, "len": c.end().saturating_sub(start), "offset": offset}))
+            }
+            focus::Asked::Act(focus::Act::Shorter) => Some(json!({"clip": i, "len": c.len.saturating_sub(cell).max(least)})),
+            focus::Asked::Act(focus::Act::Longer) => Some(json!({"clip": i, "len": c.len.saturating_add(cell)})),
+            focus::Asked::By(_) | focus::Asked::To(_) => None,
+        };
+        if let Some(params) = change {
+            app.clip_command("playlist.setClip", params);
+        }
+        return;
+    }
+    let point = (0..clips).find_map(|i| {
+        let ClipSource::Automation { index } = app.session.project.clips.get(i)?.source else { return None };
+        let points = app.session.project.automation.get(index)?.points.len();
+        focus::which(target, points, |j| egui::Id::new(("playlist.point", i, j))).map(|j| (i, index, j))
+    });
+    if let Some((clip, i, j)) = point {
+        let Some(point) = app.session.project.automation.get(i).and_then(|auto| auto.points.get(j)).copied() else { return };
+        let at = |tick: u32, value: f32| json!({"automation": i, "index": j, "tick": tick, "value": value});
+        match asked {
+            // Pressed: its edit menu opens.
+            focus::Asked::Select => {
+                let node = egui::Id::new(("playlist.point", clip, j));
+                let was = named(app, node).unwrap_or_default();
+                let at = focus::drawn(app, &format!("playlist.clip{clip}"));
+                app.focus.act_on(grid, node, at, POINT_ACTS, was, app.session.revision);
+            }
+            focus::Asked::By(by) => drop(app.exec("automation.point", at(point.tick, (point.value + by / 100.0).clamp(0.0, 1.0)))),
+            focus::Asked::To(to) => drop(app.exec("automation.point", at(point.tick, (to / 100.0).clamp(0.0, 1.0)))),
+            focus::Asked::Act(focus::Act::Earlier) => drop(app.exec("automation.point", at(point.tick.saturating_sub(cell), point.value))),
+            focus::Asked::Act(focus::Act::Later) => drop(app.exec("automation.point", at(point.tick.saturating_add(cell), point.value))),
+            focus::Asked::Act(focus::Act::Delete) => doomed.points.push((i, j)),
+            _ => {}
+        }
+        return;
+    }
+    // A fade or gain handle: each step asked is taken, from where the last left it.
+    for i in 0..clips {
+        for (name, handle) in [("fadeIn", Handle::Fade(false)), ("fadeOut", Handle::Fade(true)), ("gain", Handle::Gain)] {
+            let id = egui::Id::new(format!("playlist.clip{i}.{name}"));
+            if id.accesskit_id() != target {
+                continue;
+            }
+            let nudge = match asked {
+                focus::Asked::By(by) => focus::Nudge::hundredths(by),
+                focus::Asked::To(to) => focus::Nudge::To(to / 100.0),
+                _ => return,
+            };
+            handle.nudge(app, i, nudge, cell);
+            return;
+        }
+    }
+}
+
+/// A clip's handle that a screen reader or the keys turn as a slider.
+#[derive(Clone, Copy)]
+enum Handle {
+    /// The fade in, or the fade out: a step is a cell of the grid.
+    Fade(bool),
+    /// The gain: a step is half a decibel.
+    Gain,
+}
+
+impl Handle {
+    /// Turns it on clip `i` of the project as it is by `nudge`.
+    fn nudge(self, app: &mut LoopcraftApp, i: usize, nudge: focus::Nudge, cell: u32) {
+        let Some(c) = app.session.project.clips.get(i) else { return };
+        match self {
+            Handle::Fade(out) => {
+                let (fade, len) = (if out { c.audio.fade_out } else { c.audio.fade_in }, c.len.max(1));
+                let to = match nudge.steps() {
+                    Some(steps) => (fade as f32 + steps * cell as f32).round().clamp(0.0, len as f32),
+                    None => (nudge.of(fade as f32 / len as f32, 0.0) * len as f32).round(),
+                };
+                if to as u32 != fade {
+                    let mut params = json!({"clip": i});
+                    params[if out { "fade_out" } else { "fade_in" }] = json!(to as u32);
+                    app.clip_command("playlist.clipProps", params);
+                }
+            }
+            Handle::Gain => {
+                let (gain, (lo, hi)) = (c.audio.gain, CLIP_GAIN_DB);
+                let to = match nudge.steps() {
+                    Some(steps) => gain + steps * GAIN_STEP,
+                    None => lo + nudge.of((gain - lo) / (hi - lo), -lo / (hi - lo)) * (hi - lo),
+                };
+                let to = (to.clamp(lo, hi) * 10.0).round() / 10.0;
+                if to != gain {
+                    app.clip_command("playlist.clipProps", json!({"clip": i, "gain": to}));
+                }
+            }
+        }
     }
 }
 
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+    screen_reader(app, ui);
     let project = app.session.project.clone();
+    app.playlist.told = Some(app.session.revision);
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
     ui.allocate_rect(whole, Sense::hover());
@@ -821,18 +1024,20 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (mut gain_handles, mut fading): (Vec<(usize, Rect)>, Vec<usize>) = Default::default();
     // The clips a frozen track's audio stands for stay out of sight, and out of the pointer's way.
     let shown = |clip: &loopcraft_project::Clip| !clip.frozen_original();
+    // What a screen reader is told a clip is: its name, track and place, in the bars of the
+    // signature in force where it starts. Its handles' names begin with it.
+    let told = |clip: &loopcraft_project::Clip| {
+        let metre = bars.at(clip.start);
+        let place = focus::place(metre.bar_of(clip.start).saturating_mul(metre.len).saturating_add(metre.offset(clip.start)), clip.len, metre.len);
+        format!("{}, track {}, {place}", clip_name(&project, &clip.source).0, clip.track + 1)
+    };
     for (i, clip) in project.clips.iter().enumerate().filter(|(_, clip)| shown(clip)) {
         let cr = clip_rect(clip);
         if !cr.intersects(grid) {
             continue;
         }
         app.register(&format!("playlist.clip{i}"), cr.intersect(grid));
-        focus::item(app, ui, egui::Id::new(("playlist.clip", i)), cr.intersect(grid), CLIP_ACTS, || {
-            // In the bars of the signature in force where the clip starts.
-            let metre = bars.at(clip.start);
-            let place = focus::place(metre.bar_of(clip.start).saturating_mul(metre.len).saturating_add(metre.offset(clip.start)), clip.len, metre.len);
-            (format!("{}, track {}, {place}", clip_name(&project, &clip.source).0, clip.track + 1), app.playlist.selected.contains(&i))
-        });
+        focus::item(app, ui, egui::Id::new(("playlist.clip", i)), cr.intersect(grid), CLIP_ACTS, || (told(clip), app.playlist.selected.contains(&i)));
         let (mut name, rgb) = clip_name(&project, &clip.source);
         if clip.audio.gain != 0.0 {
             name = format!("{name}  {:+.1} dB", clip.audio.gain);
@@ -1120,117 +1325,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         g.rect_stroke(at, 2.0, Stroke::new(2.0, t::FOCUS()), StrokeKind::Inside);
         widgets::access(app, ui, resp.id, |node| node.set_value(format!("track {}, {}", track + 1, focus::beat_place(tick, project.beat_ticks(), bar))));
     }
-    // What a screen reader asks of the clips it lists and of the points of their curves, by their
-    // nodes or by the edit menu that pressing one opens: by the same commands the pointer uses, a
-    // cell of the grid at a time. The nodes name clips and points by where they were when the
-    // frame began; each edit finds its target where it is by then ([`now_at`]: the keys, the
-    // ruler or the pointer may have deleted clips before it this frame) and reads it as it is, and
-    // what is deleted goes last, so that every request reaches the one it was sent to, or none.
-    let mut asks = focus::requests(ui);
-    // What a clip's or a point's node names now, for its edit menu: the clip, or the point with
-    // the clip it is drawn in.
-    let named = |app: &LoopcraftApp, node: egui::Id| {
-        let clips = &app.session.project.clips;
-        if let Some(clip) = (0..clips.len()).find(|i| egui::Id::new(("playlist.clip", *i)) == node) {
-            return Some(json!({"clip": clips.get(clip)?}));
-        }
-        clips.iter().enumerate().find_map(|(i, c)| {
-            let ClipSource::Automation { index } = c.source else { return None };
-            let points = &app.session.project.automation.get(index)?.points;
-            let j = (0..points.len()).find(|j| egui::Id::new(("playlist.point", i, *j)) == node)?;
-            Some(json!({"clip": c, "point": points.get(j)?}))
-        })
-    };
-    asks.extend(focus::edit_menu(app, &resp, "playlist.acts", named).map(|(node, act)| (node.accesskit_id(), focus::Asked::Act(act))));
-    let (mut doomed_clips, mut doomed_points) = (Vec::new(), Vec::new());
-    for (target, asked) in asks {
-        let clips = project.clips.len();
-        if let Some(was) = focus::which(target, clips, |i| egui::Id::new(("playlist.clip", i))) {
-            let Some(i) = now_at(app, &project, was) else { continue };
-            let Some(c) = app.session.project.clips.get(i).cloned() else { continue };
-            // What it keeps of itself when its start or end is moved in: a cell, or all it has.
-            let least = cell.min(c.len).max(1);
-            let change = match asked {
-                focus::Asked::Focus => {
-                    app.playlist.cursor = (c.start, c.track);
-                    ui.memory_mut(|m| m.request_focus(resp.id));
-                    None
-                }
-                // Pressed: selected (with its group), and its edit menu opens (on its node, which
-                // names it only while it is where the frame drew it).
-                focus::Asked::Select => {
-                    app.playlist.selected = loopcraft_engine::workspace::grouped(&app.session.project, vec![i]);
-                    let node = egui::Id::new(("playlist.clip", i));
-                    if i == was {
-                        let named = named(app, node).unwrap_or_default();
-                        app.focus.act_on(resp.id, node, clip_rect(&c).intersect(grid), CLIP_ACTS, named, app.session.revision);
-                    }
-                    None
-                }
-                focus::Asked::Act(focus::Act::Delete) => {
-                    doomed_clips.push(was);
-                    None
-                }
-                // The whole of it moves with its group, as a drag moves them: no earlier than the
-                // start of the song for the first of them.
-                focus::Asked::Act(act @ (focus::Act::Earlier | focus::Act::Later)) => {
-                    let live = &app.session.project;
-                    let group = loopcraft_engine::workspace::grouped(live, vec![i]);
-                    let first = group.iter().filter_map(|g| live.clips.get(*g)).map(|c| c.start).min().unwrap_or(c.start);
-                    let by = if act == focus::Act::Earlier { -i64::from(cell.min(first)) } else { i64::from(cell) };
-                    if by != 0 {
-                        app.clip_command("playlist.moveClips", json!({"clips": group, "dstart": by, "dtrack": 0}));
-                    }
-                    None
-                }
-                // The start gives up or takes back what the clip plays, which stays where it is: no
-                // earlier than the start of its source.
-                focus::Asked::Act(act @ (focus::Act::StartEarlier | focus::Act::StartLater)) => {
-                    let to = if act == focus::Act::StartEarlier { c.start.saturating_sub(cell) } else { c.start.saturating_add(cell) };
-                    let first = c.start.saturating_sub(c.offset);
-                    let start = to.clamp(first, c.end().saturating_sub(least).max(first));
-                    let offset = c.offset.saturating_add(start).saturating_sub(c.start);
-                    (start != c.start).then(|| json!({"clip": i, "start": start, "len": c.end().saturating_sub(start), "offset": offset}))
-                }
-                focus::Asked::Act(focus::Act::Shorter) => Some(json!({"clip": i, "len": c.len.saturating_sub(cell).max(least)})),
-                focus::Asked::Act(focus::Act::Longer) => Some(json!({"clip": i, "len": c.len.saturating_add(cell)})),
-                focus::Asked::By(_) | focus::Asked::To(_) => None,
-            };
-            if let Some(params) = change {
-                app.clip_command("playlist.setClip", params);
-            }
-        } else if let Some((clip, i, j)) = (0..clips).find_map(|i| {
-            let ClipSource::Automation { index } = project.clips.get(i)?.source else { return None };
-            let points = project.automation.get(index)?.points.len();
-            focus::which(target, points, |j| egui::Id::new(("playlist.point", i, j))).map(|j| (i, index, j))
-        }) {
-            // The clip it is drawn in is still there, and still draws that curve.
-            let live = now_at(app, &project, clip).and_then(|at| app.session.project.clips.get(at));
-            if live.is_none_or(|c| c.source != ClipSource::Automation { index: i }) {
-                continue;
-            }
-            let Some(point) = app.session.project.automation.get(i).and_then(|auto| auto.points.get(j)).copied() else { continue };
-            let at = |tick: u32, value: f32| json!({"automation": i, "index": j, "tick": tick, "value": value});
-            match asked {
-                // Pressed: its edit menu opens.
-                focus::Asked::Select => {
-                    if let Some(c) = project.clips.get(clip) {
-                        let dot = Rect::from_center_size(curve_of(c, clip_rect(c)).pos(&point), vec2(2.0 * HANDLE, 2.0 * HANDLE));
-                        let node = egui::Id::new(("playlist.point", clip, j));
-                        if now_at(app, &project, clip) == Some(clip) {
-                            let named = named(app, node).unwrap_or_default();
-                            app.focus.act_on(resp.id, node, dot.intersect(grid), POINT_ACTS, named, app.session.revision);
-                        }
-                    }
-                }
-                focus::Asked::By(by) => drop(app.exec("automation.point", at(point.tick, (point.value + by / 100.0).clamp(0.0, 1.0)))),
-                focus::Asked::To(to) => drop(app.exec("automation.point", at(point.tick, (to / 100.0).clamp(0.0, 1.0)))),
-                focus::Asked::Act(focus::Act::Earlier) => drop(app.exec("automation.point", at(point.tick.saturating_sub(cell), point.value))),
-                focus::Asked::Act(focus::Act::Later) => drop(app.exec("automation.point", at(point.tick.saturating_add(cell), point.value))),
-                focus::Asked::Act(focus::Act::Delete) => doomed_points.push((i, j)),
-                _ => {}
-            }
-        }
+    // The edit menu a screen reader opened on a clip or a point: what is chosen in it is done at
+    // once (the menu is open only while the project is as it was when it opened, so its node
+    // still names what it was opened on).
+    if let Some((node, act)) = focus::edit_menu(app, &resp, "playlist.acts", named) {
+        let mut doomed = Doomed::default();
+        asked_of(app, ui, node.accesskit_id(), focus::Asked::Act(act), cell, &mut doomed);
+        doomed.bury(app);
     }
     let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| shown(c) && clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
     // An automation clip is drawn in, not moved about: under the pencil the hint says how.
@@ -1519,23 +1620,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             focus::slider(node, at, Some(if fade == 0 { "none".to_string() } else { focus::length(fade, bar) }));
             // A step is a cell of the grid, in hundredths of the clip.
             node.set_numeric_value_step(f64::from(100.0 * cell as f32 / len as f32));
-            node.set_label(format!("{}, track {}, {}", clip_name(&project, &c.source).0, c.track + 1, if out { "fade out" } else { "fade in" }));
+            node.set_label(format!("{}, {}", told(c), if out { "fade out" } else { "fade in" }));
         });
-        // Each step asked is taken, from where the last left the fade, on the clip wherever it is
-        // now ([`now_at`]).
-        app.focus.nudge(ui, &resp);
-        let asked: Vec<_> = app.focus.nudges(&resp).collect();
-        let Some(i) = now_at(app, &project, i).filter(|_| !asked.is_empty()) else { continue };
-        for nudge in asked {
-            let Some(c) = app.session.project.clips.get(i) else { break };
-            let (fade, len) = (if out { c.audio.fade_out } else { c.audio.fade_in }, c.len.max(1));
-            let to = match nudge.steps() {
-                Some(steps) => (fade as f32 + steps * cell as f32).round().clamp(0.0, len as f32),
-                None => (nudge.of(fade as f32 / len as f32, 0.0) * len as f32).round(),
-            };
-            if to as u32 != fade {
-                app.clip_command("playlist.clipProps", json!({"clip": i, param: to as u32}));
-            }
+        // The keys turn it while it has the keyboard (and no edit this frame has moved the clips
+        // about); a screen reader's steps were taken first thing in the frame.
+        if let Some(nudge) = app.focus.nudge(ui, &resp).and(app.focus.keyed(&resp)).filter(|_| app.playlist.told == Some(app.session.revision)) {
+            Handle::Fade(out).nudge(app, i, nudge, cell);
         }
     }
     for (i, handle) in gain_handles {
@@ -1550,24 +1640,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 focus::slider(node, at, Some(format!("{gain:+.1} dB")));
                 // A step is half a decibel, in hundredths of the range.
                 node.set_numeric_value_step(f64::from(100.0 * GAIN_STEP / (hi - lo)));
-                node.set_label(format!("{}, track {}, gain", clip_name(&project, &c.source).0, c.track + 1));
+                node.set_label(format!("{}, gain", told(c)));
             });
-            // Each step asked is taken, from where the last left the gain, on the clip wherever it
-            // is now ([`now_at`]).
-            app.focus.nudge(ui, &resp);
-            let asked: Vec<_> = app.focus.nudges(&resp).collect();
-            let at = now_at(app, &project, i).filter(|_| !asked.is_empty());
-            for nudge in asked {
-                let Some(i) = at else { break };
-                let Some(gain) = app.session.project.clips.get(i).map(|c| c.audio.gain) else { break };
-                let to = match nudge.steps() {
-                    Some(steps) => gain + steps * GAIN_STEP,
-                    None => lo + nudge.of((gain - lo) / (hi - lo), -lo / (hi - lo)) * (hi - lo),
-                };
-                let to = (to.clamp(lo, hi) * 10.0).round() / 10.0;
-                if to != gain {
-                    app.clip_command("playlist.clipProps", json!({"clip": i, "gain": to}));
-                }
+            // The keys turn it, as the fades.
+            if let Some(nudge) = app.focus.nudge(ui, &resp).and(app.focus.keyed(&resp)).filter(|_| app.playlist.told == Some(app.session.revision)) {
+                Handle::Gain.nudge(app, i, nudge, cell);
             }
         }
         let Some(gain) = project.clips.get(i).map(|c| c.audio.gain).filter(|_| resp.hovered() || resp.dragged() || resp.double_clicked()) else { continue };
@@ -1589,21 +1666,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if to.clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1) != gain {
             app.clip_command("playlist.clipProps", json!({"clip": i, "gain": to, "drag": app.drag_key("gain")}));
         }
-    }
-    // What a screen reader deleted goes now, after everything else this frame has done to the
-    // clips by the indexes they had when it began (their fade and gain handles too).
-    let mut doomed_clips: Vec<usize> = doomed_clips.into_iter().filter_map(|i| now_at(app, &project, i)).collect();
-    doomed_clips.sort_unstable();
-    doomed_clips.dedup();
-    if !doomed_clips.is_empty() {
-        app.playlist.selected.clear();
-        app.exec("playlist.removeClips", json!({"clips": doomed_clips}));
-    }
-    // From the last back, so that each index still names its point.
-    doomed_points.sort_unstable_by(|a, b| b.cmp(a));
-    doomed_points.dedup();
-    for (automation, index) in doomed_points {
-        app.exec("automation.removePoint", json!({"automation": automation, "index": index}));
     }
     let open = if opened.is_some() || point_menu.is_some() {
         (app.playlist.menu, app.curves.menu) = (opened, point_menu);
