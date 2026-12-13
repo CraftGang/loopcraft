@@ -172,6 +172,10 @@ pub(crate) struct View {
     /// A screen reader deleted every selected note this frame: the keys that act on the selection
     /// act on nothing, rather than on what is under the cursor.
     emptied: bool,
+    /// The name the notes and stems told to a screen reader go by this time
+    /// ([`focus::same_places`]), and the notes (with their channel and pattern) it was given for.
+    places: u64,
+    placed: Option<(std::sync::Arc<Project>, usize, usize)>,
 }
 
 impl Default for View {
@@ -193,6 +197,8 @@ impl Default for View {
             anchor: None,
             told: None,
             emptied: false,
+            places: 0,
+            placed: None,
         }
     }
 }
@@ -520,6 +526,16 @@ fn tool_step(app: &LoopcraftApp) -> u32 {
     }
 }
 
+/// The node of note `i` as a screen reader is told of it.
+fn note_node(app: &LoopcraftApp, i: usize) -> egui::Id {
+    egui::Id::new(("piano.note", app.piano.places, i))
+}
+
+/// The node of the stem of note `i` in the lane `lane`.
+fn stem_node(app: &LoopcraftApp, lane: Lane, i: usize) -> egui::Id {
+    egui::Id::new(("piano.stem", app.piano.places, lane, i))
+}
+
 /// The notes of the channel the roll shows, in the pattern it shows, in the project as it is.
 fn live_notes(app: &LoopcraftApp) -> Option<&Vec<Note>> {
     let project = &app.session.project;
@@ -531,7 +547,7 @@ fn live_notes(app: &LoopcraftApp) -> Option<&Vec<Note>> {
 /// (an edit menu stays open only while that holds).
 fn named(app: &LoopcraftApp, node: egui::Id) -> Option<Value> {
     let notes = live_notes(app)?;
-    let i = (0..notes.len()).find(|i| egui::Id::new(("piano.note", *i)) == node)?;
+    let i = (0..notes.len()).find(|i| note_node(app, *i) == node)?;
     let channel = app.session.project.channels.get(app.session.channel)?.id;
     Some(json!({"channel": channel, "pattern": app.session.pattern, "note": notes.get(i)?}))
 }
@@ -562,7 +578,7 @@ fn note_asked(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, 
     let (channel, grid) = (app.session.channel, egui::Id::new("piano.grid"));
     let count = live_notes(app).map_or(0, Vec::len);
     let note = |app: &LoopcraftApp, i: usize| live_notes(app).and_then(|notes| notes.get(i)).cloned();
-    if let Some(i) = focus::which(target, count, |i| egui::Id::new(("piano.note", i))) {
+    if let Some(i) = focus::which(target, count, |i| note_node(app, i)) {
         let Some(n) = note(app, i) else { return };
         let set = |what: &[(&str, u32)]| {
             let mut params = json!({"channel": channel, "index": i});
@@ -584,7 +600,7 @@ fn note_asked(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, 
             focus::Asked::Select => {
                 app.piano.selected = vec![i];
                 app.piano.held.keep(&app.session.project);
-                let node = egui::Id::new(("piano.note", i));
+                let node = note_node(app, i);
                 let was = named(app, node).unwrap_or_default();
                 let at = focus::drawn(app, &format!("piano.note{i}"));
                 app.focus.act_on(grid, node, at, NOTE_ACTS, was, app.session.revision);
@@ -604,7 +620,7 @@ fn note_asked(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, 
         }
         // Its own edits are the roll's: the selection stays.
         app.piano.held.keep(&app.session.project);
-    } else if let Some(i) = focus::which(target, count, |i| egui::Id::new(("piano.stem", app.piano.lane, i))) {
+    } else if let Some(i) = focus::which(target, count, |i| stem_node(app, app.piano.lane, i)) {
         let (Some(n), kind) = (note(app, i), app.piano.lane) else { return };
         let frac = match asked {
             focus::Asked::By(by) => kind.frac(&n) + by / 100.0,
@@ -623,6 +639,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let (channel, pattern) = (app.session.channel, app.session.pattern);
     app.piano.told = Some((app.session.revision, channel, pattern));
+    let notes_of = |project: &Project| -> Vec<Note> {
+        let id = project.channels.get(channel).map(|ch| ch.id);
+        project.patterns.get(pattern).and_then(|pat| pat.notes.get(&id?)).cloned().unwrap_or_default()
+    };
+    let kept = app.piano.placed.as_ref().is_some_and(|(was, c, p)| {
+        (*c, *p) == (channel, pattern) && (std::sync::Arc::ptr_eq(was, &project) || focus::same_places(&notes_of(was), &notes_of(&project)))
+    });
+    if !kept {
+        app.piano.places = app.piano.places.wrapping_add(1);
+    }
+    app.piano.placed = Some((project.clone(), channel, pattern));
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
     ui.allocate_rect(whole, Sense::hover());
@@ -974,7 +1001,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
         // A note of a kit goes by its pad's name, to the eye and to a screen reader.
         let name = || crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
-        focus::item(app, ui, egui::Id::new(("piano.note", i)), nr.intersect(grid), NOTE_ACTS, || (told(n), app.piano.selected.contains(&i)));
+        focus::item(app, ui, note_node(app, i), nr.intersect(grid), NOTE_ACTS, || (told(n), app.piano.selected.contains(&i)));
         // Shaded, a note is as bright as it is loud.
         let fill = color.gamma_multiply(if set.velocity_shade { 0.4 + 0.6 * n.vel.clamp(0.0, 1.0) } else { 1.0 });
         // A muted note is hollow and dim, in the grid and in the lane.
@@ -1008,7 +1035,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // slider of the value the lane shows.
     for (i, n) in notes.iter().enumerate().filter(|(_, n)| reach.contains(x_of(n.start as f32))) {
         let stem = Rect::from_center_size(pos2(x_of(n.start as f32), lane.center().y), vec2(8.0, lane.height()));
-        focus::handle(app, ui, egui::Id::new(("piano.stem", kind, i)), stem.intersect(lane), &[], || {
+        focus::handle(app, ui, stem_node(app, kind, i), stem.intersect(lane), &[], || {
             (format!("{}, {}", told(n), kind.names().1), kind.frac(n), kind.reading(n))
         });
     }

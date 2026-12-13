@@ -150,6 +150,13 @@ pub(crate) struct View {
     /// A screen reader deleted every selected clip this frame: the keys that act on the selection
     /// act on nothing, rather than on what is under the cursor or on the selected time.
     emptied: bool,
+    /// The name the clips and points told to a screen reader go by this time ([`same_places`]),
+    /// and the project it was given for.
+    places: u64,
+    placed: Option<std::sync::Arc<Project>>,
+    /// A screen reader's delete moved the clips while the pointer was held: the fade and gain
+    /// handles, known by their clips' places, take nothing from it until it is let go.
+    let_go: bool,
 }
 
 impl Default for View {
@@ -171,6 +178,9 @@ impl Default for View {
             anchor: None,
             told: None,
             emptied: false,
+            places: 0,
+            placed: None,
+            let_go: false,
             tempo: tempolane::State::default(),
             markers: markerlane::State::default(),
             overview: overview::State::default(),
@@ -449,6 +459,25 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
     });
 }
 
+/// Whether the clips and the points of the curves of `old` are all where they were in `new`
+/// ([`focus::same_places`]): their nodes keep their names while they are.
+fn same_places(old: &Project, new: &Project) -> bool {
+    old.arrangement == new.arrangement
+        && focus::same_places(&old.clips, &new.clips)
+        && new.automation.len() >= old.automation.len()
+        && old.automation.iter().zip(&new.automation).all(|(was, is)| focus::same_places(&was.points, &is.points))
+}
+
+/// The node of clip `i` as a screen reader is told of it.
+fn clip_node(app: &LoopcraftApp, i: usize) -> egui::Id {
+    egui::Id::new(("playlist.clip", app.playlist.places, i))
+}
+
+/// The node of point `j` of the curve of clip `clip`.
+fn point_node(app: &LoopcraftApp, clip: usize, j: usize) -> egui::Id {
+    egui::Id::new(("playlist.point", app.playlist.places, clip, j))
+}
+
 /// What a screen reader asks of the clips the playlist told it of, of the points of their curves
 /// and of the clips' fade and gain handles: answered first thing in the frame, before the keys,
 /// the ruler or the pointer have changed anything, by the same commands the pointer uses, a cell
@@ -459,6 +488,9 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
 /// deleted goes last, so that several requests in one frame each reach the one they were sent to.
 fn screen_reader(app: &mut LoopcraftApp, ui: &Ui) {
     app.playlist.emptied = false;
+    if ui.input(|i| !i.pointer.any_down() && !i.pointer.any_released()) {
+        app.playlist.let_go = false;
+    }
     let asks = focus::requests(ui);
     if asks.is_empty() || app.playlist.told != Some(app.session.revision) {
         return;
@@ -506,6 +538,9 @@ impl Doomed {
             if ctx.dragged_id().is_some_and(moved) {
                 ctx.stop_dragging();
             }
+            // (One pressed and not yet dragged is egui's to start dragging: the handles ignore the
+            // pointer until it is let go.)
+            app.playlist.let_go |= ctx.input(|i| i.pointer.any_down());
             if let Some(id) = ctx.memory(|m| m.focused()).filter(|id| moved(*id)) {
                 ctx.memory_mut(|m| m.surrender_focus(id));
             }
@@ -544,13 +579,13 @@ impl Doomed {
 /// the clip it is drawn in (an edit menu stays open only while that holds).
 fn named(app: &LoopcraftApp, node: egui::Id) -> Option<Value> {
     let clips = &app.session.project.clips;
-    if let Some(clip) = (0..clips.len()).find(|i| egui::Id::new(("playlist.clip", *i)) == node) {
+    if let Some(clip) = (0..clips.len()).find(|i| clip_node(app, *i) == node) {
         return Some(json!({"clip": clips.get(clip)?}));
     }
     clips.iter().enumerate().find_map(|(i, c)| {
         let ClipSource::Automation { index } = c.source else { return None };
         let points = &app.session.project.automation.get(index)?.points;
-        let j = (0..points.len()).find(|j| egui::Id::new(("playlist.point", i, *j)) == node)?;
+        let j = (0..points.len()).find(|j| point_node(app, i, *j) == node)?;
         Some(json!({"clip": c, "point": points.get(j)?}))
     })
 }
@@ -560,7 +595,7 @@ fn named(app: &LoopcraftApp, node: egui::Id) -> Option<Value> {
 fn asked_of(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, asked: focus::Asked, cell: u32, doomed: &mut Doomed) {
     let grid = egui::Id::new("playlist.grid");
     let clips = app.session.project.clips.len();
-    if let Some(i) = focus::which(target, clips, |i| egui::Id::new(("playlist.clip", i))) {
+    if let Some(i) = focus::which(target, clips, |i| clip_node(app, i)) {
         let Some(c) = app.session.project.clips.get(i).cloned() else { return };
         // What it keeps of itself when its start or end is moved in: a cell, or all it has.
         let least = cell.min(c.len).max(1);
@@ -574,7 +609,7 @@ fn asked_of(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, as
             focus::Asked::Select => {
                 app.playlist.selected = loopcraft_engine::workspace::grouped(&app.session.project, vec![i]);
                 app.playlist.held.keep(&app.session.project);
-                let node = egui::Id::new(("playlist.clip", i));
+                let node = clip_node(app, i);
                 let was = named(app, node).unwrap_or_default();
                 let at = focus::drawn(app, &format!("playlist.clip{i}"));
                 app.focus.act_on(grid, node, at, CLIP_ACTS, was, app.session.revision);
@@ -617,7 +652,7 @@ fn asked_of(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, as
     let point = (0..clips).find_map(|i| {
         let ClipSource::Automation { index } = app.session.project.clips.get(i)?.source else { return None };
         let points = app.session.project.automation.get(index)?.points.len();
-        focus::which(target, points, |j| egui::Id::new(("playlist.point", i, j))).map(|j| (i, index, j))
+        focus::which(target, points, |j| point_node(app, i, j)).map(|j| (i, index, j))
     });
     if let Some((clip, i, j)) = point {
         let Some(point) = app.session.project.automation.get(i).and_then(|auto| auto.points.get(j)).copied() else { return };
@@ -625,7 +660,7 @@ fn asked_of(app: &mut LoopcraftApp, ui: &Ui, target: egui::accesskit::NodeId, as
         match asked {
             // Pressed: its edit menu opens.
             focus::Asked::Select => {
-                let node = egui::Id::new(("playlist.point", clip, j));
+                let node = point_node(app, clip, j);
                 let was = named(app, node).unwrap_or_default();
                 let at = focus::drawn(app, &format!("playlist.clip{clip}"));
                 app.focus.act_on(grid, node, at, POINT_ACTS, was, app.session.revision);
@@ -702,6 +737,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     screen_reader(app, ui);
     let project = app.session.project.clone();
     app.playlist.told = Some(app.session.revision);
+    if !app.playlist.placed.as_ref().is_some_and(|was| std::sync::Arc::ptr_eq(was, &project) || same_places(was, &project)) {
+        app.playlist.places = app.playlist.places.wrapping_add(1);
+    }
+    app.playlist.placed = Some(project.clone());
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
     ui.allocate_rect(whole, Sense::hover());
@@ -1093,7 +1132,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             continue;
         }
         app.register(&format!("playlist.clip{i}"), cr.intersect(grid));
-        focus::item(app, ui, egui::Id::new(("playlist.clip", i)), cr.intersect(grid), CLIP_ACTS, || (told(clip), app.playlist.selected.contains(&i)));
+        focus::item(app, ui, clip_node(app, i), cr.intersect(grid), CLIP_ACTS, || (told(clip), app.playlist.selected.contains(&i)));
         let (mut name, rgb) = clip_name(&project, &clip.source);
         if clip.audio.gain != 0.0 {
             name = format!("{name}  {:+.1} dB", clip.audio.gain);
@@ -1203,7 +1242,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 if !dot.is_positive() {
                     continue;
                 }
-                focus::handle(app, ui, egui::Id::new(("playlist.point", i, j)), dot, POINT_ACTS, || {
+                focus::handle(app, ui, point_node(app, i, j), dot, POINT_ACTS, || {
                     let tick = (clip.start + point.tick).saturating_sub(clip.offset);
                     let metre = bars.at(tick);
                     let place = focus::beat_place(metre.bar_of(tick).saturating_mul(metre.len).saturating_add(metre.offset(tick)), metre.beat, metre.len);
@@ -1654,7 +1693,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(if alt { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal });
         }
-        if let (Some(pos), Some(c)) = (resp.interact_pointer_pos().filter(|_| resp.dragged()), project.clips.get(i)) {
+        let held = resp.interact_pointer_pos().filter(|_| resp.dragged() && !app.playlist.let_go);
+        if let (Some(pos), Some(c)) = (held, project.clips.get(i)) {
             let mut params = json!({"clip": i, "drag": app.drag_key(name)});
             if alt {
                 // How far the pointer is above or below where it took hold picks the shape.
@@ -1704,18 +1744,21 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
         }
         let Some(gain) = project.clips.get(i).map(|c| c.audio.gain).filter(|_| resp.hovered() || resp.dragged() || resp.double_clicked()) else { continue };
+        // (Its clip moved under the held pointer: see `let_go`.)
+        let taken = !app.playlist.let_go;
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         // The level it is at, over the handle.
         let said = g.layout_no_wrap(format!("{gain:+.1} dB"), font(9.5), t::TEXT());
         let plate = Align2::CENTER_BOTTOM.anchor_size(handle.center_top() - vec2(0.0, 4.0), said.size());
         g.rect_filled(plate.expand(2.0), 2.0, t::INSET());
         g.galley(plate.min, said, t::TEXT());
-        if resp.drag_started() {
+        if resp.drag_started() && taken {
             app.playlist.gain_grab = gain;
         }
-        let dragged = resp.interact_pointer_pos().filter(|_| resp.dragged()).zip(ui.input(|i| i.pointer.press_origin())).map(|(at, from)| at.y - from.y);
+        let dragged =
+            resp.interact_pointer_pos().filter(|_| resp.dragged() && taken).zip(ui.input(|i| i.pointer.press_origin())).map(|(at, from)| at.y - from.y);
         let to = match dragged {
-            _ if resp.double_clicked() => 0.0,
+            _ if resp.double_clicked() && taken => 0.0,
             Some(dy) => ((app.playlist.gain_grab - dy * GAIN_PER_PX) * 10.0).round() / 10.0,
             None => gain,
         };

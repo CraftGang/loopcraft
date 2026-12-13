@@ -1089,6 +1089,26 @@ pub fn moved(at: usize, removed: &[usize]) -> Option<usize> {
     removed.binary_search(&at).is_err().then(|| at - removed.partition_point(|gone| *gone < at))
 }
 
+/// Whether every thing of the list `old` is at the same place in `new`, where it may have been
+/// edited: nothing went or came before the end and nothing changed places. (Things that only
+/// trade places, each unchanged, have moved; an edit of several at once has not.) A canvas tells
+/// a screen reader of its things by their places, under a name that changes when this does not
+/// hold, so that a request sent to one never reaches another that has taken its place.
+pub fn same_places<T: PartialEq>(old: &[T], new: &[T]) -> bool {
+    if new.len() != old.len() {
+        return new.len() > old.len() && new.get(..old.len()).is_some_and(|kept| kept == old);
+    }
+    let changed: Vec<usize> = (0..old.len()).filter(|i| old.get(*i) != new.get(*i)).collect();
+    // Unchanged things on the move: each changed place's old thing is at another changed place.
+    let mut free: Vec<Option<&T>> = changed.iter().map(|i| new.get(*i)).collect();
+    let traded = !changed.is_empty()
+        && changed.iter().all(|i| {
+            let Some(was) = old.get(*i) else { return false };
+            free.iter_mut().find(|thing| *thing == &Some(was)).map(|thing| thing.take()).is_some()
+        });
+    !traded
+}
+
 /// Which of `count` things drawn on a canvas, whose node ids `id` gives, `target` is: its own
 /// node, or its edit button ([`edit_id`]), whose press is the thing's own.
 pub fn which(target: accesskit::NodeId, count: usize, id: impl Fn(usize) -> Id) -> Option<usize> {
@@ -1596,30 +1616,44 @@ mod tests {
         assert_eq!((tracks(&rig), rig.app().playlist.selected.clone()), (vec![5], vec![1]));
         press(&mut rig, Modifiers::NONE, Key::Escape);
 
-        // A gain handle held while a screen reader deletes a clip before its own lets go: the clip
-        // that takes its place is never dragged.
-        for track in [2, 3] {
-            rig.run("playlist.addClip", json!({"audio": channel, "track": track, "start": 384, "len": 768}));
-        }
-        rig.frames(3);
-        assert_eq!(tracks(&rig), [5, 2, 3]);
-        let at = rig.rect("playlist.clip2.gain").center();
+        // A gain handle held while a screen reader deletes a clip before its own lets go, whether
+        // it was already dragged or only pressed: the clip that takes its place is never dragged.
         let hold = |pressed, pos| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-        together(&mut rig, [Event::PointerMoved(at), hold(true, at)]);
-        rig.h.event(Event::PointerMoved(at - egui::vec2(0.0, 8.0)));
+        for dragged in [true, false] {
+            rig.run("playlist.removeClips", json!({"clips": (1..rig.app().session.project.clips.len()).collect::<Vec<_>>()}));
+            for track in [5, 2, 3] {
+                rig.run("playlist.addClip", json!({"audio": channel, "track": track, "start": 384, "len": 768}));
+            }
+            rig.frames(3);
+            assert_eq!(tracks(&rig), [5, 2, 3]);
+            let at = rig.rect("playlist.clip2.gain").center();
+            together(&mut rig, [Event::PointerMoved(at), hold(true, at)]);
+            if dragged {
+                rig.h.event(Event::PointerMoved(at - egui::vec2(0.0, 8.0)));
+                rig.frames(3);
+            }
+            let gone = delete(&rig, "Sampler, track 6");
+            rig.h.event(gone);
+            rig.frames(3);
+            assert_eq!(tracks(&rig), [2, 3]);
+            let to = at - egui::vec2(0.0, 40.0);
+            rig.h.event(Event::PointerMoved(to));
+            rig.frames(3);
+            rig.h.event(hold(false, to));
+            rig.h.event(Event::PointerGone);
+            rig.frames(3);
+            assert_eq!(rig.app().session.project.clips[2].audio.gain, 0.0, "the clip that took the held one's place is untouched (dragged first: {dragged})");
+        }
+
+        // A request a screen reader sent to a clip that has gone since, held back until the list
+        // is drawn again, reaches nothing: not the clip that has taken its place.
+        let saved = delete(&rig, "Sampler, track 3");
+        rig.run("playlist.removeClips", json!({"clips": [1]}));
         rig.frames(3);
-        let gone = delete(&rig, "Sampler, track 6");
-        rig.h.event(gone);
+        rig.h.event(saved);
         rig.frames(3);
-        assert_eq!(tracks(&rig), [2, 3]);
-        let to = at - egui::vec2(0.0, 40.0);
-        rig.h.event(Event::PointerMoved(to));
-        rig.frames(3);
-        rig.h.event(hold(false, to));
-        rig.h.event(Event::PointerGone);
-        rig.frames(3);
-        assert_eq!(rig.app().session.project.clips[2].audio.gain, 0.0, "the clip that took the held one's place is untouched");
-        rig.run("playlist.removeClips", json!({"clips": [1, 2]}));
+        assert_eq!(tracks(&rig), [3]);
+        rig.run("playlist.removeClips", json!({"clips": [1]}));
         rig.run("playlist.addClip", json!({"audio": channel, "track": 4, "start": 384, "len": 768}));
 
         // A grouped clip moves with its group, which keeps its spacing.
@@ -1800,6 +1834,33 @@ mod tests {
         rig.frames(4);
         assert!(rig.h.query_by_role(Role::MenuItem).is_none(), "the menu closed");
         assert_eq!(notes(&rig).iter().map(|n| (n.start, n.key)).collect::<Vec<_>>(), [(0, 60), (96, 62)]);
+
+        // Requests sent to a note and its stem, held back until the note has gone and the roll is
+        // drawn again, reach nothing: not the note that has taken its place.
+        let first = named(&notes(&rig)[0]);
+        let saved = [
+            request(&rig, Role::ListItem, &first, Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id()))),
+            request(&rig, Role::Slider, &format!("{first}, velocity"), Action::SetValue, Some(ActionData::NumericValue(90.0))),
+        ];
+        rig.run("note.remove", json!({"channel": 0, "index": 0}));
+        rig.frames(3);
+        together(&mut rig, saved);
+        let left = notes(&rig);
+        assert_eq!(left.iter().map(|n| (n.start, n.key)).collect::<Vec<_>>(), [(96, 62)]);
+        assert!((left[0].vel - 0.5).abs() < 1e-6, "{:?}", left[0]);
+    }
+
+    #[test]
+    fn things_keep_their_places_through_edits_and_additions_but_not_removals_or_trades() {
+        let was = [1, 2, 2, 3];
+        assert!(same_places(&was, &was));
+        assert!(same_places(&was, &[1, 5, 2, 3]), "an edit");
+        assert!(same_places(&was, &[4, 5, 6, 7]), "an edit of all of them");
+        assert!(same_places(&was, &[1, 2, 2, 3, 2]), "one more at the end");
+        assert!(!same_places(&was, &[2, 2, 3]), "one gone");
+        assert!(!same_places(&was, &[1, 2, 3, 2]), "two traded places");
+        assert!(!same_places(&was, &[0, 1, 2, 2, 3]), "one put before them");
+        assert!(!same_places(&was, &[1, 2, 2, 3, 4][..3]));
     }
 
     #[test]
