@@ -242,10 +242,9 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32
         let clips = || project.clips.iter().enumerate().filter(|(_, clip)| !clip.frozen_original());
         let under: Vec<usize> = clips().filter(|(_, clip)| clip.track == track && (clip.start..clip.end()).contains(&tick)).map(|(i, _)| i).collect();
         let under = loopcraft_engine::workspace::grouped(&project, under);
-        // (What a screen reader deleted of the selection in this frame was what the first key
-        // would have taken.)
+        // (What a screen reader deleted of the selection in this frame was what the keys of the
+        // frame would have taken.)
         let group = if app.playlist.selected.is_empty() && !app.playlist.emptied { under.clone() } else { app.playlist.selected.clone() };
-        app.playlist.emptied = false;
         let across = i64::from(if modifiers.command { bar } else { step });
         let (dtick, dtrack) = match key {
             Key::ArrowLeft => (-across, 0),
@@ -469,7 +468,7 @@ fn screen_reader(app: &mut LoopcraftApp, ui: &Ui) {
     for (target, asked) in asks {
         asked_of(app, ui, target, asked, cell, &mut doomed);
     }
-    doomed.bury(app);
+    doomed.bury(app, ui.ctx());
 }
 
 /// The step a screen reader's edits take: a cell of the snap grid, a beat when snap is off.
@@ -490,10 +489,26 @@ struct Doomed {
 }
 
 impl Doomed {
-    fn bury(mut self, app: &mut LoopcraftApp) {
-        // A clip goes with its group, as the command takes it: all of those leave their places.
-        let clips = loopcraft_engine::workspace::grouped(&app.session.project, std::mem::take(&mut self.clips));
+    fn bury(mut self, app: &mut LoopcraftApp, ctx: &egui::Context) {
+        // A clip goes with its group, as the command takes it: all of those leave their places,
+        // in order, each once.
+        let mut clips = loopcraft_engine::workspace::grouped(&app.session.project, std::mem::take(&mut self.clips));
+        clips.sort_unstable();
+        clips.dedup();
+        let count = app.session.project.clips.len();
         if !clips.is_empty() && app.exec("playlist.removeClips", json!({"clips": clips})).is_some() {
+            // A fade or gain handle is known by its clip's place: one held or focused on a clip
+            // that went or moved up lets go, so that it never passes to the clip that takes the
+            // place.
+            let first = clips.first().copied().unwrap_or(count);
+            let moved =
+                |id: egui::Id| (first..count).any(|i| ["fadeIn", "fadeOut", "gain"].iter().any(|name| egui::Id::new(format!("playlist.clip{i}.{name}")) == id));
+            if ctx.dragged_id().is_some_and(moved) {
+                ctx.stop_dragging();
+            }
+            if let Some(id) = ctx.memory(|m| m.focused()).filter(|id| moved(*id)) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
             // The selection, a drag and the clip menu keep the clips that stay, at their places now.
             let view = &mut app.playlist;
             let had = !view.selected.is_empty();
@@ -1372,7 +1387,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some((node, act)) = focus::edit_menu(app, &resp, "playlist.acts", named) {
         let mut doomed = Doomed::default();
         asked_of(app, ui, node.accesskit_id(), focus::Asked::Act(act), cell, &mut doomed);
-        doomed.bury(app);
+        doomed.bury(app, ui.ctx());
     }
     let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| shown(c) && clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
     // An automation clip is drawn in, not moved about: under the pencil the hint says how.

@@ -229,10 +229,9 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (channel, id, pat
             .filter(|(_, n)| n.key == pitch && (n.start..n.start.saturating_add(n.len.max(1))).contains(&tick))
             .map(|(i, _)| i)
             .collect();
-        // (What a screen reader deleted of the selection in this frame was what the first key
-        // would have taken.)
+        // (What a screen reader deleted of the selection in this frame was what the keys of the
+        // frame would have taken.)
         let group = if app.piano.selected.is_empty() && !app.piano.emptied { under.clone() } else { app.piano.selected.clone() };
-        app.piano.emptied = false;
         let on = |params: Value| {
             let mut params = params;
             (params["channel"], params["indexes"]) = (json!(channel), json!(group));

@@ -1450,6 +1450,8 @@ mod tests {
         rig.h.event(Event::PointerMoved(over));
         rig.frames(2);
         let key = |pressed| Event::Key { key: Key::Delete, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        // (Pressed and let go.)
+        let arrow = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         let step = request(&rig, Role::Slider, &format!("{item}, fade in"), Action::Increment, None);
         together(&mut rig, [key(true), step, key(false)]);
         assert_eq!((rig.app().session.project.clips.len(), clip(&rig).audio.gain, clip(&rig).audio.fade_in), (2, 0.0, 192));
@@ -1581,6 +1583,45 @@ mod tests {
         rig.run("playlist.removeClips", json!({"clips": [1, 2]}));
         rig.run("playlist.addClip", json!({"audio": channel, "track": 4, "start": 384, "len": 768}));
 
+        // Clips deleted in one frame in any order leave the selected clip between them selected.
+        for track in [5, 6] {
+            rig.run("playlist.addClip", json!({"audio": channel, "track": track, "start": 384, "len": 768}));
+        }
+        rig.frames(3);
+        rig.h.state_mut().playlist.selected = vec![2];
+        let tracks = |rig: &Rig| rig.app().session.project.clips.iter().skip(1).map(|c| c.track).collect::<Vec<_>>();
+        let delete = |rig: &Rig, name: &str| request(rig, Role::ListItem, name, Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
+        let both = [delete(&rig, "Sampler, track 7"), delete(&rig, "Sampler, track 5")];
+        together(&mut rig, both);
+        assert_eq!((tracks(&rig), rig.app().playlist.selected.clone()), (vec![5], vec![1]));
+        press(&mut rig, Modifiers::NONE, Key::Escape);
+
+        // A gain handle held while a screen reader deletes a clip before its own lets go: the clip
+        // that takes its place is never dragged.
+        for track in [2, 3] {
+            rig.run("playlist.addClip", json!({"audio": channel, "track": track, "start": 384, "len": 768}));
+        }
+        rig.frames(3);
+        assert_eq!(tracks(&rig), [5, 2, 3]);
+        let at = rig.rect("playlist.clip2.gain").center();
+        let hold = |pressed, pos| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        together(&mut rig, [Event::PointerMoved(at), hold(true, at)]);
+        rig.h.event(Event::PointerMoved(at - egui::vec2(0.0, 8.0)));
+        rig.frames(3);
+        let gone = delete(&rig, "Sampler, track 6");
+        rig.h.event(gone);
+        rig.frames(3);
+        assert_eq!(tracks(&rig), [2, 3]);
+        let to = at - egui::vec2(0.0, 40.0);
+        rig.h.event(Event::PointerMoved(to));
+        rig.frames(3);
+        rig.h.event(hold(false, to));
+        rig.h.event(Event::PointerGone);
+        rig.frames(3);
+        assert_eq!(rig.app().session.project.clips[2].audio.gain, 0.0, "the clip that took the held one's place is untouched");
+        rig.run("playlist.removeClips", json!({"clips": [1, 2]}));
+        rig.run("playlist.addClip", json!({"audio": channel, "track": 4, "start": 384, "len": 768}));
+
         // A grouped clip moves with its group, which keeps its spacing.
         rig.run("playlist.addClip", json!({"audio": channel, "track": 1, "start": 0, "len": 384}));
         rig.run("playlist.group", json!({"clips": [1, 2]}));
@@ -1599,7 +1640,7 @@ mod tests {
         ask(&mut rig, Role::ListItem, "Sampler, track 7", Action::Focus, None);
         rig.h.state_mut().playlist.selected = vec![1, 2];
         let gone = request(&rig, Role::ListItem, "Sampler, track 5", Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
-        together(&mut rig, [key(true), gone, key(false)]);
+        together(&mut rig, [arrow(Key::ArrowUp), arrow(Key::ArrowDown), key(true), gone, key(false), key(true), key(false)]);
         let tracks = rig.app().session.project.clips.iter().skip(1).map(|c| c.track).collect::<Vec<_>>();
         assert_eq!((tracks, rig.app().playlist.selected.clone()), (vec![6], vec![]));
         press(&mut rig, Modifiers::NONE, Key::Escape);
@@ -1703,7 +1744,7 @@ mod tests {
         ask(&mut rig, Role::ListItem, &named(&all[1]), Action::Focus, None);
         rig.h.state_mut().piano.selected = vec![0];
         let gone = request(&rig, Role::ListItem, &named(&all[0]), Action::CustomAction, Some(ActionData::CustomAction(Act::Delete.id())));
-        together(&mut rig, [key(true), gone, key(false)]);
+        together(&mut rig, [arrow(Key::ArrowUp), arrow(Key::ArrowDown), key(true), gone, key(false), key(true), key(false)]);
         assert_eq!(notes(&rig).iter().map(|n| (n.start, n.key)).collect::<Vec<_>>(), [(96, 62), (192, 64)]);
         assert!(rig.app().piano.selected.is_empty());
         press(&mut rig, Modifiers::NONE, Key::Escape);
