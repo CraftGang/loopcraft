@@ -534,6 +534,13 @@ mod tests {
             }
             rig.frames(1);
         }
+        eprintln!(
+            "DIAG the_round_trip_is_measured_and_offered_as_the_recording_offset: analysis {} measured {:?} now {} since {}",
+            rig.app().rec.analysis.is_some(),
+            rig.app().rec.measured,
+            rig.app().now,
+            rig.app().rec.analysing_since
+        );
         assert!(rig.app().rec.analysis.is_some() && rig.app().rec.measured.is_none(), "found off the thread that draws");
         for _ in 0..1000 {
             if rig.app().rec.measured.is_some() {
