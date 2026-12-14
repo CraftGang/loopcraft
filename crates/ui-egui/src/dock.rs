@@ -20,6 +20,7 @@ use craft::ui::style::StyleCx;
 use egui::{Rect, Ui, vec2};
 use loopcraft_engine::views::{Arrange, Floating, Frame, Frames, Layout};
 
+use crate::widgets::shown_apart;
 use crate::{LoopcraftApp, Panel, browser, mixer, piano, playlist, plugin, rack, workspace};
 
 /// The share of the split beside the browser's dock, which the dock does not read (it is laid out
@@ -144,6 +145,8 @@ impl Desk {
             if let Some(panel) = raise {
                 area = area.raise(panel);
             }
+            #[cfg(test)]
+            crate::tests_stack::diag_probe("dock area show");
             area.show(ui)
         };
         app.desk.workspace = shown;
@@ -654,24 +657,27 @@ impl DockPanels<Panel> for Bodies<'_> {
             Panel::Plugin(_) => "dock body plugin",
         });
         match *panel {
-            Panel::Playlist => playlist::show(app, ui),
+            Panel::Playlist => shown_apart(ui, &mut |ui| playlist::show(app, ui)),
             Panel::PianoRoll => {
-                piano::show(app, ui);
+                shown_apart(ui, &mut |ui| piano::show(app, ui));
                 // What the roll did to the notes itself, it has brought its selection in line with.
                 app.piano.held.keep(&app.session.project);
             }
-            Panel::Rack => rack::show(app, ui),
-            Panel::Mixer => mixer::show(app, ui),
-            Panel::Browser => browser::show(app, ui),
-            Panel::Plugin(target) => plugin::editor_body(app, ui, target),
+            Panel::Rack => shown_apart(ui, &mut |ui| rack::show(app, ui)),
+            Panel::Mixer => shown_apart(ui, &mut |ui| mixer::show(app, ui)),
+            Panel::Browser => shown_apart(ui, &mut |ui| browser::show(app, ui)),
+            Panel::Plugin(target) => shown_apart(ui, &mut |ui| plugin::editor_body(app, ui, target)),
         }
     }
 
     fn group_header(&mut self, panels: &[Panel], active: usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("dock group header");
+        let app = &mut *self.app;
         match panels.get(active) {
-            Some(Panel::Playlist) => playlist::tools(self.app, ui),
-            Some(Panel::PianoRoll) => piano::tools(self.app, ui),
-            Some(Panel::Rack) => rack::tools(self.app, ui),
+            Some(Panel::Playlist) => shown_apart(ui, &mut |ui| playlist::tools(app, ui)),
+            Some(Panel::PianoRoll) => shown_apart(ui, &mut |ui| piano::tools(app, ui)),
+            Some(Panel::Rack) => shown_apart(ui, &mut |ui| rack::tools(app, ui)),
             _ => {}
         }
     }

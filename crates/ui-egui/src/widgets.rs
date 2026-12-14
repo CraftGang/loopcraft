@@ -84,6 +84,15 @@ pub(crate) fn built_apart<T>(build: impl FnOnce() -> T) -> T {
     build()
 }
 
+/// Runs `show` in a frame of its own. A function called from one place only is folded into its
+/// caller, so a dispatch (a match over panels, a run of dialogs) would hold the frames of every
+/// part at once, for as long as any one of them runs and whatever it nests. Called through here,
+/// each part's frame is on the stack only while that part runs.
+#[inline(never)]
+pub(crate) fn shown_apart(ui: &mut Ui, show: &mut dyn FnMut(&mut Ui)) {
+    show(ui)
+}
+
 /// A tool window as all of them are: modeless (the workspace behind it stays live), titled `title`,
 /// keyed `key` for agents, open while `open` is, with a close action in its title row, and not
 /// resizable. Its body scrolls when it is taller than the room the window has, so on a large

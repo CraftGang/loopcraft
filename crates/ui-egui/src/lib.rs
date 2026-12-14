@@ -1235,19 +1235,28 @@ impl LoopcraftApp {
     fn desk_body(&mut self, ui: &mut egui::Ui) {
         #[cfg(test)]
         tests_stack::diag_probe("desk_body");
-        dock::Desk::show(self, ui);
-        export::show(self, ui);
-        midiimport::show(self, ui);
-        pickers::show(self, ui);
-        workspace::show(self, ui);
-        composer::show(self, ui);
-        pianotools::show(self, ui);
-        audioedit::show(self, ui);
-        autoedit::show(self, ui);
-        welcome::show(self, ui);
-        jobs::show(self, ui);
-        // Also runs the updater, and sends the close and the link it asks for.
-        dialogs::show(self, ui);
+        // Each part in a frame of its own (`widgets::shown_apart`): the dock nests every panel,
+        // and must not hold the dialogs' frames while it does.
+        let parts: [fn(&mut LoopcraftApp, &mut egui::Ui); 12] = [
+            dock::Desk::show,
+            export::show,
+            midiimport::show,
+            pickers::show,
+            workspace::show,
+            composer::show,
+            pianotools::show,
+            audioedit::show,
+            autoedit::show,
+            welcome::show,
+            jobs::show,
+            // Also runs the updater, and sends the close and the link it asks for.
+            dialogs::show,
+        ];
+        for part in parts {
+            widgets::shown_apart(ui, &mut |ui| part(self, ui));
+            #[cfg(test)]
+            tests_stack::diag_probe("desk_body part shown");
+        }
         // Last: the desk reads this pass's front-to-back report of the floating windows, which
         // must follow every window above, and resolves Escape, closing the unfocused editors and
         // the window keys' toggles from it.
