@@ -125,7 +125,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut open = true;
     // A control request for a line out of view is held until its list has scrolled it in.
     let revealing = app.control.as_ref().and_then(|c| c.revealing()).map(str::to_owned);
+    // A window among the others, as production's was (not a modal): Settings opened beside it is
+    // reached while it stays open.
     Dialog::new("Welcome")
+        .modeless()
         .title_note(concat!("LoopCraft ", env!("CARGO_PKG_VERSION")))
         .opened(Bind::bound(&mut open))
         .closable(true)

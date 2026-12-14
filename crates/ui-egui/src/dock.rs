@@ -196,11 +196,11 @@ impl Desk {
         }
         app.desk.front_window = report.first().copied();
         app.desk.front = app.desk.front_of(&report);
-        // egui gives a frame's input to its first pass only, so a second pass of the frame finds no Escape
-        // and closes nothing more.
-        let escape = craft::ui::runtime::keys::leftover_events(ui.ctx())
-            .iter()
-            .any(|event| matches!(event, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
+        // The window's Escape that no component took (the key stage keeps Escape out of the leftover events: it
+        // is the window's Cancel intent, which a focused button lends too). egui gives a frame's input to its
+        // first pass only, so a second pass of the frame finds no Escape and closes nothing more.
+        let escape = app.desk.front.is_some()
+            && craft::ui::runtime::keys::with_window_intents(ui.ctx(), false, |window| window.take(craft::ui::runtime::keys::Intent::Cancel));
         if escape && let Some(front) = app.desk.front {
             app.desk.apply([Action::close_window(front)]);
         }
