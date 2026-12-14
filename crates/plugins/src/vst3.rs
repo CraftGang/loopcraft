@@ -468,17 +468,27 @@ impl Queue {
         self.points.borrow_mut().clear();
     }
 
-    /// Adds the host's point `value` at frame `at`, in frame order; one at a frame already held
-    /// takes its place. With no room left, a point at or after the last takes the last one's
-    /// place, so that the value a block ends on is never lost.
-    fn put(&self, at: int32, value: ParamValue) {
+    /// Adds point `value` at frame `at`, kept in frame order; one at a frame already held takes
+    /// its place. Its index, or `None` when there is no room left.
+    fn place(&self, at: int32, value: ParamValue) -> Option<usize> {
         let mut points = self.points.borrow_mut();
         let i = points.partition_point(|(o, _)| *o < at);
         if let Some(point) = points.get_mut(i).filter(|(o, _)| *o == at) {
             point.1 = value;
         } else if points.len() < MAX_POINTS {
             points.insert(i, (at, value));
-        } else if let Some(last) = points.last_mut().filter(|(o, _)| *o <= at) {
+        } else {
+            return None;
+        }
+        Some(i)
+    }
+
+    /// Adds the host's point, as [`Queue::place`] does. With no room left, a point at or after the
+    /// last takes the last one's place, so that the value a block ends on is never lost.
+    fn put(&self, at: int32, value: ParamValue) {
+        if self.place(at, value).is_none()
+            && let Some(last) = self.points.borrow_mut().last_mut().filter(|(o, _)| *o <= at)
+        {
             *last = (at, value);
         }
     }
@@ -506,16 +516,7 @@ impl IParamValueQueueTrait for Queue {
     }
 
     unsafe fn addPoint(&self, offset: int32, value: ParamValue, index: *mut int32) -> tresult {
-        let mut points = self.points.borrow_mut();
-        // Kept in frame order; one at a frame already held takes its place.
-        let at = points.partition_point(|(o, _)| *o < offset);
-        if let Some(point) = points.get_mut(at).filter(|(o, _)| *o == offset) {
-            point.1 = value;
-        } else if points.len() < MAX_POINTS {
-            points.insert(at, (offset, value));
-        } else {
-            return kResultFalse;
-        }
+        let Some(at) = self.place(offset, value) else { return kResultFalse };
         // SAFETY: where the plugin wants the point's index, if anywhere.
         if let Some(index) = unsafe { index.as_mut() } {
             *index = at as int32;
@@ -736,18 +737,27 @@ impl Instance {
             made.sync_controller();
         }
         made.set_up(rate, max_block, instrument)?;
-        (made.bend, made.pressure) = (made.mapped(ControllerNumbers_::kPitchBend as CtrlNumber), made.mapped(ControllerNumbers_::kAfterTouch as CtrlNumber));
+        (made.bend, made.pressure) = made.midi_mapping()?;
         Ok(made)
     }
 
-    /// The parameter its controller's MIDI mapping gives MIDI controller `number` on the first
-    /// event bus and channel, if it has a mapping and names one. Main thread.
-    fn mapped(&self, number: CtrlNumber) -> Option<ParamID> {
-        let mapping = self.controller.as_ref()?.cast::<IMidiMapping>()?;
-        let mut id: ParamID = 0;
-        // SAFETY: the controller's own answer, into a plain number.
-        let named = self.call(|| unsafe { mapping.getMidiControllerAssignment(0, 0, number, &mut id) }).ok()?;
-        (named == kResultTrue).then_some(id)
+    /// The parameters its controller's MIDI mapping gives the pitch wheel and channel pressure on
+    /// the first event bus and channel, where it has a mapping and names them. Asking for the
+    /// mapping, the asks and letting it go all run under the guard: a crash in any is an error.
+    /// Main thread.
+    fn midi_mapping(&self) -> Result<(Option<ParamID>, Option<ParamID>), String> {
+        let Some(controller) = self.controller.as_ref() else { return Ok((None, None)) };
+        self.call(|| {
+            let Some(mapping) = controller.cast::<IMidiMapping>() else { return (None, None) };
+            let named = |number: CtrlNumber| {
+                let mut id: ParamID = 0;
+                // SAFETY: the controller's own answer, into a plain number.
+                (unsafe { mapping.getMidiControllerAssignment(0, 0, number, &mut id) } == kResultTrue).then_some(id)
+            };
+            let found = (named(ControllerNumbers_::kPitchBend as CtrlNumber), named(ControllerNumbers_::kAfterTouch as CtrlNumber));
+            drop(mapping);
+            found
+        })
     }
 
     /// Calls into the plugin under the guard; once it crashed, never again.

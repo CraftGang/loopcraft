@@ -32,6 +32,9 @@ const SPLIT: TUID = [9; 16];
 const MAPPED: TUID = [5; 16];
 /// The mapped instrument's controller class.
 const MAPPING: TUID = [6; 16];
+/// The instrument again, whose controller crashes when asked for its MIDI mapping, and that controller.
+const BROKEN: TUID = [3; 16];
+const BROKEN_MAPPING: TUID = [4; 16];
 const LATE: u32 = 64;
 /// The parameters the mapped instrument's controller gives the pitch wheel and channel pressure.
 const BEND: ParamID = 100;
@@ -49,13 +52,14 @@ struct Stand {
     gain: Cell<f32>,
     /// It notes in [`RELEASED`] when it goes: the split stand-in's processor.
     noted: bool,
-    /// It names [`MAPPING`] as its controller and notes the changes it is handed in [`HEARD`].
-    mapped: bool,
+    /// The controller class it names ([`MAPPING`] or [`BROKEN_MAPPING`]), if any; with one it
+    /// notes the changes it is handed in [`HEARD`].
+    mapped: Option<TUID>,
 }
 
 impl Stand {
     fn new(instrument: bool, noted: bool) -> Stand {
-        Stand { instrument, held: Default::default(), gain: Cell::new(0.5), noted, mapped: false }
+        Stand { instrument, held: Default::default(), gain: Cell::new(0.5), noted, mapped: None }
     }
 }
 
@@ -82,12 +86,12 @@ impl IPluginBaseTrait for Stand {
 
 impl IComponentTrait for Stand {
     unsafe fn getControllerClassId(&self, class_id: *mut TUID) -> tresult {
-        match unsafe { class_id.as_mut() }.filter(|_| self.mapped) {
-            Some(class_id) => {
-                *class_id = MAPPING;
+        match (unsafe { class_id.as_mut() }, self.mapped) {
+            (Some(class_id), Some(named)) => {
+                *class_id = named;
                 kResultOk
             }
-            None => kResultFalse,
+            _ => kResultFalse,
         }
     }
     unsafe fn setIoMode(&self, _mode: IoMode) -> tresult {
@@ -178,7 +182,7 @@ impl IAudioProcessorTrait for Stand {
                 }
                 return kResultOk;
             }
-            if self.mapped {
+            if self.mapped.is_some() {
                 HEARD.with(|heard| *heard.borrow_mut() = handed(data.inputParameterChanges));
             }
             let events = ComRef::from_raw(data.inputEvents);
@@ -266,8 +270,11 @@ unsafe fn handed(changes: *mut IParameterChanges) -> Vec<(ParamID, Vec<(int32, f
 }
 
 /// The mapped instrument's controller: no parameters of its own to show, only a MIDI mapping that
-/// gives the pitch wheel [`BEND`] and channel pressure [`PRESSURE`].
-struct Mapping;
+/// gives the pitch wheel [`BEND`] and channel pressure [`PRESSURE`]. A broken one crashes when
+/// asked for an assignment, as a plugin with a bug does.
+struct Mapping {
+    broken: bool,
+}
 
 impl Class for Mapping {
     type Interfaces = (IEditController, IMidiMapping);
@@ -326,6 +333,10 @@ impl IEditControllerTrait for Mapping {
 
 impl IMidiMappingTrait for Mapping {
     unsafe fn getMidiControllerAssignment(&self, bus: int32, channel: int16, number: CtrlNumber, id: *mut ParamID) -> tresult {
+        if self.broken {
+            // An access violation, as a plugin with a bug makes one.
+            unsafe { (16 as *mut u8).write_volatile(1) };
+        }
         let Some(id) = (unsafe { id.as_mut() }) else { return kInvalidArgument };
         // The constants are `i32` on Windows and `u32` elsewhere: compared as `i64` on both.
         let (number, bend, pressure) = (i64::from(number), ControllerNumbers_::kPitchBend as i64, ControllerNumbers_::kAfterTouch as i64);
@@ -455,7 +466,7 @@ impl IPluginFactoryTrait for Factory {
         kResultFalse
     }
     unsafe fn countClasses(&self) -> int32 {
-        5
+        7
     }
     unsafe fn getClassInfo(&self, index: int32, info: *mut PClassInfo) -> tresult {
         let Some(info) = (unsafe { info.as_mut() }) else { return kInvalidArgument };
@@ -465,6 +476,8 @@ impl IPluginFactoryTrait for Factory {
             2 => (SPLIT, "Split", "Audio Module Class"),
             3 => (MAPPED, "Mapped", "Audio Module Class"),
             4 => (MAPPING, "Mapped Controller", "Component Controller Class"),
+            5 => (BROKEN, "Broken", "Audio Module Class"),
+            6 => (BROKEN_MAPPING, "Broken Controller", "Component Controller Class"),
             _ => return kInvalidArgument,
         };
         info.cid = cid.map(|b| b as std::ffi::c_char);
@@ -482,17 +495,19 @@ impl IPluginFactoryTrait for Factory {
             unsafe { *obj = Component::make() };
             return kResultOk;
         }
-        if wanted == MAPPING.map(byte) {
+        if wanted == MAPPING.map(byte) || wanted == BROKEN_MAPPING.map(byte) {
             if iid != IEditController::IID {
                 return kResultFalse;
             }
-            unsafe { *obj = ComWrapper::new(Mapping).to_com_ptr::<IEditController>().map_or(std::ptr::null_mut(), |p| p.into_raw().cast()) };
+            let mapping = Mapping { broken: wanted == BROKEN_MAPPING.map(byte) };
+            unsafe { *obj = ComWrapper::new(mapping).to_com_ptr::<IEditController>().map_or(std::ptr::null_mut(), |p| p.into_raw().cast()) };
             return kResultOk;
         }
         let (instrument, mapped) = match wanted {
-            w if w == SYNTH.map(byte) => (true, false),
-            w if w == HALF.map(byte) => (false, false),
-            w if w == MAPPED.map(byte) => (true, true),
+            w if w == SYNTH.map(byte) => (true, None),
+            w if w == HALF.map(byte) => (false, None),
+            w if w == MAPPED.map(byte) => (true, Some(MAPPING)),
+            w if w == BROKEN.map(byte) => (true, Some(BROKEN_MAPPING)),
             _ => return kInvalidArgument,
         };
         let mut stand = Stand::new(instrument, false);
@@ -533,8 +548,23 @@ fn the_audio_classes_are_listed_by_their_ids() {
     let ids: Vec<&str> = module.plugins.iter().map(|d| d.id.as_str()).collect();
     assert_eq!(
         ids,
-        ["0102030405060708090A0B0C0D0E0F10", "100F0E0D0C0B0A090807060504030201", "09090909090909090909090909090909", "05050505050505050505050505050505"]
+        [
+            "0102030405060708090A0B0C0D0E0F10",
+            "100F0E0D0C0B0A090807060504030201",
+            "09090909090909090909090909090909",
+            "05050505050505050505050505050505",
+            "03030303030303030303030303030303"
+        ]
     );
+}
+
+#[test]
+#[cfg(guarded)]
+fn an_instrument_whose_midi_mapping_crashes_does_not_load() {
+    let _module = module();
+    let made = load(Path::new("stand.vst3"), &hex(&BROKEN.map(|b| b as std::ffi::c_char)), &[], 48000.0, 512);
+    let error = made.err().unwrap();
+    assert!(error.contains("was stopped after"), "{error}");
 }
 
 #[test]
