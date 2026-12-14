@@ -338,25 +338,15 @@ mod tests {
         assert!(notes(&rig) == 0, "nothing is written until Write");
         // A progression the engine refuses, typed into the field as a user types it.
         rig.click("chords.progression");
-        rig.key("Ctrl+A");
+        rig.send("ui.key", json!({"key": "A", "ctrl": true}));
         rig.text("1 9");
         rig.click("chords.go");
         let app = rig.app();
         assert!(notes(&rig) == 0 && app.session.view.composer.chords.is_some() && app.status.contains("progression"), "{}", app.status);
         rig.click("chords.progression");
-        rig.key("Ctrl+A");
+        rig.send("ui.key", json!({"key": "A", "ctrl": true}));
         rig.text("2 5 1");
-        eprintln!(
-            "DIAG the_chord_tool_writes_only_when_asked_and_stays_open_on_what_it_cannot_write: typed {:?} field {:?}",
-            rig.app().session.view.composer.chords.as_ref().map(|h| h.progression.clone()),
-            rig.value("chords.progression")
-        );
         rig.click("chords.go");
-        eprintln!(
-            "DIAG the_chord_tool_writes_only_when_asked_and_stays_open_on_what_it_cannot_write: after go status {:?} chords {:?}",
-            rig.app().status,
-            rig.app().session.view.composer.chords.as_ref().map(|h| h.progression.clone())
-        );
         assert_eq!((notes(&rig), rig.app().session.view.composer.chords.is_none(), rig.app().session.history().0), (12, true, vec!["Chord progression tool"]));
         // The Patterns menu's requests reach the playlist's selection.
         rig.run("playlist.addClip", json!({"start": 0}));

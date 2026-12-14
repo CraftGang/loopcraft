@@ -119,6 +119,14 @@ fn height_turn(app: &mut LoopcraftApp, turn: &EditEvents<(f32, bool)>, track: us
             params["track"] = json!(track);
         }
         if let Some(key) = drag {
+            // Every track goes to the pointed track's height as the turn found it, plus the notches.
+            if app.playlist.turn.as_ref().is_none_or(|(held, _)| *held != key) {
+                let found = app.session.project.tracks.get(track).map_or(0.0, |row| row.height);
+                app.playlist.turn = Some((key.clone(), found));
+            }
+            if every && let Some((_, found)) = &app.playlist.turn {
+                params["height"] = json!(found);
+            }
             params["drag"] = json!(key);
         }
         app.exec("playlist.trackHeight", params);

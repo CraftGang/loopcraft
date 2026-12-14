@@ -164,6 +164,10 @@ pub(crate) struct View {
     pub source: Option<usize>,
     /// Selected clip indexes, valid for the clips of the project `held` keeps.
     pub selected: Vec<usize>,
+    /// The key of the clip move or trim in progress, and how far it has been applied (ticks, tracks).
+    pub dragged: Option<(String, i64, i64)>,
+    /// The key of the Alt+wheel turn over a track header in progress, and the pointed track's height when it began.
+    pub turn: Option<(String, f32)>,
     /// The project whose clips the selection names: kept by the commands that leave the clips in
     /// their places ([`LoopcraftApp::clip_command`]), so that anything else that changes the
     /// clips (a delete, an undo, a command from elsewhere) lets the selection go.
@@ -186,6 +190,8 @@ impl Default for View {
             track_scroll: ScrollPos::default(),
             source: None,
             selected: Vec::new(),
+            dragged: None,
+            turn: None,
             held: Held::default(),
             anchor: None,
             track_menu: None,
@@ -492,7 +498,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let hovered = stack_out.as_ref().and_then(|out| out.hovered).map(|track| track.0 as usize);
     let stack_response = stack_out.as_ref().map(|out| out.response.clone());
     if let Some(out) = stack_out {
-        lane_events(app, &project, out);
+        lane_events(app, &project, out, mods.shift);
     }
     if cursor_before != app.playlist.cursor {
         cursor_moved(app, &project, cursor_before, &*divisions, mods);
@@ -514,13 +520,13 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 /// Hands each track's event to the header and lane hosts, and takes the cell cursor's Enter and
 /// Insert and the stack's menu requests.
-fn lane_events(app: &mut LoopcraftApp, project: &Project, out: CollectionResponse<TrackId, craft::timeline::ui::stack::TrackEvent>) {
+fn lane_events(app: &mut LoopcraftApp, project: &Project, out: CollectionResponse<TrackId, craft::timeline::ui::stack::TrackEvent>, shift: bool) {
     for event in out.events {
         match event {
             CollectionEvent::Item(track, event) => {
                 let row = track.0 as usize;
                 tracks::events(app, project, &event, row);
-                clips::events(app, project, &event, row);
+                clips::events(app, project, &event, row, shift);
                 // Enter and Insert on the cell cursor select the clips under it, else place the
                 // picker's choice there.
                 if let Some(t) = event.activate_at {
@@ -791,15 +797,8 @@ mod tests {
         rig.click("playlist.tool.select");
         on_screen(&rig, &clip_key(0));
         rig.click(&clip_key(0));
-        eprintln!(
-            "DIAG edges_resize_the_ruler_selects_time_and_the_clipboard_keys_work_on_clips: after click selected {:?} focused {:?}",
-            rig.app().playlist.selected,
-            rig.focused()
-        );
         press(&mut rig, "C", &["ctrl"]);
-        eprintln!("DIAG edges_resize_the_ruler_selects_time_and_the_clipboard_keys_work_on_clips: after copy status {:?}", rig.app().status);
         press(&mut rig, "V", &["ctrl"]);
-        eprintln!("DIAG edges_resize_the_ruler_selects_time_and_the_clipboard_keys_work_on_clips: after paste {:?} status {:?}", clips(&rig), rig.app().status);
         assert_eq!((clips(&rig), rig.app().playlist.selected.clone()), (vec![(0, 384, 384, 0), (0, 0, 384, 0)], vec![1]));
         press(&mut rig, "B", &["ctrl"]);
         let after = clips(&rig);

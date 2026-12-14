@@ -10,7 +10,7 @@ use craft::behavior::{EditEvent, EditEvents, SelectionChange};
 use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::stack::TrackEvent;
 use craft::timeline::ui::{ClipContent, ClipFace, ClipHandleEdit, ContextTarget, LineOwner, ValueLineEdit};
-use craft::timeline::{ClipEdge, ClipHandles, ClipId, ClipInfo, TrackId, ValueLineInfo};
+use craft::timeline::{ClipEdge, ClipEdit, ClipHandles, TrimKind, ClipId, ClipInfo, TrackId, ValueLineInfo};
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
@@ -273,7 +273,8 @@ fn curve_origin(clip: &Clip) -> Tick {
 ///   automation editor.
 /// - A context request on a clip (its secondary click or its menu key) opens the clip menu, on a
 ///   curve's point or bend the point menu.
-pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEvent, track: usize) {
+pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEvent, track: usize, shift: bool) {
+    clip_edits(app, &event.clip, shift);
     let on_track = |id: ClipId| Some(id.0 as usize).filter(|i| project.clips.get(*i).is_some_and(|clip| clip.track == track));
     if let Some((id, edit)) = &event.handle
         && let Some(clip) = on_track(*id)
@@ -329,6 +330,64 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
     }
     if let Some((target, rect, _)) = &event.context {
         context(app, project, target, *rect, event.context_at, track);
+    }
+}
+
+/// Applies the moves and edge trims a row reported as the steps of their gesture (one undo step
+/// per gesture). An edit carries its shift since the press, so each step applies the part not
+/// yet applied (`Playlist::dragged`). Shift on the end of an audio clip stretches what it plays.
+fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool) {
+    for (edit, key) in gesture::steps(edits, "clip") {
+        let (done_t, done_k) = match (&key, &app.playlist.dragged) {
+            (Some(now), Some((held, t, k))) if now == held => (*t, *k),
+            _ => (0, 0),
+        };
+        let at = |t: Tick| grid::app_tick(t).round() as i64;
+        let mut params = serde_json::Map::new();
+        let (command, total) = match edit {
+            ClipEdit::Move { clips, delta, track_delta, .. } => {
+                let (d, k) = (at(delta), i64::from(track_delta));
+                let clips: Vec<usize> = clips.iter().map(|id| id.0 as usize).filter(|i| app.session.project.clips.get(*i).is_some()).collect();
+                if clips.is_empty() || (d == done_t && k == done_k) {
+                    continue;
+                }
+                params.insert("clips".into(), json!(clips));
+                params.insert("dstart".into(), json!(d - done_t));
+                params.insert("dtrack".into(), json!(k - done_k));
+                ("playlist.moveClips", (d, k))
+            }
+            ClipEdit::Trim { clip, edge, kind, delta, .. } => {
+                let i = clip.0 as usize;
+                let Some(c) = app.session.project.clips.get(i).cloned() else { continue };
+                let d = at(delta);
+                let by = d - done_t;
+                if by == 0 {
+                    continue;
+                }
+                params.insert("clip".into(), json!(i));
+                let audio = matches!(c.source, ClipSource::Audio { .. });
+                let command = if edge == ClipEdge::Out {
+                    let len = (i64::from(c.len) + by).clamp(1, i64::from(u32::MAX)) as u32;
+                    params.insert("len".into(), json!(len));
+                    if audio && (shift || kind == TrimKind::Stretch) { "playlist.clipProps" } else { "playlist.setClip" }
+                } else {
+                    // The start gives up or takes back what the clip plays, which stays where it is.
+                    let by = by.clamp(-i64::from(c.offset), i64::from(c.len) - 1);
+                    params.insert("start".into(), json!((i64::from(c.start) + by) as u32));
+                    params.insert("len".into(), json!((i64::from(c.len) - by) as u32));
+                    params.insert("offset".into(), json!((i64::from(c.offset) + by) as u32));
+                    "playlist.setClip"
+                };
+                (command, (d, 0))
+            }
+            _ => continue,
+        };
+        if let Some(key) = &key {
+            params.insert("drag".into(), json!(key));
+        }
+        if app.clip_command(command, Value::Object(params)).is_some() {
+            app.playlist.dragged = key.map(|key| (key, total.0, total.1));
+        }
     }
 }
 

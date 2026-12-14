@@ -45,6 +45,8 @@ const LEVELS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 /// The merge key of the editor's line edits and of the LFO dials' drags.
 const CURVE_DRAG: &str = "autoedit";
 const LFO_DRAG: &str = "lfo";
+/// The size of the editor's body.
+const EDITOR_SIZE: egui::Vec2 = egui::vec2(940.0, 430.0);
 /// The one track of the lane the curve is the line of.
 const CURVE_TRACK: TrackId = TrackId(0);
 
@@ -68,7 +70,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         };
         let title = format!("{title}: {}", auto.name);
         let mut open = true;
-        let _ = tool_window(key, &title, &mut open).show(ui, |ui, cx| body(app, ui, cx, &project, clip, auto));
+        // The editor is a fixed well, as it always was: its curve fills what the window gives it.
+        let _ = tool_window(key, &title, &mut open).show(ui, |ui, cx| match key {
+            "autoedit" => ui.allocate_ui(EDITOR_SIZE, |ui| body(app, ui, cx, &project, clip, auto)).inner,
+            _ => body(app, ui, cx, &project, clip, auto),
+        });
         if !open {
             if key == "autoedit" {
                 app.curves.point = None;
@@ -492,11 +498,6 @@ mod tests {
 
         // The handle half way along a stretch bends it: the curve follows the pointer. A right-click straightens it.
         let (from, to) = (place.at(240.0, 0.35), place.at(240.0, 0.25));
-        eprintln!(
-            "DIAG the_editor_draws_bends_selects_and_types_levels: from {from:?} keys {:?} rects {:?}",
-            rig.keys("autoedit.curve"),
-            rig.keys("autoedit.curve").iter().map(|k| (k.clone(), rig.rect(k))).collect::<Vec<_>>()
-        );
         rig.drag(from, to);
         assert!(rig.clip().points[0].tension > 0.2 && close(rig.clip().curve_at(240.0).unwrap(), 0.25), "{:?}", rig.clip().points[0]);
         rig.click_at(to, json!({"button": "secondary"}));
