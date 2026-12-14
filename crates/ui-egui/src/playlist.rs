@@ -1348,7 +1348,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(if alt { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal });
         }
-        from_handle |= resp.drag_started_by(PointerButton::Secondary);
+        from_handle |= widgets::Sweep::pressed_on(ui, &resp, PointerButton::Secondary);
         if let (Some(pos), Some(c)) = (resp.interact_pointer_pos().filter(|_| resp.dragged_by(PointerButton::Primary)), project.clips.get(i)) {
             let mut params = json!({"clip": i, "drag": app.drag_key(name)});
             if alt {
@@ -1366,8 +1366,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for (i, handle) in gain_handles {
         let hint = "Clip gain: drag up or down; double-click for 0 dB";
         let resp = widgets::hit(app, ui, &format!("playlist.clip{i}.gain"), handle, Sense::click_and_drag(), hint);
+        from_handle |= widgets::Sweep::pressed_on(ui, &resp, PointerButton::Secondary);
         if resp.dragged_by(PointerButton::Secondary) {
-            from_handle |= resp.drag_started();
             continue;
         }
         let Some(gain) = project.clips.get(i).map(|c| c.audio.gain).filter(|_| resp.hovered() || resp.dragged() || resp.double_clicked()) else { continue };
@@ -1396,13 +1396,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     // The delete tool's drag, and a right-button drag with any tool (Alt+right-click is the clip
     // menu's), take every clip the pointer's path crosses where the grid shows it, until the
-    // button is let go: one undo step, under the key of the drag that began it.
-    let erase = !alt && !ctrl && !menu_open && (resp.drag_started_by(PointerButton::Secondary) || from_handle);
-    let button =
-        if erase { Some(PointerButton::Secondary) } else { (deleting && resp.drag_started_by(PointerButton::Primary)).then_some(PointerButton::Primary) };
+    // button is let go: one undo step, a gesture of its own from the press on.
+    let erase = !alt && !ctrl && !menu_open && (widgets::Sweep::pressed_on(ui, &resp, PointerButton::Secondary) || from_handle);
+    let button = if erase {
+        Some(PointerButton::Secondary)
+    } else {
+        (deleting && widgets::Sweep::pressed_on(ui, &resp, PointerButton::Primary)).then_some(PointerButton::Primary)
+    };
     if let Some(button) = button {
+        app.gesture += 1;
         let key = app.drag_key("erase");
-        app.playlist.sweep.begin(ui, button, key);
+        app.playlist.sweep.press(ui, button, key);
     }
     if let Some((path, key)) = app.playlist.sweep.take(ui) {
         let crossed = |c: &&loopcraft_project::Clip| path.iter().any(|stretch| widgets::crosses(*stretch, clip_rect(c).intersect(grid)));

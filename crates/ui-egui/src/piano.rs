@@ -1058,14 +1058,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // A drag of the delete tool, or of the right button with any tool, deletes every note the
     // pointer's path crosses until the button is let go: one undo step.
     let deleting = tool == Tool::Delete && !ctrl;
-    let button = if resp.drag_started_by(PointerButton::Secondary) {
+    let button = if widgets::Sweep::pressed_on(ui, &resp, PointerButton::Secondary) {
         Some(PointerButton::Secondary)
     } else {
-        (deleting && resp.drag_started_by(PointerButton::Primary)).then_some(PointerButton::Primary)
+        (deleting && widgets::Sweep::pressed_on(ui, &resp, PointerButton::Primary)).then_some(PointerButton::Primary)
     };
     if let Some(button) = button.filter(|_| !ctrl && !resp.context_menu_opened()) {
+        // A gesture of its own from the press on, before any drag is seen.
+        app.gesture += 1;
         let key = app.drag_key("erase");
-        app.piano.sweep.begin(ui, button, key);
+        app.piano.sweep.press(ui, button, key);
     }
     // The pointer is the tool in hand; the delete tool while a sweep lasts.
     if let Some(pos) = ui.input(|i| i.pointer.latest_pos()).filter(|_| app.piano.sweep.at().is_some()) {
@@ -1578,7 +1580,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sweep_follows_every_pointer_sample_of_a_frame_up_to_the_release() {
+    fn a_sweep_follows_every_pointer_sample_from_the_press_to_the_release_unless_escape_calls_it_off() {
         let mut h = harness();
         for (start, key, len) in [(200, 60, 48), (115, 62, 20), (350, 60, 10)] {
             h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": len}));
@@ -1593,20 +1595,40 @@ mod tests {
         let right = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
         let (c5, row) = (cell(&h, 0.0, 60), h.state().session.view.piano.key_height);
         let at = |tick: f32, key: u8| egui::Event::PointerMoved(c5 + vec2(tick, (60.0 - f32::from(key)) * row));
-        let start = cell(&h, 100.0, 60);
-        frame(&mut h, vec![egui::Event::PointerMoved(start), right(start, true)]);
-        frame(&mut h, vec![at(110.0, 60)]);
-        // Up over the short note on D, along E and down again: around the note on C, which the
-        // straight line from the frame's first point to its last would cross.
-        frame(&mut h, vec![at(150.0, 64), at(300.0, 64), at(300.0, 60)]);
+        let (start, end) = (cell(&h, 100.0, 60), cell(&h, 420.0, 60));
+        let press = |h: &mut Harness<'_, LoopcraftApp>| frame(h, vec![egui::Event::PointerMoved(start), right(start, true)]);
+        press(&mut h);
+        // In the first frame after the press, before any drag can have been seen: up over the
+        // short note on D, along E and down again, around the note on C, which the straight line
+        // from the press to the frame's last point would cross.
+        frame(&mut h, vec![at(110.0, 60), at(150.0, 64), at(300.0, 64), at(300.0, 60)]);
         // On along C to the release, in one frame with the last move.
-        let end = cell(&h, 420.0, 60);
         frame(&mut h, vec![egui::Event::PointerMoved(end), right(end, false)]);
         h.run_steps(2);
         assert_eq!(notes(&h), [(200, 48, 60)]);
         assert_eq!(h.state().session.history().0.len(), before + 1, "the whole drag is one undo step");
         h.state_mut().exec("edit.undo", json!({}));
         assert_eq!(notes(&h).len(), 3);
+
+        // The press, then its only move and the release in one frame: still a sweep, along C.
+        press(&mut h);
+        frame(&mut h, vec![egui::Event::PointerMoved(end), right(end, false)]);
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(115, 20, 62)]);
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h).len(), 3);
+
+        // Escape calls the sweep off: what the pointer crosses after it, with the button still held, stays.
+        let before = h.state().session.history().0.len();
+        press(&mut h);
+        frame(&mut h, vec![at(160.0, 60)]);
+        let escape = egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        frame(&mut h, vec![escape]);
+        frame(&mut h, vec![egui::Event::PointerMoved(end)]);
+        assert!(h.state().widgets.iter().any(|w| w.0 == "piano.grid"), "the piano roll is still open");
+        frame(&mut h, vec![right(end, false)]);
+        h.run_steps(2);
+        assert_eq!((notes(&h).len(), h.state().session.history().0.len()), (3, before));
     }
 
     #[test]

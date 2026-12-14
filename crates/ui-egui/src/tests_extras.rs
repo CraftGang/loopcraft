@@ -123,6 +123,27 @@ fn a_right_button_drag_deletes_every_clip_it_crosses_in_one_undo_step() {
     rig.run("edit.undo", json!({}));
     assert_eq!(clips(&rig).len(), 6);
 
+    // Escape calls the sweep off: the clip crossed after it, with the button still held, stays.
+    let lone = rig.rect("playlist.clip3");
+    let (from, to) = (lone.left_center() - vec2(30.0, 0.0), lone.right_center() + vec2(30.0, 0.0));
+    let right =
+        |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+    let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let before = history(&rig);
+    for events in [
+        vec![egui::Event::PointerMoved(from), right(from, true)],
+        vec![egui::Event::PointerMoved(from - vec2(12.0, 0.0))],
+        vec![escape],
+        vec![egui::Event::PointerMoved(to)],
+    ] {
+        rig.h.input_mut().events.extend(events);
+        rig.h.step();
+    }
+    assert!(rig.has("playlist.grid"), "the playlist is still shown");
+    rig.h.input_mut().events.push(right(to, false));
+    rig.frames(3);
+    assert_eq!((clips(&rig).len(), history(&rig)), (6, before), "{}", rig.app().status);
+
     // A right-click on a clip still deletes it alone.
     rig.click_at(rig.rect("playlist.clip3").center(), json!({"button": "secondary"}));
     assert_eq!(clips(&rig).len(), 5);
