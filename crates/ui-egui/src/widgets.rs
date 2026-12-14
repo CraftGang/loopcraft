@@ -662,6 +662,34 @@ pub fn tool_cursor(ui: &Ui, pos: Pos2, tool: Tool) {
     icon(&p, tool_icon(tool), rect, t::TEXT());
 }
 
+/// The stretch of pointer path a sweeping drag (the delete tool's, a right-button drag) covered
+/// this frame: from where the press began on the frame the drag is recognised, else from where
+/// the pointer was a frame ago. `None` while `resp` is not dragged.
+pub fn sweep(ui: &Ui, resp: &Response) -> Option<(Pos2, Pos2)> {
+    let to = resp.interact_pointer_pos().filter(|_| resp.dragged())?;
+    let from = ui.input(|i| if resp.drag_started() { i.pointer.press_origin() } else { Some(to - i.pointer.delta()) });
+    Some((from.unwrap_or(to), to))
+}
+
+/// Whether the straight path from `a` to `b` passes through `rect` (its edges count).
+pub fn crosses((a, b): (Pos2, Pos2), rect: Rect) -> bool {
+    let d = b - a;
+    let (mut enter, mut leave) = (0.0_f32, 1.0_f32);
+    // Each side cuts the path's parameter range down to where it is on the inner side.
+    for (towards, room) in [(-d.x, a.x - rect.min.x), (d.x, rect.max.x - a.x), (-d.y, a.y - rect.min.y), (d.y, rect.max.y - a.y)] {
+        if towards == 0.0 {
+            if room < 0.0 {
+                return false;
+            }
+        } else if towards < 0.0 {
+            enter = enter.max(room / towards);
+        } else {
+            leave = leave.min(room / towards);
+        }
+    }
+    enter <= leave
+}
+
 /// Paints `icon` to fit `rect`. The transport's play, stop and record are solid; every other
 /// glyph is line art with round ends, drawn in a square from -1 to 1.
 pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
@@ -1140,6 +1168,22 @@ pub fn meter(p: &egui::Painter, rect: Rect, levels: [f32; 2]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_crosses_a_rect_it_passes_through_even_with_both_ends_outside() {
+        let rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(12.0, 20.0));
+        let path = |a: (f32, f32), b: (f32, f32)| (pos2(a.0, a.1), pos2(b.0, b.1));
+        assert!(crosses(path((0.0, 15.0), (30.0, 15.0)), rect), "straight through");
+        assert!(crosses(path((30.0, 15.0), (0.0, 15.0)), rect), "backwards");
+        assert!(crosses(path((0.0, 0.0), (22.0, 30.0)), rect), "slantwise");
+        assert!(crosses(path((11.0, 15.0), (11.0, 15.0)), rect), "standing still inside");
+        assert!(!crosses(path((0.0, 0.0), (30.0, 5.0)), rect), "above it");
+        assert!(!crosses(path((0.0, 15.0), (9.0, 15.0)), rect), "stopping short");
+        assert!(!crosses(path((0.0, 12.0), (16.0, 28.0)), rect), "past its corner");
+        assert!(!crosses(path((5.0, 15.0), (5.0, 15.0)), rect), "standing still outside");
+        assert!(!crosses(path((0.0, 15.0), (30.0, 15.0)), Rect::NOTHING), "nothing shown");
+        assert!(!crosses(path((0.0, 15.0), (30.0, 15.0)), rect.intersect(Rect::from_min_max(pos2(20.0, 0.0), pos2(40.0, 40.0)))), "hidden");
+    }
 
     #[test]
     fn what_is_cached_is_made_once_and_let_go_a_frame_after_it_was_last_asked_for() {

@@ -1157,14 +1157,18 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
     let deleting = tool == Tool::Delete && !ctrl;
-    let swept = resp.interact_pointer_pos().filter(|_| !menu_open && (erasing || deleting && resp.dragged_by(PointerButton::Primary)));
-    if let Some((i, _)) = pressed_at.filter(|_| deleting).or(swept).and_then(note_at) {
+    if let Some((i, _)) = pressed_at.filter(|_| deleting && resp.clicked()).and_then(note_at) {
         app.piano.selected.clear();
-        let mut params = json!({"channel": channel, "index": i});
-        if !resp.clicked() {
-            params["drag"] = json!(key);
-        }
-        app.exec("note.remove", params);
+        app.exec("note.remove", json!({"channel": channel, "index": i}));
+    }
+    // A drag of the delete tool, or of the right button, takes every note the pointer's path
+    // crosses where the grid shows it: one undo step.
+    let path = widgets::sweep(ui, &resp).filter(|_| !menu_open && (erasing || deleting && resp.dragged_by(PointerButton::Primary)));
+    let crossed: Vec<usize> = path
+        .map_or(Vec::new(), |path| notes.iter().enumerate().filter(|(_, n)| widgets::crosses(path, note_rect(n).intersect(grid))).map(|(i, _)| i).collect());
+    if !crossed.is_empty() {
+        app.piano.selected.clear();
+        app.exec("note.removeMany", json!({"channel": channel, "indexes": crossed, "drag": key}));
     }
     // The note that sounds while the pointer is held, and how hard: a note's own velocity.
     let mut held_note = None;
@@ -1502,14 +1506,14 @@ mod tests {
         assert!(notes(&h).len() == 3 && h.state().piano.selected.is_empty());
     }
 
-    /// A drag with `button` from `from` to `to`, a frame for each of its steps.
-    fn drag(h: &mut Harness<'_, LoopcraftApp>, from: Pos2, to: Pos2, button: PointerButton) {
+    /// A drag with `button` from `from` to `to` in `steps` movements, a frame for each.
+    fn drag(h: &mut Harness<'_, LoopcraftApp>, from: Pos2, to: Pos2, button: PointerButton, steps: u32) {
         let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
         h.event(egui::Event::PointerMoved(from));
         h.event(button(from, true));
         h.run_steps(1);
-        for i in 1..=12 {
-            h.event(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 12.0)));
+        for i in 1..=steps {
+            h.event(egui::Event::PointerMoved(from + (to - from) * (i as f32 / steps as f32)));
             h.run_steps(1);
         }
         h.event(button(to, false));
@@ -1519,28 +1523,46 @@ mod tests {
     #[test]
     fn a_right_button_drag_deletes_every_note_it_crosses_in_one_undo_step() {
         let mut h = harness();
-        for (start, key) in [(0, 60), (96, 60), (192, 60), (384, 62)] {
-            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 48}));
+        for (start, key, len) in [(0, 60, 48), (96, 60, 48), (192, 60, 48), (384, 62, 48), (600, 64, 6)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": len}));
         }
         h.run_steps(2);
         let before = h.state().session.history().0.len();
         // Over nothing, it neither deletes nor draws, whatever the tool in hand.
         let (from, to) = (cell(&h, 10.0, 70), cell(&h, 300.0, 70));
-        drag(&mut h, from, to, PointerButton::Secondary);
-        assert_eq!((notes(&h).len(), h.state().session.history().0.len()), (4, before));
-        // Along C5: the three notes there go, the one on D5 stays.
+        drag(&mut h, from, to, PointerButton::Secondary, 12);
+        assert_eq!((notes(&h).len(), h.state().session.history().0.len()), (5, before));
+        // Along C5: the three notes there go, the others stay.
         let (from, to) = (cell(&h, 10.0, 60), cell(&h, 300.0, 60));
-        drag(&mut h, from, to, PointerButton::Secondary);
-        assert_eq!(notes(&h), [(384, 48, 62)]);
+        drag(&mut h, from, to, PointerButton::Secondary, 12);
+        assert_eq!(notes(&h), [(384, 48, 62), (600, 6, 64)]);
         assert_eq!(h.state().session.history().0.len(), before + 1, "the whole drag is one undo step");
         h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h).len(), 5);
+
+        // One quick movement that starts and ends beside a short note still takes it.
+        let (from, to) = (cell(&h, 560.0, 64), cell(&h, 660.0, 64));
+        drag(&mut h, from, to, PointerButton::Secondary, 1);
         assert_eq!(notes(&h).len(), 4);
+        assert!(!notes(&h).contains(&(600, 6, 64)));
+        h.state_mut().exec("edit.undo", json!({}));
+
+        // Scrolled so that a note lies behind the keyboard, a drag onto the keys leaves it be.
+        let (grid, y) = (rect_of(&h, "piano.grid"), cell(&h, 0.0, 62).y);
+        h.state_mut().piano.scroll = 452.0;
+        h.run_steps(2);
+        assert_eq!(h.state().piano.scroll, 452.0, "the note's place, 20 points left of the grid");
+        drag(&mut h, pos2(grid.left() + 20.0, y), pos2(grid.left() - 40.0, y), PointerButton::Secondary, 12);
+        assert_eq!(notes(&h).len(), 5);
+        h.state_mut().piano.scroll = 0.0;
+        h.run_steps(2);
+
         // The delete tool's own drag, with the left button, still takes what it crosses.
         h.state_mut().session.view.piano.tool = Tool::Delete;
         h.run_steps(1);
         let (from, to) = (cell(&h, 10.0, 60), cell(&h, 300.0, 60));
-        drag(&mut h, from, to, PointerButton::Primary);
-        assert_eq!(notes(&h), [(384, 48, 62)]);
+        drag(&mut h, from, to, PointerButton::Primary, 12);
+        assert_eq!(notes(&h), [(384, 48, 62), (600, 6, 64)]);
     }
 
     #[test]
