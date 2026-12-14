@@ -175,7 +175,6 @@ fn performance(app: &mut LoopcraftApp, ui: &mut Ui) {
         .range(0.0..=1.0)
         .zones(MeterZones::new(WARN, 1.0))
         .axis(Axis::X)
-        .automation_key("performance.load")
         .show(ui);
 
     let block_ms = load.block as f32 * 1000.0 / rate.max(1.0);
@@ -183,7 +182,7 @@ fn performance(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The last two stand still on a healthy engine once it is warm: a block the callback could not
     // render because the renderer was held, and memory asked for on the render path, can each be heard.
     let read_outs = [
-        ("average", "Audio load", average, "Audio load: the share of its time the engine takes to make the sound"),
+        ("load", "Audio load", average, "Audio load: the share of its time the engine takes to make the sound"),
         ("peak", "Peak load", format!("{:.0}%", load.peak * 100.0), "Peak load: the most a block has taken; at 100% it came late and can be heard"),
         ("voices", "Voices", voices.to_string(), "Voices: the notes and audio clips sounding now"),
         ("output", "Output", output, "Output: the device's sample rate and the size of the blocks it asks for"),

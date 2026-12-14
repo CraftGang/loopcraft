@@ -11,7 +11,7 @@ use craft::audio::ui::meter::MeterLook;
 use craft::behavior::MotionMode;
 use craft::theme::{ContrastChoice, ModeChoice, ThemeDef, ThemeId};
 use craft::timeline::ui::TransportLook;
-use craft::ui::fonts::{EmbeddedFace, FontRef, LanguageScripts, UiFonts};
+use craft::ui::fonts::{EmbeddedFace, Emoji, FontRef, LanguageScripts, UiFonts, emoji_icon_font, noto_emoji};
 use craft::ui::runtime::drag::DragBadgeLook;
 use craft::ui::runtime::env::{RootEnv, Scale};
 use loopcraft_engine::Theme;
@@ -31,13 +31,17 @@ const DESK_FILE: &[u8] = include_bytes!("../themes/loopcraft-desk.json");
 /// The font stack with the app face and the craft faces, for `embed::install`. Dense panels need
 /// narrow letters, so Roboto Condensed leads the interface family; the medium weight of headers
 /// and displays comes from the framework's text roles on the same variable face.
+// `Emoji` is `#[non_exhaustive]`: outside its crate it is built by assigning fields.
+#[allow(clippy::field_reassign_with_default)]
 pub fn fonts<'a>(scripts: &'a dyn LanguageScripts) -> UiFonts<'a> {
-    UiFonts::new(scripts)
-        .app_face("Roboto Condensed", egui::FontData::from_static(UI_FONT), &[FontRef::proportional()])
-        // The star that marks a favourite, which the app's face lacks.
-        .egui_face("emoji-icon-font", &[FontRef::proportional()])
-        .egui_face("NotoEmoji-Regular", &[FontRef::proportional()])
-        .craft_faces(CRAFT_FONTS)
+    // The star that marks a favourite, which the app's face lacks: egui's monochrome emoji faces.
+    let mut emoji = Emoji::default();
+    emoji.monochrome = noto_emoji();
+    let mut fonts = UiFonts::new(scripts).app_face("Roboto Condensed", egui::FontData::from_static(UI_FONT), &[FontRef::proportional()]);
+    if let Some(icons) = emoji_icon_font() {
+        fonts = fonts.app_face("emoji-icon-font", icons, &[FontRef::proportional()]);
+    }
+    fonts.emoji(emoji).craft_faces(CRAFT_FONTS)
 }
 
 /// The root env the preferences ask for: the library theme and its mode, contrast, motion, scale,
