@@ -1780,6 +1780,30 @@ mod tests {
         h.state_mut().exec("edit.undo", json!({}));
         assert_eq!(notes(&h), all);
 
+        // The same, then a right-button drag from the keyboard let go over the third: that release
+        // is no click, and the third stays.
+        let keys = pos2(rect_of(&h, "piano.grid").left() - 30.0, over_third.y);
+        frame(&mut h, vec![moved(start), right(start, true)]);
+        frame(
+            &mut h,
+            vec![
+                moved(end),
+                right(end, false),
+                moved(on_last),
+                right(on_last, true),
+                right(on_last, false),
+                moved(keys),
+                right(keys, true),
+                moved(over_third),
+                right(over_third, false),
+            ],
+        );
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(0, 192, 60), (96, 192, 60), (500, 48, 60)]);
+        h.state_mut().exec("edit.undo", json!({}));
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), all);
+
         // Out of the window with the button held and back elsewhere: what lies between where the
         // pointer left and where it came back stays, and the delete cursor is gone while it is out.
         let before = h.state().session.history().0.len();

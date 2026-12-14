@@ -781,16 +781,26 @@ impl Sweep {
     }
 }
 
-/// Where `button` was last let go this frame, the place of a click of it this frame even when the
-/// pointer moved on in the same frame; else where the pointer is on `resp`.
+/// Where the click of `button` on `resp` this frame was let go, even when the pointer moved on, or
+/// pressed and dragged elsewhere, after it in the same frame: the last release of `button` that
+/// ends a press on `resp` the pointer did not move further than a click may from (as egui tells a
+/// click from a drag); the first release, of a press in an earlier frame, when no later one is.
+/// Else where the pointer is on `resp`.
 pub fn released_at(ui: &Ui, resp: &Response, button: egui::PointerButton) -> Option<Pos2> {
-    let released = ui.input(|i| {
-        i.raw.events.iter().rev().find_map(|e| match e {
-            egui::Event::PointerButton { pos, button: which, pressed: false, .. } if *which == button => Some(*pos),
-            _ => None,
-        })
-    });
-    released.or_else(|| resp.interact_pointer_pos())
+    let (events, reach) = (ui.input(|i| i.raw.events.clone()), ui.ctx().options(|o| o.input_options.max_click_dist));
+    let on = |at: Pos2| resp.interact_rect.contains(at) && ui.ctx().layer_id_at(at) == Some(resp.layer_id);
+    // A press of `button` on `resp` that is still a click, where it was (not known for one held
+    // from an earlier frame, which egui has judged by then).
+    let (mut press, mut clicked) = (Some(None::<Pos2>), None);
+    for event in &events {
+        match event {
+            egui::Event::PointerButton { pos, button: which, pressed: true, .. } if *which == button => press = on(*pos).then_some(Some(*pos)),
+            egui::Event::PointerMoved(to) if press.flatten().is_some_and(|from| from.distance(*to) > reach) => press = None,
+            egui::Event::PointerButton { pos, button: which, pressed: false, .. } if *which == button && press.take().is_some() => clicked = Some(*pos),
+            _ => {}
+        }
+    }
+    clicked.or_else(|| resp.interact_pointer_pos())
 }
 
 /// Follows `held` through this frame's events, as they came whatever the frame's controls

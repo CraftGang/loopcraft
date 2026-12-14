@@ -300,6 +300,31 @@ fn a_right_button_drag_takes_the_clip_on_top_and_escape_leaves_the_release_no_cl
     rig.run("edit.undo", json!({}));
     assert_eq!(clips(&rig), all);
 
+    // The same, then a right-button drag from the track's header let go over the third: that
+    // release is no click, and the third stays.
+    let header = rig.rect("playlist.track1.name").center();
+    frames(
+        &mut rig,
+        vec![
+            vec![moved(start), right(start, true)],
+            vec![
+                moved(a.center()),
+                right(a.center(), false),
+                moved(c.center()),
+                right(c.center(), true),
+                right(c.center(), false),
+                moved(header),
+                right(header, true),
+                moved(b.center()),
+                right(b.center(), false),
+            ],
+        ],
+    );
+    assert_eq!(clips(&rig), [(0, 0), (0, 64), (1, 1536)], "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig), all);
+
     // A sweep let go and a click on a later clip's menu button in the same frame: the menu is that
     // clip's, at its place after the sweep (its Mute mutes it, not the clip after it).
     let button = rig.rect("playlist.clip3.menu").center();
