@@ -137,7 +137,9 @@ pub(crate) fn editor_body(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTar
     if let Some(hosted) = plugin.hosted.as_deref() {
         return installed(app, ui, &tag, hosted);
     }
-    let _ = Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
+    let _ = widgets::built_apart(|| Stack::new().gap(Gap::Stack)).show(ui, |ui, _| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("plugin editor body");
         presets(app, ui, place, plugin, &tag);
         display(app, ui, &project, place, plugin, &tag);
         parameters(app, ui, &project, target, place, plugin, &tag);
@@ -290,7 +292,7 @@ fn link_row(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, (insert, slo
         None => Text::new("Nothing yet").shade(Shade::Muted),
     };
     let mut what = Some(what);
-    let _ = Row::new().fill_width().align(RowAlign::Start).show(ui, |ui, _| {
+    let _ = widgets::built_apart(|| Row::new().fill_width().align(RowAlign::Start)).show(ui, |ui, _| {
         let button =
             Button::new("Link to…").automation_key(format!("{tag}.link")).tooltip("Link to…: click, then move a knob or fader. Right-click unlinks").show(ui);
         if button.clicked() {
@@ -344,7 +346,7 @@ fn parameters(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Pl
     let used = cells.iter().map(|(column, _)| column + 1).max().unwrap_or(0);
     // A page stands in the window its plugin's widest page makes.
     let used = if pages.is_empty() { used } else { used.max(COLUMNS) };
-    let _ = Row::new().align(RowAlign::Start).show(ui, |ui, _| {
+    let _ = widgets::built_apart(|| Row::new().align(RowAlign::Start)).show(ui, |ui, _| {
         knob_grid(app, ui, project, place, plugin, tag, &shown, &cells, used);
         if !pages.is_empty() {
             plots::envelope(app, ui, place, plugin, tag);
@@ -463,7 +465,7 @@ fn channel_settings(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, inde
         (true, true) => "Hide".to_string(),
         (true, false) => "Polyphony, cut, arpeggio, echo, time, tuning".to_string(),
     };
-    let _ = Row::new().fill_width().align(RowAlign::Start).show(ui, |ui, _| {
+    let _ = widgets::built_apart(|| Row::new().fill_width().align(RowAlign::Start)).show(ui, |ui, _| {
         let edit = Disclosure::new(Bind::given(open))
             .label("Channel settings")
             .automation_key(format!("{tag}.channel"))
@@ -508,7 +510,7 @@ fn installed(app: &mut LoopcraftApp, ui: &mut Ui, tag: &str, hosted: &Hosted) {
         };
         (status, handle.is_some_and(|handle| host.is_some_and(|host| host.editor_open(handle))))
     };
-    let _ = Stack::new().pad(Pad::Regular).show(ui, |ui, _| {
+    let _ = widgets::built_apart(|| Stack::new().pad(Pad::Regular)).show(ui, |ui, _| {
         Text::new(hosted.name.clone()).role(TypeRole::Title).show(ui);
         Text::new(made.clone()).shade(Shade::Muted).show(ui);
         Text::new(status.clone()).shade(Shade::Muted).show(ui);
@@ -583,8 +585,8 @@ fn readings(app: &mut LoopcraftApp, ui: &mut Ui, at: (usize, usize), plugin: &Pl
         ];
         (cells, None, measured.then(|| (format!("{off:+.1} LU against the target"), good)), there && value(0) > loudness::FLOOR)
     };
-    let _ = Stack::new().surface(SurfaceKind::Well).pad(Pad::Control).fill_width().show(ui, |ui, _| {
-        let _ = Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+    let _ = widgets::built_apart(|| Stack::new().surface(SurfaceKind::Well).pad(Pad::Control).fill_width()).show(ui, |ui, _| {
+        let _ = widgets::built_apart(|| Row::new().fill_width().align(RowAlign::SpaceBetween)).show(ui, |ui, _| {
             for (name, text, tone) in &cells {
                 let _ = Stack::new().gap(Gap::None).show(ui, |ui, _| {
                     Text::new(*name).role(TypeRole::Caption).shade(Shade::Muted).show(ui);

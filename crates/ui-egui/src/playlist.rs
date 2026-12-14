@@ -36,6 +36,7 @@ use loopcraft_project::{ClipSource, MAX_TICK, Project};
 use serde_json::{Value, json};
 
 use crate::grid::{self, MusicGrid};
+use crate::widgets::built_apart;
 use crate::{DragPayload, LoopcraftApp, markerlane, overview, tempolane};
 
 pub(crate) use loopcraft_engine::views::Tool;
@@ -370,28 +371,34 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         |ui| {
             let words = Env::of(ui).words::<TimelineWords>();
             let header = HeaderColumns::measure(ui, &infos, None, 0.0);
-            Stack::new().sizing(Sizing::Fill).command_scope(SCOPE).show(ui, |ui, cx| {
-                Row::new().sizing(Sizing::Fill).show(ui, |ui, _| {
+            built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(SCOPE)).show(ui, |ui, cx| {
+                built_apart(|| Row::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
                     strip::picker(app, ui, &project);
-                    Stack::new().sizing(Sizing::Fill).show(ui, |ui, _| {
+                    built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
+                        #[cfg(test)]
+                        crate::tests_stack::diag_probe("playlist timeline stack body");
                         overview::show(app, ui, &project, (ui.available_width() - header.extent()).max(0.0));
                         // The overview may have moved the view: the timeline starts from where it left it.
                         (view, cursor, scroll) = (app.playlist.view, app.playlist.cursor, app.playlist.track_scroll);
-                        let timeline = TimelineView::new("Playlist", Bind::bound(&mut view), grid::format(), end)
-                            .lanes()
-                            .header_extent(header.extent())
-                            .divisions(Arc::clone(&divisions))
-                            .division_look(DivisionLook::Phrases)
-                            .alt_wheel(AltWheel::Pane)
-                            .time_keys(TimeKeys::Cells)
-                            .follow(follow, playing, playhead)
-                            .overlay(&overlay)
-                            .track_key("playlist.grid");
-                        let timeline = match show_range {
-                            Some(range) => timeline.show_range(range),
-                            None => timeline,
-                        };
+                        let timeline = built_apart(|| {
+                            let timeline = TimelineView::new("Playlist", Bind::bound(&mut view), grid::format(), end)
+                                .lanes()
+                                .header_extent(header.extent())
+                                .divisions(Arc::clone(&divisions))
+                                .division_look(DivisionLook::Phrases)
+                                .alt_wheel(AltWheel::Pane)
+                                .time_keys(TimeKeys::Cells)
+                                .follow(follow, playing, playhead)
+                                .overlay(&overlay)
+                                .track_key("playlist.grid");
+                            match show_range {
+                                Some(range) => timeline.show_range(range),
+                                None => timeline,
+                            }
+                        });
                         timeline.show(ui, |ui, _| {
+                            #[cfg(test)]
+                            crate::tests_stack::diag_probe("playlist timeline body");
                             TopStrip::new(header.extent()).show(ui, |ui, _| {
                                 Stack::new().show(ui, |_, _| {});
                                 Stack::new().show(ui, |ui, _| {
@@ -418,11 +425,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             // Closures of a concrete type (no drop code), so the rows can borrow them for the data's own borrow.
                             let lines: Vec<_> = datas.iter().map(|data| move |id| data.line_of(id)).collect();
                             let source = Tracks::new(&infos);
-                            let stack = TrackStack::new("Tracks", &header.for_tracks(&infos), &words)
-                                .tracks(&infos)
-                                .scroll(Bind::bound(&mut scroll))
-                                .cursor(Bind::bound(&mut cursor))
-                                .automation_key("playlist.tracks");
+                            let columns = header.for_tracks(&infos);
+                            let stack = built_apart(|| {
+                                TrackStack::new("Tracks", &columns, &words)
+                                    .tracks(&infos)
+                                    .scroll(Bind::bound(&mut scroll))
+                                    .cursor(Bind::bound(&mut cursor))
+                                    .automation_key("playlist.tracks")
+                            });
                             let out = stack.show_items(ui, &source, &mut |key, icx| {
                                 let row = infos.iter().position(|track| track.id == *key).unwrap_or(0);
                                 let (clips, content) = &lanes[row];

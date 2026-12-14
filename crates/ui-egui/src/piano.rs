@@ -762,7 +762,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut report: Option<PianoRollOutput> = None;
     let mut fired: Vec<Pick> = Vec::new();
     let View { view, top_key, cursor, anchor, .. } = &mut app.piano;
-    let body = Stack::new().sizing(Sizing::Fill).command_scope(<PianoCommand as CommandSet>::SCOPE).show(ui, |ui, cx| {
+    let body = crate::widgets::built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(<PianoCommand as CommandSet>::SCOPE)).show(ui, |ui, cx| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("piano roll body");
         for command in PianoCommand::ALL {
             cx.publish(command, CommandState::new().enabled(true));
         }

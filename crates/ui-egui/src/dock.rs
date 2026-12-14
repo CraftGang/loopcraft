@@ -630,6 +630,15 @@ struct Bodies<'a> {
 impl DockPanels<Panel> for Bodies<'_> {
     fn body(&mut self, panel: &Panel, ui: &mut Ui, _: &mut BodyCx<'_>) {
         let app = &mut *self.app;
+        #[cfg(test)]
+        crate::tests_stack::diag_probe(match panel {
+            Panel::Playlist => "dock body playlist",
+            Panel::PianoRoll => "dock body piano roll",
+            Panel::Rack => "dock body rack",
+            Panel::Mixer => "dock body mixer",
+            Panel::Browser => "dock body browser",
+            Panel::Plugin(_) => "dock body plugin",
+        });
         match *panel {
             Panel::Playlist => playlist::show(app, ui),
             Panel::PianoRoll => {

@@ -1212,6 +1212,8 @@ impl LoopcraftApp {
     /// The desk's body: the dock with its panels, then the tool windows, the render strip and the
     /// dialogs over it. Every pass of the root window.
     fn desk_body(&mut self, ui: &mut egui::Ui) {
+        #[cfg(test)]
+        tests_stack::diag_probe("desk_body");
         dock::Desk::show(self, ui);
         export::show(self, ui);
         midiimport::show(self, ui);
@@ -1234,13 +1236,17 @@ impl LoopcraftApp {
     /// One pass of the root window: the typing keyboard, then the window shell with the desk bar
     /// (the title bar under custom chrome, else the options bar) over the desk.
     fn frame(&mut self, ui: &mut egui::Ui) {
+        #[cfg(test)]
+        tests_stack::diag_probe("frame");
         self.typing_keyboard(ui.ctx());
         let chrome = self.chrome;
-        let shown = AppShell::new(WindowKey::main())
-            .title_bar_if(chrome, |_| None, |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui))
-            .options_bar(!chrome, |_| None, |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui))
-            .body(|ui, _, app: &mut LoopcraftApp| app.desk_body(ui))
-            .show(ui, self);
+        let shell = widgets::built_apart(|| {
+            AppShell::new(WindowKey::main())
+                .title_bar_if(chrome, |_| None, |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui))
+                .options_bar(!chrome, |_| None, |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui))
+                .body(|ui, _, app: &mut LoopcraftApp| app.desk_body(ui))
+        });
+        let shown = shell.show(ui, self);
         // The OS files dropped on the window that no panel took (`AppShellOutput::dropped_files`,
         // `shell/app_shell.rs:534`): a pass reports only its own drop, so a pass run again opens
         // nothing twice.

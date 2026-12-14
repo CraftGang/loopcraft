@@ -14,9 +14,55 @@ use crate::{LoopcraftApp, PluginTarget};
 /// A quarter of the stack of the smallest main thread we run on.
 const STACK: usize = 256 * 1024;
 
+// DIAG: the stack depth at named points of the frame, below the test thread's start. Written
+// straight to the process's stderr (no capture), since an overflow aborts before the capture shows.
+thread_local! {
+    static DIAG_BASE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DIAG_DEEPEST: std::cell::RefCell<std::collections::HashMap<String, usize>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+#[inline(never)]
+fn diag_here() -> usize {
+    let here = 0u8;
+    std::hint::black_box(&here) as *const u8 as usize
+}
+
+/// DIAG: records the depth at `at` and prints it the first time and whenever it grows by 512 B.
+#[inline(never)]
+pub(crate) fn diag_probe(at: &str) {
+    let base = DIAG_BASE.with(std::cell::Cell::get);
+    if base == 0 {
+        return;
+    }
+    let depth = base.saturating_sub(diag_here());
+    let grew = DIAG_DEEPEST.with(|deepest| {
+        let mut deepest = deepest.borrow_mut();
+        let was = deepest.get(at).copied();
+        if was.is_none_or(|was| depth >= was + 512) {
+            deepest.insert(at.to_string(), depth);
+            true
+        } else {
+            false
+        }
+    });
+    if grew {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "DIAG a_frame_with_every_window_open_fits_a_small_stack: {at}: {:.1} KB", depth as f64 / 1024.0);
+    }
+}
+
+/// DIAG: reports a phase of the test unconditionally.
+fn diag_phase(at: &str) {
+    use std::io::Write as _;
+    let depth = DIAG_BASE.with(std::cell::Cell::get).saturating_sub(diag_here());
+    let _ = writeln!(std::io::stderr(), "DIAG a_frame_with_every_window_open_fits_a_small_stack: phase {at} (at {} KB)", depth / 1024);
+}
+
 #[test]
 fn a_frame_with_every_window_open_fits_a_small_stack() {
     let work = || {
+        DIAG_BASE.with(|base| base.set(diag_here()));
+        diag_phase("start");
         scratch_data();
         let build = || {
             let mut session = Session::default();
@@ -64,11 +110,14 @@ fn a_frame_with_every_window_open_fits_a_small_stack() {
         (tools.generators, tools.effects, tools.performance, tools.toolbars, tools.log) = (true, true, true, true, true);
         (view.remote_control, view.touch_controller, view.about) = (true, true, true);
         let mut most = 0;
+        diag_phase(&format!("empty desk drawn, {baseline} nodes"));
         for tab in prefs::Tab::ALL {
             rig.h.state_mut().session.view.settings = Some(tab);
+            diag_phase(&format!("settings tab {tab:?}"));
             rig.frames(3);
             most = most.max(rig.nodes());
         }
+        diag_phase(&format!("full frames drawn, {most} nodes, {} plugin windows", rig.app().plugin_windows.len()));
         (baseline, most, rig.app().plugin_windows.len(), channels.len() + 8)
     };
     let thread = std::thread::Builder::new().name("a frame of every window on a 256 KB stack".into()).stack_size(STACK);
