@@ -45,6 +45,10 @@ pub(crate) const PROPS: &str = "props";
 pub(crate) const PROPS_MANY: &str = "propsMany";
 /// The channel rack's Randomize, on a row's steps.
 pub(crate) const RANDOMIZE_STEPS: &str = "randomizeSteps";
+/// What a rack tool keeps of the row and pattern it was opened for, besides their places: the
+/// row's channel id and the pattern's name. Not handed to the command.
+pub(crate) const ROW_ID: &str = "rowId";
+pub(crate) const PATTERN_NAME: &str = "patternName";
 
 /// More ticks than a pattern is ever long.
 const TICKS: f64 = 1e6;
@@ -183,7 +187,14 @@ pub(crate) const TOOLS: &[Tool] = &[
         id: RANDOMIZE_STEPS,
         label: "Randomize steps",
         command: "step.randomize",
-        fields: &[("channel", "", Input::Fixed), ("density", "Density", Input::Number(0.0, 1.0, 0.4, 0.05)), SEED],
+        fields: &[
+            ("channel", "", Input::Fixed),
+            ("pattern", "", Input::Fixed),
+            (ROW_ID, "", Input::Fixed),
+            (PATTERN_NAME, "", Input::Fixed),
+            ("density", "Density", Input::Number(0.0, 1.0, 0.4, 0.05)),
+            SEED,
+        ],
     },
     Tool {
         id: PROPS,
@@ -270,7 +281,13 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     done = done.or_else(|| app.entered(ctx, id).then_some(true));
     // A command that refuses its parameters keeps the dialog open on the reason (in the hint bar).
     let closed = match done.filter(|_| open) {
-        Some(true) if on_steps(tool) => app.exec(tool.command, Value::Object(params.clone())).is_some(),
+        Some(true) if on_steps(tool) => match steps_target(app, &params) {
+            Some(sent) => app.exec(tool.command, Value::Object(sent)).is_some(),
+            None => {
+                app.status = format!("{}: the row or pattern it was opened for is gone; nothing changed", tool.label);
+                true
+            }
+        },
         Some(true) if on_clips(tool) => app.clip_command(tool.command, Value::Object(params.clone())).is_some(),
         Some(true) => app.note_tool(tool.command, Value::Object(params.clone())),
         Some(false) => true,
@@ -288,6 +305,23 @@ fn on_clips(tool: &Tool) -> bool {
 /// Whether the tool is the channel rack's, on the steps of the row it was opened for.
 fn on_steps(tool: &Tool) -> bool {
     tool.command.starts_with("step.")
+}
+
+/// What a rack tool's command takes: the row and pattern it was opened for, found again (the
+/// row by its channel's id, wherever the rack has moved it; the pattern at its place, while it
+/// keeps its name). `None` once either is gone, so Apply never lands on another row or pattern.
+fn steps_target(app: &LoopcraftApp, params: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let project = &app.session.project;
+    let id = params.get(ROW_ID)?.as_u64()?;
+    let channel = project.channels.iter().position(|ch| u64::from(ch.id) == id)?;
+    let pattern = params.get("pattern")?.as_u64()?;
+    let name = params.get(PATTERN_NAME)?.as_str()?;
+    project.patterns.get(usize::try_from(pattern).ok()?).filter(|p| p.name == name)?;
+    let mut sent = params.clone();
+    sent.remove(ROW_ID);
+    sent.remove(PATTERN_NAME);
+    sent.insert("channel".into(), json!(channel));
+    Some(sent)
 }
 
 /// Paints the dialog and applies what is clicked to `params`. Returns what its buttons said:
@@ -329,7 +363,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &m
     let foot = Rect::from_min_max(pos2(area.left(), area.bottom() - 24.0), area.max);
     let (target, buttons) = foot.split_left_right_at_x(foot.right() - 172.0);
     let clips = params.get("clips").and_then(Value::as_array).map_or(1, Vec::len);
-    let row = params.get("channel").and_then(Value::as_u64).and_then(|i| app.session.project.channels.get(i as usize));
+    let row = params.get(ROW_ID).and_then(Value::as_u64).and_then(|id| app.session.project.channels.iter().find(|ch| u64::from(ch.id) == id));
     let on = match app.note_targets() {
         _ if on_steps(tool) => row.map_or_else(|| "On the row's steps".to_string(), |ch| format!("On the steps of {}", ch.name)),
         _ if on_clips(tool) && clips == 1 => "On the clip".to_string(),
@@ -353,7 +387,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &m
         ui,
         "piano.dialog.cancel",
         left.shrink2(vec2(2.0, 0.0)),
-        "Close",
+        if on_steps(tool) { "Cancel" } else { "Close" },
         false,
         &format!("Close without changing the {what} (Escape)"),
     );

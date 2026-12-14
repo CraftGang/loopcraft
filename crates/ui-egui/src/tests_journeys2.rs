@@ -1402,21 +1402,32 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
         assert!(shown.as_ref().is_some_and(|d| d.tool == RANDOMIZE_STEPS && d.params["channel"] == 2), "{shown:?} {}", rig.app().status);
         assert!(rig.has("piano.dialog.density") && rig.has("piano.dialog.seed"));
     };
-    // The density in steps of a twentieth, and the seed to `seed`, by the dialog's keys.
+    // The density in steps of a twentieth, and the seed to `seed`, by the dialog's keys: a
+    // bounded number of presses, so keys that stop working fail here rather than loop.
     let set = |rig: &mut Rig, density: f64, seed: f64| {
-        while param(rig, "density") < density - 1e-6 {
-            rig.click("piano.dialog.density.more");
+        for _ in 0..40 {
+            let (at, key) = (param(rig, "density"), if param(rig, "density") < density { "more" } else { "less" });
+            if (at - density).abs() < 1e-6 {
+                break;
+            }
+            rig.click(&format!("piano.dialog.density.{key}"));
         }
-        while param(rig, "seed") != seed {
-            let key = if param(rig, "seed") < seed { "more" } else { "less" };
-            rig.click(&format!("piano.dialog.seed.{key}"));
+        for _ in 0..200 {
+            let at = param(rig, "seed");
+            if at == seed {
+                break;
+            }
+            rig.click(&format!("piano.dialog.seed.{}", if at < seed { "more" } else { "less" }));
         }
-        assert_eq!((param(rig, "density"), param(rig, "seed")), (density, seed));
+        let (density_at, seed_at) = (param(rig, "density"), param(rig, "seed"));
+        assert!((density_at - density).abs() < 1e-6 && seed_at == seed, "density {density_at}, seed {seed_at}");
     };
     open(&mut rig);
     assert!(project(&rig) == before);
 
-    // Cancel leaves the row as it was.
+    // Cancel, with the settings changed, leaves the row as it was.
+    set(&mut rig, 1.0, 3.0);
+    assert!(rig.has("piano.dialog.cancel"));
     rig.click("piano.dialog.cancel");
     assert!(dialog(&rig).is_none() && project(&rig) == before);
 
@@ -1443,5 +1454,26 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
     assert!(!first.is_empty() && first.len() < 16, "{first:?}");
     assert_eq!(roll(&mut rig, 7.0), first);
     assert_ne!(roll(&mut rig, 8.0), first);
+
+    // The dialog keeps to the row and pattern it was opened for: the rack reordered and another
+    // pattern picked meanwhile, Apply still fills that row of the first pattern.
+    open(&mut rig);
+    set(&mut rig, 1.0, 42.0);
+    let neighbour = steps(&rig, 0, 1);
+    rig.run("channel.moveUp", json!({"channel": 2}));
+    rig.run("pattern.add", json!({}));
+    assert_ne!(rig.app().session.pattern, 0);
+    rig.click("piano.dialog.go");
+    assert!(dialog(&rig).is_none(), "{}", rig.app().status);
+    assert_eq!(steps(&rig, 0, 1), (0..16).collect::<Vec<u32>>());
+    assert_eq!(steps(&rig, 0, 2), neighbour);
+    assert!(rig.app().session.project.patterns[1].notes.values().all(Vec::is_empty));
+
+    // With its row deleted meanwhile, Apply changes nothing and says why.
+    open(&mut rig);
+    rig.run("channel.remove", json!({"channels": [2]}));
+    let gone = project(&rig);
+    rig.click("piano.dialog.go");
+    assert!(dialog(&rig).is_none() && project(&rig) == gone && rig.app().status.contains("gone"), "{}", rig.app().status);
     let _ = std::fs::remove_dir_all(dir);
 }
