@@ -11,8 +11,11 @@ use serde_json::json;
 use crate::rig::{Rig, scratch_data};
 use crate::{LoopcraftApp, PluginTarget};
 
-/// A quarter of the stack of the smallest main thread we run on.
-const STACK: usize = 256 * 1024;
+/// Half the stack of the smallest main thread we run on (1 MB on Windows and wasm). Production drew this frame in about
+/// 70 KB under a quarter (256 KB); the Craft framework's retained layout pipeline needs more per container level (about
+/// 390 KB measured with every window open, of which the app's own frames are about 5 KB), so the port's budget is half
+/// (developer ruling q220, 2026-12-14). A frame that needs more than this is still a failure.
+const STACK: usize = 512 * 1024;
 
 // DIAG: the stack depth at named points of the frame, below the test thread's start. Written
 // straight to the process's stderr (no capture), since an overflow aborts before the capture shows.
@@ -120,7 +123,7 @@ fn a_frame_with_every_window_open_fits_a_small_stack() {
         diag_phase(&format!("full frames drawn, {most} nodes, {} plugin windows", rig.app().plugin_windows.len()));
         (baseline, most, rig.app().plugin_windows.len(), channels.len() + 8)
     };
-    let thread = std::thread::Builder::new().name("a frame of every window on a 256 KB stack".into()).stack_size(STACK);
+    let thread = std::thread::Builder::new().name("a frame of every window on a 512 KB stack".into()).stack_size(STACK);
     let (baseline, nodes, plugins, opened) = thread.spawn(work).unwrap().join().unwrap();
     assert!(
         nodes > baseline && plugins >= opened,
