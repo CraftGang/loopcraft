@@ -181,7 +181,7 @@ mod tests {
         rig.frames(3);
         assert_eq!(rig.app().session.view.midi_import.as_ref().unwrap().options.mode, Mode::AppendChannels, "the project has notes now");
         rig.click("midiImport.patterns.markers");
-        rig.key("Enter");
+        rig.click("midiImport.go");
         let session = &rig.app().session;
         assert_eq!(
             (session.project.channels.len(), session.project.patterns.len(), session.project.clips.len(), session.view.midi_import.is_none()),

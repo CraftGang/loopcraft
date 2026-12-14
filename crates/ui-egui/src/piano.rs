@@ -798,6 +798,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let corner = Button::new(lane.names().0).automation_key("piano.lane.kind");
             let roll = PianoRoll::new("Piano roll", &rolled[..], Bind::bound(&mut *top_key))
                 .automation_key("piano")
+                .sizing(Sizing::Fill)
                 .ghosts(&ghosts[..])
                 .ghosts_pickable(!set.ghost_lock)
                 .selection(&selection[..])

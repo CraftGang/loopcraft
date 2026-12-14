@@ -338,6 +338,10 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
 /// yet applied (`Playlist::dragged`). Shift on the end of an audio clip stretches what it plays.
 fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool) {
     for (edit, key) in gesture::steps(edits, "clip") {
+        #[cfg(test)]
+        if shift {
+            eprintln!("DIAG an_audio_clip_is_stretched_slipped_faded_and_crossed_over_by_hand: step {edit:?} key {key:?}");
+        }
         let (done_t, done_k) = match (&key, &app.playlist.dragged) {
             (Some(now), Some((held, t, k))) if now == held => (*t, *k),
             _ => (0, 0),

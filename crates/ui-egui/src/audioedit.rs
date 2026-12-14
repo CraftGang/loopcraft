@@ -38,7 +38,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, PathRow, PathRowLook};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{Draw, TextRun};
-use craft::ui::runtime::commands::EditCommands;
+use craft::ui::runtime::commands::{CommandState, EditCommands};
 use craft::ui::runtime::derived::{derived, derived_kept};
 use craft::ui::runtime::env::{Env, Label};
 use egui::{Color32, Rect, Ui, pos2};
@@ -201,6 +201,14 @@ fn body(
         .command_scope(EditorCommand::SCOPE)
         .show(ui, |ui, cx| {
             let mut asked: Asked = None;
+            // The chords the scope takes while focus is inside it, each as the editor's own state allows.
+            let selected = state.selection.is_some();
+            cx.publish(EditCommands::Undo, CommandState::new().enabled(!state.edits.is_empty()));
+            cx.publish(EditCommands::Redo, CommandState::new().enabled(!state.undone.is_empty()));
+            cx.publish(EditorCommand::Redo, CommandState::new().enabled(!state.undone.is_empty()));
+            cx.publish(EditCommands::Cut, CommandState::new().enabled(selected));
+            cx.publish(EditCommands::Copy, CommandState::new().enabled(selected));
+            cx.publish(EditCommands::Paste, CommandState::new().enabled(true));
             // Each command is taken once, so the measuring run and the real run do not repeat it.
             while let Some((command, _)) = cx.take_command::<EditCommands>() {
                 asked = match command {

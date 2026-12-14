@@ -32,11 +32,6 @@ fn alt_wheel_sets_a_tracks_height_one_undo_step_a_turn_and_a_short_track_keeps_o
     rig.send("ui.scroll", json!({"x": row.x, "y": row.y, "dy": -40.0}));
     assert_eq!(heights(&rig)[0], 42.0, "no Alt, no height");
     rig.send("ui.scroll", json!({"x": row.x, "y": row.y, "dy": 400.0}));
-    eprintln!(
-        "DIAG alt_wheel_sets_a_tracks_height_one_undo_step_a_turn_and_a_short_track_keeps_one_line: before shift: {:?} name {name:?} track2 now {:?}",
-        &heights(&rig)[..4],
-        rig.rect("playlist.track2.name").center()
-    );
     // Alt+Shift: every track, to the height of the one under the pointer and a notch more; held to the least.
     rig.send("ui.scroll", json!({"x": name.x, "y": name.y, "dy": 40.0, "alt": true, "shift": true}));
     assert!(heights(&rig).iter().all(|h| *h == 54.0), "{:?}", heights(&rig));
@@ -47,6 +42,11 @@ fn alt_wheel_sets_a_tracks_height_one_undo_step_a_turn_and_a_short_track_keeps_o
 
     // The menu key opens the track's menu, whose heights are the named ones.
     rig.click("playlist.track1.more");
+    eprintln!(
+        "DIAG alt_wheel_sets_a_tracks_height_one_undo_step_a_turn_and_a_short_track_keeps_one_line: menu {:?} keys {:?}",
+        rig.app().playlist.track_menu.is_some(),
+        rig.keys("playlist.track1.").into_iter().filter(|k| !k.starts_with("playlist.track1.arm")).collect::<Vec<_>>()
+    );
     rig.click("playlist.track1.menu.height");
     rig.click("playlist.track1.menu.large");
     assert_eq!(heights(&rig)[1], 80.0);
@@ -59,11 +59,6 @@ fn a_marker_tab_jumps_the_playhead_and_drags_on_the_grid_in_one_undo_step() {
     rig.run("marker.add", json!({"tick": 768, "name": "Verse"}));
     rig.click("transport.mode");
     // The lane lies between the ruler and the first track.
-    eprintln!(
-        "DIAG a_marker_tab_jumps_the_playhead_and_drags_on_the_grid_in_one_undo_step: markers {:?} keys {:?}",
-        rig.app().session.project.markers.len(),
-        rig.keys("playlist.")
-    );
     let tab = rig.rect("playlist.marker.0");
     assert!(tab.top() >= rig.rect("playlist.ruler").bottom() - 0.5 && tab.bottom() <= rig.rect("playlist.track0.name").top() + 0.5);
     rig.click("playlist.marker.0");
