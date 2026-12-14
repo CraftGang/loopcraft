@@ -94,6 +94,8 @@ pub(crate) struct View {
     pub scroll: f32,
     pub scroll_y: f32,
     drag: Option<Drag>,
+    /// A drag deleting the clips it crosses: the delete tool's, or the right button's with any tool.
+    sweep: widgets::Sweep,
     /// The automation clip a click on the grid places, instead of the selected pattern.
     pub source: Option<usize>,
     /// Selected clip indexes, valid for the clips of the project `held` keeps.
@@ -132,6 +134,7 @@ impl Default for View {
             scroll: 0.0,
             scroll_y: 0.0,
             drag: None,
+            sweep: widgets::Sweep::default(),
             source: None,
             selected: Vec::new(),
             hovered: false,
@@ -1337,7 +1340,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
     // A right-button drag that begins on a fade or gain handle erases, as one on the clip does.
-    let mut handle_sweep = None;
+    let mut from_handle = false;
     for (i, out, handle) in fade_handles {
         let (name, param) = if out { ("fadeOut", "fade_out") } else { ("fadeIn", "fade_in") };
         let hint = "Fade: drag along the clip to set how long it takes; Alt+drag up bends it to equal power, down to an S, back level to a straight line";
@@ -1345,9 +1348,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(if alt { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal });
         }
-        if resp.dragged_by(PointerButton::Secondary) {
-            handle_sweep = widgets::sweep(ui, &resp);
-        }
+        from_handle |= resp.drag_started_by(PointerButton::Secondary);
         if let (Some(pos), Some(c)) = (resp.interact_pointer_pos().filter(|_| resp.dragged_by(PointerButton::Primary)), project.clips.get(i)) {
             let mut params = json!({"clip": i, "drag": app.drag_key(name)});
             if alt {
@@ -1366,7 +1367,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let hint = "Clip gain: drag up or down; double-click for 0 dB";
         let resp = widgets::hit(app, ui, &format!("playlist.clip{i}.gain"), handle, Sense::click_and_drag(), hint);
         if resp.dragged_by(PointerButton::Secondary) {
-            handle_sweep = widgets::sweep(ui, &resp);
+            from_handle |= resp.drag_started();
             continue;
         }
         let Some(gain) = project.clips.get(i).map(|c| c.audio.gain).filter(|_| resp.hovered() || resp.dragged() || resp.double_clicked()) else { continue };
@@ -1394,19 +1395,21 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
     // The delete tool's drag, and a right-button drag with any tool (Alt+right-click is the clip
-    // menu's), take every clip the pointer's path crosses where the grid shows it: one undo step.
-    let erasing = !alt && !ctrl && !menu_open && (resp.dragged_by(PointerButton::Secondary) || handle_sweep.is_some());
-    let path = match handle_sweep {
-        Some(path) if erasing => Some(path),
-        _ if erasing || deleting && resp.dragged_by(PointerButton::Primary) => widgets::sweep(ui, &resp),
-        _ => None,
-    };
-    if let Some(path) = path {
-        let crossed: Vec<usize> =
-            project.clips.iter().enumerate().filter(|(_, c)| shown(c) && widgets::crosses(path, clip_rect(c).intersect(grid))).map(|(i, _)| i).collect();
-        if !crossed.is_empty() {
+    // menu's), take every clip the pointer's path crosses where the grid shows it, until the
+    // button is let go: one undo step, under the key of the drag that began it.
+    let erase = !alt && !ctrl && !menu_open && (resp.drag_started_by(PointerButton::Secondary) || from_handle);
+    let button =
+        if erase { Some(PointerButton::Secondary) } else { (deleting && resp.drag_started_by(PointerButton::Primary)).then_some(PointerButton::Primary) };
+    if let Some(button) = button {
+        let key = app.drag_key("erase");
+        app.playlist.sweep.begin(ui, button, key);
+    }
+    if let Some((path, key)) = app.playlist.sweep.take(ui) {
+        let crossed = |c: &&loopcraft_project::Clip| path.iter().any(|stretch| widgets::crosses(*stretch, clip_rect(c).intersect(grid)));
+        let gone: Vec<usize> = project.clips.iter().enumerate().filter(|(_, c)| shown(c) && crossed(c)).map(|(i, _)| i).collect();
+        if !gone.is_empty() {
             app.playlist.selected.clear();
-            app.exec("playlist.removeClips", json!({"clips": crossed, "drag": key}));
+            app.exec("playlist.removeClips", json!({"clips": gone, "drag": key}));
         }
     }
     let open = if opened.is_some() || point_menu.is_some() {
@@ -1615,7 +1618,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     // The pointer shows what a press would do: take hold of a clip, or use the tool in hand. A
     // right-button drag holds the delete tool for as long as it lasts.
-    if let Some((_, pos)) = path.filter(|_| erasing) {
+    if let Some(pos) = app.playlist.sweep.at() {
         widgets::tool_cursor(ui, pos, Tool::Delete);
     } else if let Some(pos) = resp.hover_pos() {
         match clip_at(pos).filter(|_| matches!(tool, Tool::Draw | Tool::Select)) {

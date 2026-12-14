@@ -109,16 +109,23 @@ fn a_right_button_drag_deletes_every_clip_it_crosses_in_one_undo_step() {
     rig.h.state_mut().playlist.scroll = 0.0;
     rig.frames(2);
 
-    // From an audio clip's gain handle the drag erases too, and leaves the gain alone.
+    // From an audio clip's gain handle the drag erases too and leaves the gain alone. The handle
+    // goes with its clip, and the drag goes on to take the clip it crosses after, on the fourth track.
+    rig.run("playlist.addClip", json!({"track": 3, "start": 192}));
     let handle = rig.rect("playlist.clip4.gain").center();
+    // Just before it, a drag on the grid takes the first clip: an undo step of its own.
+    right_drag(&mut rig, first.left_center() + vec2(4.0, 0.0), first.center());
     right_drag(&mut rig, handle, handle + vec2(0.0, 120.0));
-    assert_eq!(clips(&rig), [(0, 0), (0, 384), (0, 768), (1, 384)], "{}", rig.app().status);
+    assert_eq!(clips(&rig), [(0, 384), (0, 768), (1, 384)], "{}", rig.app().status);
     rig.run("edit.undo", json!({}));
-    assert_eq!(rig.app().session.project.clips[4].audio.gain, 0.0);
+    assert_eq!(clips(&rig), [(0, 384), (0, 768), (1, 384), (2, 0), (3, 192)], "one undo takes back the second drag alone");
+    assert_eq!(rig.app().session.project.clips[3].audio.gain, 0.0);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig).len(), 6);
 
     // A right-click on a clip still deletes it alone.
     rig.click_at(rig.rect("playlist.clip3").center(), json!({"button": "secondary"}));
-    assert_eq!(clips(&rig).len(), 4);
+    assert_eq!(clips(&rig).len(), 5);
 }
 
 #[test]

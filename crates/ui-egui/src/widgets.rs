@@ -662,13 +662,56 @@ pub fn tool_cursor(ui: &Ui, pos: Pos2, tool: Tool) {
     icon(&p, tool_icon(tool), rect, t::TEXT());
 }
 
-/// The stretch of pointer path a sweeping drag (the delete tool's, a right-button drag) covered
-/// this frame: from where the press began on the frame the drag is recognised, else from where
-/// the pointer was a frame ago. `None` while `resp` is not dragged.
-pub fn sweep(ui: &Ui, resp: &Response) -> Option<(Pos2, Pos2)> {
-    let to = resp.interact_pointer_pos().filter(|_| resp.dragged())?;
-    let from = ui.input(|i| if resp.drag_started() { i.pointer.press_origin() } else { Some(to - i.pointer.delta()) });
-    Some((from.unwrap_or(to), to))
+/// A sweeping drag (the delete tool's, a right-button drag), held by the editor it began in from
+/// the frame the drag is recognised until its button is let go, whatever control has the press
+/// meanwhile (one the sweep deletes, say): where the pointer has got to, and the undo key of the
+/// whole gesture.
+#[derive(Clone, Default)]
+pub struct Sweep {
+    held: Option<(egui::PointerButton, Pos2, String)>,
+}
+
+impl Sweep {
+    /// Takes hold of the press of `button`, from where it began; everything it sweeps is undone as one under `key`.
+    pub fn begin(&mut self, ui: &Ui, button: egui::PointerButton, key: String) {
+        if let Some(from) = ui.input(|i| i.pointer.press_origin().or(i.pointer.latest_pos())) {
+            self.held = Some((button, from, key));
+        }
+    }
+
+    /// Where the pointer is, while a sweep is held.
+    pub fn at(&self) -> Option<Pos2> {
+        self.held.as_ref().map(|(_, at, _)| *at)
+    }
+
+    /// This frame's stretches of the pointer's path, in order through every sample of it up to
+    /// where the button was let go (which ends the sweep), and the gesture's undo key. `None` while
+    /// no sweep is held.
+    pub fn take(&mut self, ui: &Ui) -> Option<(Vec<(Pos2, Pos2)>, String)> {
+        let (button, mut at, key) = self.held.take()?;
+        let mut path = Vec::new();
+        let let_go = ui.input(|i| {
+            for event in &i.events {
+                match event {
+                    egui::Event::PointerMoved(to) => {
+                        path.push((at, *to));
+                        at = *to;
+                    }
+                    egui::Event::PointerButton { pos, button: which, pressed: false, .. } if *which == button => {
+                        path.push((at, *pos));
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            // Let go where no event said so (the pointer left the window, say).
+            !i.pointer.button_down(button)
+        });
+        if !let_go {
+            self.held = Some((button, at, key.clone()));
+        }
+        Some((path, key))
+    }
 }
 
 /// Whether the straight path from `a` to `b` passes through `rect` (its edges count).
