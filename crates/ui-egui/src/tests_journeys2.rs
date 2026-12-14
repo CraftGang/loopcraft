@@ -415,12 +415,7 @@ fn journey_12_an_arrangement_through_changes_of_metre_and_tempo() {
     let (grid, y, zoom) = (rig.rect("playlist.grid"), rig.rect("playlist.track0.name").center().y, rig.app().playlist.px_per_tick());
     rig.drag(pos2(grid.left() + 3.0, y), pos2(grid.left() + 3000.0 * zoom, y));
     rig.click("playlist.tool.draw");
-    diag(&format!(
-        "paint grid {grid:?} y {y} zoom {zoom} clips {:?} status {:?} tool keys {:?}",
-        clips(&rig),
-        rig.app().status,
-        seen(&rig, "playlist.tool")
-    ));
+    diag(&format!("paint grid {grid:?} y {y} zoom {zoom} clips {:?} status {:?} tool keys {:?}", clips(&rig), rig.app().status, seen(&rig, "playlist.tool")));
     assert_eq!((clips(&rig).len(), project(&rig).song_len()), (8, 3072));
     let signatures = |rig: &Rig| {
         let markers = &rig.app().session.project.markers;

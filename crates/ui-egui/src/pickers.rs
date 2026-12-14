@@ -169,11 +169,7 @@ fn picked(events: &[CollectionEvent<usize, RowEvent>]) -> Option<usize> {
 fn performance(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (load, voices, rate) = (app.heard.load, app.heard.voices, app.heard.sample_rate);
     let average = format!("{:.0}%", load.average * 100.0);
-    let _ = LevelMeter::new("Audio load", load.average)
-        .range(0.0..=1.0)
-        .zones(MeterZones::new(WARN, 1.0))
-        .axis(Axis::X)
-        .show(ui);
+    let _ = LevelMeter::new("Audio load", load.average).range(0.0..=1.0).zones(MeterZones::new(WARN, 1.0)).axis(Axis::X).show(ui);
 
     let block_ms = load.block as f32 * 1000.0 / rate.max(1.0);
     let output = if load.block == 0 { format!("{rate:.0} Hz") } else { format!("{rate:.0} Hz, {} frames ({block_ms:.1} ms)", load.block) };

@@ -695,35 +695,33 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                         .automation_key("mixer.effects")
                 });
                 list.show_items(ui, &source, &mut |&s, icx| {
-                        let key = format!("mixer.slot{s}");
-                        let Some(fx) = ins.effects.get(s) else {
-                            return ListRow::new(format!("Slot {}", s + 1)).automation_key(key).cells(icx.cells()).state(icx.row.clone());
-                        };
-                        let mix = format!("{key}.mix");
-                        let dial = AngleDial::new(Bind::given(f64::from(fx.mix)))
-                            .range(0.0..=1.0)
-                            .step(0.01)
-                            .drag(DialDrag::Relative)
-                            .sweep(270.0)
-                            .fill(DialFill::FromStart)
-                            .label("Effect mix")
-                            .tooltip(format!("Effect mix: {:.0}% of the signal goes through the effect", fx.mix * 100.0))
-                            .automation_key(mix.clone());
-                        let (mixes, ctx) = (&mixes, &ctx);
-                        ListRow::new(fx.plugin.kind.label())
-                            .automation_key(key.clone())
-                            .cells(icx.cells())
-                            .state(icx.row.clone())
-                            .toggle(
-                                ToggleCell::new(ENABLED, ToggleFace::Lamp, ToggleState::of(fx.enabled), "Switch {row} on or off").key(format!("{key}.enabled")),
-                            )
-                            .trailing_field(dial, move |out| {
-                                // The list's measuring run shows the row too; the dial it shows there is not the one on screen.
-                                if measure::effect(ctx, "mixer::mix") {
-                                    mixes.borrow_mut().push((s, mix, out));
-                                }
-                            })
-                    })
+                    let key = format!("mixer.slot{s}");
+                    let Some(fx) = ins.effects.get(s) else {
+                        return ListRow::new(format!("Slot {}", s + 1)).automation_key(key).cells(icx.cells()).state(icx.row.clone());
+                    };
+                    let mix = format!("{key}.mix");
+                    let dial = AngleDial::new(Bind::given(f64::from(fx.mix)))
+                        .range(0.0..=1.0)
+                        .step(0.01)
+                        .drag(DialDrag::Relative)
+                        .sweep(270.0)
+                        .fill(DialFill::FromStart)
+                        .label("Effect mix")
+                        .tooltip(format!("Effect mix: {:.0}% of the signal goes through the effect", fx.mix * 100.0))
+                        .automation_key(mix.clone());
+                    let (mixes, ctx) = (&mixes, &ctx);
+                    ListRow::new(fx.plugin.kind.label())
+                        .automation_key(key.clone())
+                        .cells(icx.cells())
+                        .state(icx.row.clone())
+                        .toggle(ToggleCell::new(ENABLED, ToggleFace::Lamp, ToggleState::of(fx.enabled), "Switch {row} on or off").key(format!("{key}.enabled")))
+                        .trailing_field(dial, move |out| {
+                            // The list's measuring run shows the row too; the dial it shows there is not the one on screen.
+                            if measure::effect(ctx, "mixer::mix") {
+                                mixes.borrow_mut().push((s, mix, out));
+                            }
+                        })
+                })
             },
         );
         for event in &shown.events {

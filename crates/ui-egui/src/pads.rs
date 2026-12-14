@@ -272,7 +272,11 @@ mod tests {
             let done = rig.post("ui.drag", json!({"from": [at.x, at.y], "to": [at.x + 2.0, at.y]}));
             for frame in 0..5 {
                 rig.frames(1);
-                eprintln!("DIAG pads_are_struck_selected_and_edited_from_their_window: frame {frame} held {:?} pressed {:?}", rig.app().held, rig.h.ctx.input(|i| i.pointer.any_down()));
+                eprintln!(
+                    "DIAG pads_are_struck_selected_and_edited_from_their_window: frame {frame} held {:?} pressed {:?}",
+                    rig.app().held,
+                    rig.h.ctx.input(|i| i.pointer.any_down())
+                );
             }
             let held = rig.app().held.clone();
             rig.frames(20);
