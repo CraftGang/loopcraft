@@ -101,11 +101,11 @@ Right-click a channel's name.
 **Randomize…** opens a small window for the row. **Density** (0 to 1) is the chance that each step
 of the bar is lit: 1 lights them all, 0 none. **Seed** picks the roll: the same seed and density give
 the same steps every time, so a pattern you like can be got back. The seed it offers changes with every
-edit to the project. **Apply** replaces everything the row plays in the first bar of the pattern,
-longer notes too, with the random steps, as one step to undo; notes after the first bar stay. The
-window keeps to the row and pattern it was opened for, even if the rack is reordered or another
-pattern is picked meanwhile; if that row or pattern is gone, Apply changes nothing. **Cancel** or
-Escape leaves the row as it was.
+edit to the project. **Apply** replaces the row's steps in the first bar of the pattern with the
+random ones, as one step to undo; longer notes and the notes after the first bar stay. The window
+keeps to the row and pattern it was opened for, even if another pattern is picked meanwhile. Any
+change to the project while it is open (a step clicked, the rack reordered, a channel added or
+deleted) closes it without changing the row. **Cancel** or Escape leaves the row as it was.
 
 ## Selecting several channels
 

@@ -45,10 +45,10 @@ pub(crate) const PROPS: &str = "props";
 pub(crate) const PROPS_MANY: &str = "propsMany";
 /// The channel rack's Randomize, on a row's steps.
 pub(crate) const RANDOMIZE_STEPS: &str = "randomizeSteps";
-/// What a rack tool keeps of the row and pattern it was opened for, besides their places: the
-/// row's channel id and the pattern's name. Not handed to the command.
-pub(crate) const ROW_ID: &str = "rowId";
-pub(crate) const PATTERN_NAME: &str = "patternName";
+/// The project revision a rack tool was opened on, not handed to the command. Its row and
+/// pattern are places in the rack and the pattern list, which any change to the project may
+/// move, empty or fill with something else: the dialog closes once the project changes.
+pub(crate) const REVISION: &str = "revision";
 
 /// More ticks than a pattern is ever long.
 const TICKS: f64 = 1e6;
@@ -190,8 +190,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         fields: &[
             ("channel", "", Input::Fixed),
             ("pattern", "", Input::Fixed),
-            (ROW_ID, "", Input::Fixed),
-            (PATTERN_NAME, "", Input::Fixed),
+            (REVISION, "", Input::Fixed),
             ("density", "Density", Input::Number(0.0, 1.0, 0.4, 0.05)),
             SEED,
         ],
@@ -268,6 +267,12 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
         app.session.view.piano.dialog = None;
         return;
     };
+    // A rack tool's row and pattern are only sure while the project is as it was opened on.
+    if on_steps(tool) && shown.params.get(REVISION).and_then(Value::as_u64).is_some_and(|at| at != app.session.revision) {
+        app.session.view.piano.dialog = None;
+        app.status = format!("{}: the project changed, so it closed without changing the steps", tool.label);
+        return;
+    }
     let mut params = shown.params.clone();
     let rows = tool.fields.iter().filter(|field| !matches!(field.2, Input::Fixed)).count();
     let size = vec2(WIDTH, rows as f32 * ROW + FOOT + 34.0);
@@ -284,7 +289,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
         Some(true) if on_steps(tool) => match steps_target(app, &params) {
             Some(sent) => app.exec(tool.command, Value::Object(sent)).is_some(),
             None => {
-                app.status = format!("{}: the row or pattern it was opened for is gone; nothing changed", tool.label);
+                app.status = format!("{}: the project changed, so it closed without changing the steps", tool.label);
                 true
             }
         },
@@ -307,20 +312,13 @@ fn on_steps(tool: &Tool) -> bool {
     tool.command.starts_with("step.")
 }
 
-/// What a rack tool's command takes: the row and pattern it was opened for, found again (the
-/// row by its channel's id, wherever the rack has moved it; the pattern at its place, while it
-/// keeps its name). `None` once either is gone, so Apply never lands on another row or pattern.
+/// What a rack tool's command takes: the row and pattern it was opened for, as long as the
+/// project is still at the revision it was opened on (so neither can have moved or been
+/// replaced). `None` otherwise, so Apply never lands on another row or pattern.
 fn steps_target(app: &LoopcraftApp, params: &Map<String, Value>) -> Option<Map<String, Value>> {
-    let project = &app.session.project;
-    let id = params.get(ROW_ID)?.as_u64()?;
-    let channel = project.channels.iter().position(|ch| u64::from(ch.id) == id)?;
-    let pattern = params.get("pattern")?.as_u64()?;
-    let name = params.get(PATTERN_NAME)?.as_str()?;
-    project.patterns.get(usize::try_from(pattern).ok()?).filter(|p| p.name == name)?;
+    (params.get(REVISION)?.as_u64()? == app.session.revision).then_some(())?;
     let mut sent = params.clone();
-    sent.remove(ROW_ID);
-    sent.remove(PATTERN_NAME);
-    sent.insert("channel".into(), json!(channel));
+    sent.remove(REVISION);
     Some(sent)
 }
 
@@ -363,7 +361,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &m
     let foot = Rect::from_min_max(pos2(area.left(), area.bottom() - 24.0), area.max);
     let (target, buttons) = foot.split_left_right_at_x(foot.right() - 172.0);
     let clips = params.get("clips").and_then(Value::as_array).map_or(1, Vec::len);
-    let row = params.get(ROW_ID).and_then(Value::as_u64).and_then(|id| app.session.project.channels.iter().find(|ch| u64::from(ch.id) == id));
+    let row = params.get("channel").and_then(Value::as_u64).and_then(|i| app.session.project.channels.get(usize::try_from(i).ok()?));
     let on = match app.note_targets() {
         _ if on_steps(tool) => row.map_or_else(|| "On the row's steps".to_string(), |ch| format!("On the steps of {}", ch.name)),
         _ if on_clips(tool) && clips == 1 => "On the clip".to_string(),

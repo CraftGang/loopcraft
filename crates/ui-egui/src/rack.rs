@@ -607,12 +607,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 // The dialog was cancelled.
                 Some(None) => {}
                 // Randomize asks for its density and seed first; the seed starts somewhere new each time.
-                // It keeps to this row and pattern, wherever the rack and the pattern list go meanwhile.
+                // It keeps to this row and pattern, and closes once the project changes under it.
                 _ if command == "step.randomize" => {
                     params["seed"] = json!(app.session.revision % 10_000);
                     params["pattern"] = json!(app.session.pattern);
-                    params[pianotools::PATTERN_NAME] = json!(app.session.project.patterns.get(app.session.pattern).map(|p| p.name.clone()));
-                    params[pianotools::ROW_ID] = json!(app.session.project.channels.get(i).map(|ch| ch.id));
+                    params[pianotools::REVISION] = json!(app.session.revision);
                     pianotools::open(app, pianotools::RANDOMIZE_STEPS, &params);
                 }
                 picked => {

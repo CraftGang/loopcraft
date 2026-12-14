@@ -214,14 +214,15 @@ fn unit(state: &mut u64) -> f64 {
     ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// Replaces the first bar with steps switched on at random; `density` is the chance of each.
+/// Replaces the first bar's steps with ones switched on at random; `density` is the chance of
+/// each. Longer notes stay, as with `step.clear`.
 fn randomize(s: &mut Session, p: &Value) -> Result<Value> {
     let density = need(p, "density")?.clamp(0.0, 1.0);
     // Without a seed, the revision: a different roll every time, yet repeatable from the same state.
     let seed = index(p, "seed", s.revision as usize)? as u64;
     let steps = s.project.bar_ticks() / STEP;
     let notes = notes_mut(s, p)?;
-    notes.retain(|n| n.start >= steps * STEP);
+    notes.retain(|n| n.start >= steps * STEP || !is_step(n));
     let (kept, mut state) = (notes.len(), seed);
     for step in 0..steps {
         if unit(&mut state) < density {
@@ -365,6 +366,10 @@ mod tests {
         assert_eq!(row(&s, 0), first);
         assert_eq!(run(&mut s, "step.randomize", json!({"channel": 0, "density": 9}))["steps"], 16);
         assert_eq!(run(&mut s, "step.randomize", json!({"channel": 0, "density": -1}))["steps"], 0);
+        // A longer note in the first bar is a melody's, not a step: it stays.
+        run(&mut s, "note.add", json!({"channel": 0, "start": 48, "len": 96, "key": 67}));
+        run(&mut s, "step.randomize", json!({"channel": 0, "density": 0}));
+        assert_eq!(row(&s, 0), [(48, 67), (400, 64)]);
         for bad in [json!({"channel": 0}), json!({"channel": 0, "density": 0.5, "seed": -1}), json!({"pattern": 9, "density": 0.5})] {
             assert!(s.execute("step.randomize", &bad).is_err(), "{bad}");
         }

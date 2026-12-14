@@ -1455,25 +1455,54 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
     assert_eq!(roll(&mut rig, 7.0), first);
     assert_ne!(roll(&mut rig, 8.0), first);
 
-    // The dialog keeps to the row and pattern it was opened for: the rack reordered and another
-    // pattern picked meanwhile, Apply still fills that row of the first pattern.
+    // A longer note in the bar is a melody's, not a step: Apply at density 0 clears the steps
+    // and keeps it.
+    rig.run("note.add", json!({"channel": 2, "start": 48, "len": 96, "key": 70}));
+    open(&mut rig);
+    set(&mut rig, 0.0, 42.0);
+    rig.click("piano.dialog.go");
+    let row = |rig: &Rig, pattern: usize| {
+        let p = &rig.app().session.project;
+        p.patterns[pattern].notes.get(&p.channels[2].id).into_iter().flatten().map(|n| (n.start, n.len)).collect::<Vec<_>>()
+    };
+    assert_eq!(row(&rig, 0), [(48, 96)], "{}", rig.app().status);
+    chord(&mut rig, "ctrl", "Z");
+    chord(&mut rig, "ctrl", "Z");
+    assert!(project(&rig) == before);
+
+    // The dialog keeps to the pattern it was opened for: another pattern picked meanwhile,
+    // Apply still fills the row of the first one.
+    rig.run("pattern.add", json!({}));
+    rig.run("pattern.select", json!({"pattern": 0}));
+    let two = project(&rig);
     open(&mut rig);
     set(&mut rig, 1.0, 42.0);
-    let neighbour = steps(&rig, 0, 1);
-    rig.run("channel.moveUp", json!({"channel": 2}));
-    rig.run("pattern.add", json!({}));
-    assert_ne!(rig.app().session.pattern, 0);
+    rig.run("pattern.select", json!({"pattern": 1}));
     rig.click("piano.dialog.go");
     assert!(dialog(&rig).is_none(), "{}", rig.app().status);
-    assert_eq!(steps(&rig, 0, 1), (0..16).collect::<Vec<u32>>());
-    assert_eq!(steps(&rig, 0, 2), neighbour);
-    assert!(rig.app().session.project.patterns[1].notes.values().all(Vec::is_empty));
+    assert_eq!(steps(&rig, 0, 2), (0..16).collect::<Vec<u32>>());
+    assert!(row(&rig, 1).is_empty());
+    chord(&mut rig, "ctrl", "Z");
+    assert!(project(&rig) == two);
+    rig.run("pattern.select", json!({"pattern": 0}));
 
-    // With its row deleted meanwhile, Apply changes nothing and says why.
-    open(&mut rig);
-    rig.run("channel.remove", json!({"channels": [2]}));
-    let gone = project(&rig);
-    rig.click("piano.dialog.go");
-    assert!(dialog(&rig).is_none() && project(&rig) == gone && rig.app().status.contains("gone"), "{}", rig.app().status);
+    // Any change to the project while it is open (the rack reordered; the row deleted and
+    // another channel added in its place) closes it without touching a row, and says why.
+    let full = |rig: &Rig| (0..rig.app().session.project.channels.len()).any(|ch| steps(rig, 0, ch).len() == 16);
+    for change in [&[("channel.moveUp", json!({"channel": 2}))][..], &[("channel.remove", json!({"channels": [2]})), ("channel.add", json!({}))]] {
+        open(&mut rig);
+        set(&mut rig, 1.0, 42.0);
+        for (command, params) in change {
+            rig.run(command, params.clone());
+        }
+        let changed = project(&rig);
+        rig.key("Enter");
+        assert!(dialog(&rig).is_none() && !rig.has("piano.dialog.go") && rig.app().status.contains("project changed"), "{}", rig.app().status);
+        assert!(project(&rig) == changed && !full(&rig));
+        for _ in change {
+            chord(&mut rig, "ctrl", "Z");
+        }
+        assert!(project(&rig) == two);
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
