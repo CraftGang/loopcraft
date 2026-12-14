@@ -189,19 +189,23 @@ pub(crate) fn keyed_list(
     tail: Option<(String, String, bool)>,
 ) -> Option<usize> {
     use egui::{Key, Modifiers};
-    // The rows laid out last frame, the row the keyboard is going to, and whether it is to be picked
-    // there; of the menu as it was open the frame before, not as it was the last time it was open.
+    // The rows laid out last frame, the row the keyboard was on then, the row it is going to, and
+    // whether it is to be picked there; of the menu as it was open the frame before, not as it was
+    // the last time it was open.
+    type Kept = (u64, Vec<(egui::Id, usize)>, Option<usize>, Option<usize>, bool);
     let (kept, pass) = (egui::Id::new((menu, "keyboard")), ui.ctx().cumulative_pass_nr());
-    let (laid, mut going, mut press) = ui
-        .data(|d| d.get_temp::<(u64, Vec<(egui::Id, usize)>, Option<usize>, bool)>(kept))
+    let (laid, was, mut going, mut press) = ui
+        .data(|d| d.get_temp::<Kept>(kept))
         .filter(|(then, ..)| then + 1 == pass)
-        .map(|(_, laid, going, press)| (laid, going, press))
+        .map(|(_, laid, was, going, press)| (laid, was, going, press))
         .unwrap_or_default();
     let on = ui.memory(|m| m.focused()).and_then(|at| laid.iter().find(|(row, _)| *row == at)).map(|(_, n)| *n);
     let enabled: Vec<usize> = rows.iter().chain(&tail).enumerate().filter(|(_, (_, _, enabled))| *enabled).map(|(n, _)| n).collect();
+    let mut keyed = false;
     if let Some(on) = on {
         let keys = [Key::ArrowDown, Key::ArrowUp, Key::Home, Key::End];
         if let Some(key) = ui.input_mut(|i| keys.into_iter().find(|key| i.consume_key(Modifiers::NONE, *key))) {
+            keyed = true;
             // On from the row it is going to, if it is not there yet: no key pressed on the way is lost.
             let from = going.unwrap_or(on);
             let to = match key {
@@ -238,9 +242,11 @@ pub(crate) fn keyed_list(
         let place =
             |n: usize| Rect::from_min_size(pos2(ui.max_rect().left(), top + n as f32 * (widgets::MENU_ROW_H + spacing)), vec2(1.0, widgets::MENU_ROW_H));
         let clip = ui.clip_rect();
-        // On a row out of sight (a letter takes the keyboard to the next that begins with it): it is
-        // brought into sight first.
-        if let Some(on) = on.filter(|on| *on < rows.len() && going.is_none() && !clip.contains_rect(place(*on))) {
+        // Gone onto a row out of sight (a letter takes the keyboard to the next that begins with
+        // it), or a key pressed on one the wheel scrolled away: it is brought into sight first.
+        // Only then: the wheel scrolls away from the row the keyboard is on and stays.
+        let pressed = keyed || ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
+        if let Some(on) = on.filter(|on| *on < rows.len() && going.is_none() && (was != Some(*on) || pressed) && !clip.contains_rect(place(*on))) {
             going = Some(on);
         }
         // Enter and Space on the way are for the row it is going to, not the one it is on.
@@ -264,7 +270,8 @@ pub(crate) fn keyed_list(
     if going.is_none_or(|to| !enabled.contains(&to)) {
         (going, press) = (None, false);
     }
-    ui.data_mut(|d| d.insert_temp(kept, (pass, laid, going, press)));
+    let now = ui.memory(|m| m.focused()).and_then(|at| laid.iter().find(|(row, _)| *row == at)).map(|(_, n)| *n);
+    ui.data_mut(|d| d.insert_temp::<Kept>(kept, (pass, laid, now, going, press)));
     picked
 }
 

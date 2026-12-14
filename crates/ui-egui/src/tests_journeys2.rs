@@ -737,7 +737,15 @@ fn the_keyboard_goes_down_a_long_list_of_controllers_past_what_is_in_sight_and_p
     assert_eq!(on(&rig), last);
     assert!(in_sight(&rig, &last), "the last controller is in sight: {:?}", rig.rect(&last));
     rig.key("Home");
-    assert_eq!(on(&rig), format!("{fader}.menu.internal.1-0"));
+    let first = format!("{fader}.menu.internal.1-0");
+    assert_eq!(on(&rig), first);
+    // The wheel scrolls the list away from the row the keyboard is on, and it stays there; Home brings the row back.
+    rig.send("ui.scroll", json!({"id": format!("{fader}.menu.internal.2-0"), "dy": -2000.0}));
+    rig.frames(10);
+    assert!(!in_sight(&rig, &first) && in_sight(&rig, &last), "scrolled to the end: {:?} {:?}", rig.rect(&first), rig.rect(&last));
+    assert_eq!(on(&rig), first);
+    rig.key("Home");
+    assert!(in_sight(&rig, &first), "back in sight: {:?}", rig.rect(&first));
     // Down twenty times a frame apiece, past the rows in sight, and Enter at once: the twenty-first is linked.
     let twentieth = format!("{fader}.menu.internal.11-0");
     assert!(!in_sight(&rig, &twentieth), "out of sight to begin with: {:?}", rig.rect(&twentieth));

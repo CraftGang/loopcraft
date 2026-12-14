@@ -529,8 +529,8 @@ fn load_state(s: &mut Session, p: &Value) -> Result<Value> {
     // it holds is never held twice, and a list too long is refused as it is read.)
     #[derive(Deserialize)]
     struct Listed {
-        #[allow(dead_code)]
-        effects: Vec<serde::de::IgnoredAny>,
+        #[serde(rename = "effects")]
+        _effects: Vec<serde::de::IgnoredAny>,
     }
     // (An object: serde reads a struct from a list as well.)
     let object = bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
