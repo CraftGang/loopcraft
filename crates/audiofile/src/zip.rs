@@ -50,19 +50,19 @@ pub fn read(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Error> {
     let limits = craft_zip::Limits { max_entries: 65_535, max_total_bytes: u64::MAX };
     let mut archive = CraftZipArchive::open(bytes, limits).map_err(|e| Error::Zip(e.to_string()))?;
 
-    // Collect names first (two passes: validate, then read).
-    let names: Vec<String> = archive
-        .names()
-        .filter_map(|name| {
-            if name.ends_with('/') {
-                None
-            } else if !is_safe(&name) {
-                Some(Err(Error::Zip(format!("cannot read the ZIP file: the entry name '{name}' is not a safe relative path"))))
-            } else {
-                Some(Ok(name.into_owned()))
-            }
-        })
-        .collect::<Result<Vec<String>, Error>>()?;
+    // Collect names first (two passes: validate, then read). `names()` silently omits names with
+    // traversal components, so the raw names are checked: a hostile name fails the whole archive.
+    let mut names: Vec<String> = Vec::new();
+    for index in 0..archive.len() {
+        let Some(name) = archive.raw_entry_name(index).map_err(|e| Error::Zip(e.to_string()))? else { continue };
+        if name.ends_with('/') {
+            continue;
+        }
+        if !is_safe(&name) {
+            return Err(Error::Zip(format!("cannot read the ZIP file: the entry name '{name}' is not a safe relative path")));
+        }
+        names.push(name);
+    }
 
     let mut entries = Vec::new();
     for name in names {
