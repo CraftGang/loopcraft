@@ -214,6 +214,8 @@ window is covered step by step in the [user manual](docs/manual/README.md).
   meter and tuner.
 - **Your own plugins.** CLAP and VST3 instruments and effects installed on your computer are listed in the plugin
   picker, play in channels and mixer slots, keep their settings in the project and open their own editors.
+  They are told the song's tempo, time signature, position and whether it plays, so synced delays, LFOs,
+  duckers and arpeggiators keep time with it.
   Options ▸ Manage plugins adds folders of your own, hides or stars plugins and looks again; each plugin file
   is opened by a process of its own, so one that crashes is only left out.
 - **Mixer.** A master and as many insert tracks as you need, ten effect slots each, sends, sidechains

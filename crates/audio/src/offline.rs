@@ -47,12 +47,13 @@ impl FxRender {
         if let Some(insert) = project.mixer.first_mut() {
             insert.effects = slots.clone();
         }
-        let late: usize = slots.iter().map(|slot| latency(slot, sr)).sum();
+        let hosts = Hosts::build(&project, sr, &Hosts::default());
+        let late: usize = slots.iter().map(|slot| latency(slot, sr, &hosts)).sum();
         let tail = (tail_secs.clamp(0.0, 60.0) * sr) as usize;
         FxRender {
             chain: FxChain::new(&slots, sr),
             impulses: Impulses::build(&project, bank, sr, &Impulses::default()),
-            hosts: Hosts::build(&project, sr, &Hosts::default()),
+            hosts,
             total: input.frames().saturating_add(late).saturating_add(tail).min(MAX_RENDER_FRAMES),
             slots,
             input,
@@ -87,7 +88,7 @@ impl FxRender {
             }
             let (l, r) = (&mut l[..n], &mut r[..n]);
             // The song's clock stands still, but nothing is stopped: a Lo-Fi's tape runs ([`Song::stopped`]).
-            self.chain.process_at(&self.slots, l, r, &key, &self.impulses, &self.hosts, sr, self.tempo, Song::default());
+            self.chain.process_at(&self.slots, l, r, &key, &self.impulses, &self.hosts, &[], sr, self.tempo, Song::default());
             let cut = self.late.min(n);
             self.late -= cut;
             for (side, block) in self.out.iter_mut().zip([&*l, &*r]) {

@@ -268,13 +268,14 @@ impl Default for AutomationClip {
 }
 
 impl AutomationClip {
-    /// The drawn curve's value at `tick`; `None` for a clip without points.
+    /// The drawn curve's value at `tick`; `None` for a clip without points. The points either side
+    /// are found by halving (they are sorted by tick), so a dense curve costs little more to read
+    /// than a sparse one.
     pub fn curve_at(&self, tick: f64) -> Option<f32> {
-        let after = self.points.iter().position(|p| f64::from(p.tick) > tick);
-        let (a, b) = match after {
-            Some(0) => return self.points.first().map(|p| p.value),
-            None => return self.points.last().map(|p| p.value),
-            Some(i) => (self.points.get(i - 1)?, self.points.get(i)?),
+        let (a, b) = match self.points.partition_point(|p| f64::from(p.tick) <= tick) {
+            0 => return self.points.first().map(|p| p.value),
+            after if after == self.points.len() => return self.points.last().map(|p| p.value),
+            after => (self.points.get(after - 1)?, self.points.get(after)?),
         };
         let span = f64::from(b.tick - a.tick).max(1.0);
         Some(a.value + (b.value - a.value) * a.shape(((tick - f64::from(a.tick)) / span) as f32))

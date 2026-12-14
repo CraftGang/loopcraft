@@ -643,7 +643,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The grid line nearest to `x`.
     let nearest = |x: f32| snap(tick_of(x) + snap_to as f32 / 2.0, snap_to);
     let y_of = |key: f32| grid.top() + (top_key - key) * key_h;
-    let key_of = |y: f32| (top_key - ((y - grid.top()) / key_h).floor()).clamp(0.0, 127.0) as u8;
+    // A row starts at y_of(key). Keep the fractional scroll offset until we have the pitch.
+    let key_of = |y: f32| (top_key - (y - grid.top()) / key_h).ceil().clamp(0.0, 127.0) as u8;
     // The top row the keyboard can be scrolled to, with rows of this height.
     let top_row = |top: f32| top.clamp((grid.height() / key_h).min(127.0), 127.0);
     let note_rect = |n: &Note| {
@@ -812,9 +813,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let g = p.with_clip_rect(grid);
     let k = p.with_clip_rect(keys);
     g.rect_filled(grid, 0.0, t::GRID());
+    let first_key = i32::from(key_of(grid.top()));
     let rows = (grid.height() / key_h).ceil() as i32 + 1;
     for row in 0..rows {
-        let key = top_key as i32 - row;
+        let key = first_key - row;
         if !(0..=127).contains(&key) {
             continue;
         }

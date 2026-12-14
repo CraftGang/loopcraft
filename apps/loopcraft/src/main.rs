@@ -145,10 +145,21 @@ fn main() -> eframe::Result {
         }
         std::process::exit(i32::from(failed));
     }
+    let interactive = launch_profile::is_interactive(&argv);
     let launch = match launch_profile::prepare_launch(build_flavor::COMPILED, argv) {
         Ok(launch) => launch,
         Err(error) => {
             eprintln!("LoopCraft launch profile: {error}");
+            // The release build has no console on Windows: without a message box it would just vanish.
+            // A plugin scan started by the app itself must not wait on a box nobody asked for.
+            if interactive {
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("LoopCraft cannot start")
+                    .set_description(launch_profile::failure_message(&error))
+                    .set_buttons(rfd::MessageButtons::Ok)
+                    .show();
+            }
             std::process::exit(1);
         }
     };
