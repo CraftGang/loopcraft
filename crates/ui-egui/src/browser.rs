@@ -217,7 +217,13 @@ fn tabs(app: &mut LoopcraftApp, ui: &mut Ui) {
         let Some(&(_, id, name, icon, hint)) = TABS.get(*key) else { return TabFace::new("") };
         TabFace::new(name).icon(icon.id()).tooltip(hint).automation_key(format!("browser.tab.{id}"))
     });
-    if let Some((tab, ..)) = out.picked.and_then(|at| TABS.get(at)) {
+    // A click (or Space or Enter on the lead) selects a tab; the overflow menu picks one.
+    let selected = out.response.events.iter().rev().find_map(|event| match event {
+        CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
+        CollectionEvent::Selection { change: SelectionChange::Toggle(key), .. } => Some(*key),
+        _ => None,
+    });
+    if let Some((tab, ..)) = out.picked.or(selected).and_then(|at| TABS.get(at)) {
         app.browser.tab = *tab;
     }
 }

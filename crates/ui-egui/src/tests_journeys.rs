@@ -61,19 +61,6 @@ pub(super) fn diag(what: &str) {
     eprintln!("DIAG {test}: {what}");
 }
 
-/// DIAG: what the browser shows after the key that opens it.
-pub(super) fn diag_browser(rig: &Rig) {
-    let keys = rig.keys("browser.");
-    diag(&format!(
-        "after Alt+F8 view.browser={} desk open={} focused={:?} status={:?} browser keys {}: {:?}",
-        rig.app().session.view.browser,
-        rig.app().desk.is_open(crate::Panel::Browser),
-        rig.focused(),
-        rig.app().status,
-        keys.len(),
-        keys.iter().take(12).collect::<Vec<_>>()
-    ));
-}
 
 /// The answer of the next file dialog the app opens: `path`, as the user would pick it (a save
 /// adds its file type's extension to a name without one).
@@ -368,7 +355,6 @@ fn journey_3_mixing_routing_effects_presets_sidechain_and_automation() {
 
     // The rack's target display: the wheel and a drag pick the mixer track.
     rig.send("ui.scroll", json!({"id": "rack.2.insert", "dy": 50}));
-    diag(&format!("after the wheel insert {} focused {:?} status {:?}", insert(&rig, 2), rig.focused(), rig.app().status));
     assert_eq!(insert(&rig, 2), 4);
     let target = rig.rect("rack.3.insert").center();
     rig.drag(target, target - egui::vec2(0.0, 40.0));
@@ -538,7 +524,6 @@ fn journey_4_audio_from_the_browser_to_an_exported_file() {
 
     // The browser's Files tab: Add a folder… asks the host for it, and the sound is listed.
     chord(&mut rig, "alt", "F8");
-    diag_browser(&rig);
     rig.click("browser.tab.files");
     answer(&rig, &dir.join("sounds"));
     rig.click("browser.addFolder");
@@ -794,8 +779,9 @@ fn journey_6_the_keyboard_alone() {
     // order they are laid out (a row of the rack is two stops: its controls, then its steps) and
     // Enter presses the one the keyboard is on. The kick's first step, then every fourth: Ctrl+Right is a beat on.
     let focused = |rig: &Rig, id: &str| rig.focused().as_deref() == Some(id);
+    // Ctrl+F6 lands on a panel's first control, the rack's filter (L-188, L-198).
     let mut keys = 0;
-    while !focused(&rig, "panel.channelRack.tab") {
+    while !focused(&rig, "rack.filter") {
         chord(&mut rig, "ctrl", "F6");
         keys += 1;
         assert!(keys < 8, "Ctrl+F6 never reaches the channel rack");
@@ -1426,12 +1412,6 @@ fn journey_8_a_hostile_user_breaks_nothing_and_undo_goes_all_the_way_back() {
         let left = rig.app().session.history().0;
         if !left.is_empty() {
             diag(&format!("{name}: undo stalls with focus on {:?}, front window {:?}", rig.focused(), rig.app().desk.front_window()));
-            // Once more with the keyboard on a desk control, outside every floating window.
-            rig.key("F10");
-            rig.key("F10");
-            jab(&mut rig, "ui.key", json!({"key": "Z", "ctrl": true}), 2);
-            let after = rig.app().session.history().0;
-            diag(&format!("{name}: one more Ctrl+Z with focus on {:?}: {} steps left of {}", rig.focused(), after.len(), left.len()));
         }
         assert!(left.is_empty(), "{name}: Ctrl+Z does not get past {:?} ({})", left.last(), rig.app().status);
         assert!(project(&rig) == original, "{name}: undoing {steps} steps is not the project it began with");

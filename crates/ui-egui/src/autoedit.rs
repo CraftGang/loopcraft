@@ -224,11 +224,12 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
     // Select All and Delete reach the editor through its window's scope, on the whole curve and on the selection.
     cx.publish(EditCommands::SelectAll, CommandState::new().enabled(!auto.points.is_empty()));
     cx.publish(EditCommands::Delete, CommandState::new().enabled(!selected.is_empty()));
-    while let Some((command, _)) = cx.take_command::<EditCommands>() {
+    while let Some((command, taken)) = cx.take_command::<EditCommands>() {
         match command {
             EditCommands::SelectAll => drop(app.exec("automation.edit", json!({"select": (0..auto.points.len()).collect::<Vec<_>>()}))),
             EditCommands::Delete if !selected.is_empty() => drop(app.exec("automation.removePoints", of(clip, json!({})))),
-            _ => {}
+            // Undo, Redo and the rest are the app's.
+            _ => app.run_fired(&taken),
         }
     }
 

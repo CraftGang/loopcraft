@@ -30,7 +30,6 @@ fn noise(i: u32) -> f32 {
 /// The browser's Files tab with the sandbox's folder of sounds (`<dir>/sounds`) added and open.
 fn open_sounds(rig: &mut Rig, dir: &std::path::Path) {
     chord(rig, "alt", "F8");
-    diag_browser(rig);
     rig.click("browser.tab.files");
     answer(rig, &dir.join("sounds"));
     rig.click("browser.addFolder");
@@ -212,7 +211,9 @@ fn journey_10_sound_design_in_the_sampler() {
     rig.click(&knob("one_shot"));
     rig.click(&knob("loop"));
     for (id, by) in [("start", 0.05), ("end", -0.05), ("loop_start", 0.25), ("loop_end", -0.25), ("crossfade", 0.1)] {
+        let before = get(&rig, id);
         turn(&mut rig, &knob(id), by);
+        diag(&format!("turn {id} by {by}: rect {:?} value {before} -> {} focus {:?} front {:?}", rig.rect(&knob(id)), get(&rig, id), rig.focused(), rig.app().desk.front()));
     }
     let near = |rig: &Rig, param: &str, value: f32| (get(rig, param) - value).abs() < 0.04;
     diag(&format!(
@@ -852,8 +853,11 @@ fn journey_15_recording_with_its_options() {
     // The count-in, from the Options menu by keys: Record armed (Shift+R), Space: a bar is counted while the song waits.
     by_keys(&mut rig, "options", "menu.options.precount");
     assert!(options(&rig).precount, "{}", rig.app().status);
+    eprintln!("DIAG journey_15_recording_with_its_options: after by_keys focus {:?}", rig.focused());
     chord(&mut rig, "shift", "R");
+    eprintln!("DIAG journey_15_recording_with_its_options: after Shift+R armed {} focus {:?} status {:?}", rig.app().session.live.armed, rig.focused(), rig.app().status);
     rig.key("Space");
+    eprintln!("DIAG journey_15_recording_with_its_options: after Space playing {} lead {:?} focus {:?}", rig.app().transport.playing, rig.app().lead, rig.focused());
     assert_eq!((advance(&mut rig, 3.0), rig.app().lead), (0, LeadIn::Count));
     assert_eq!((advance(&mut rig, 1.5), rig.app().lead), (48, LeadIn::None));
     hold(&mut rig, "X", 1.0);
@@ -1100,8 +1104,8 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
     by_keys(&mut rig, "options", "menu.options.metronome");
     assert!(rig.app().session.metronome);
 
-    // A beat in the rack: Ctrl+F6 to its panel, Tab to the steps, Enter on each beat.
-    walk(&mut rig, "ctrl", "F6", "panel.channelRack.tab");
+    // A beat in the rack: Ctrl+F6 to its panel (onto its first control, the filter: L-188, L-198), Tab to the steps, Enter on each beat.
+    walk(&mut rig, "ctrl", "F6", "rack.filter");
     walk(&mut rig, "", "Tab", "rack.0.step0");
     for _ in 0..4 {
         rig.key("Enter");
