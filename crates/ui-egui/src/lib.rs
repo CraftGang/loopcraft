@@ -1642,7 +1642,10 @@ mod tests {
         let at = rig.rect("transport.position").center();
         rig.send("ui.drop", json!({"paths": ["Grand Piano.SF2"], "x": at.x, "y": at.y}));
         rig.frames(3);
-        eprintln!("DIAG a_dropped_soundfont_gets_its_player_and_a_dropped_project_asks_about_unsaved_work: at {at:?}, channels {}", rig.app().session.project.channels.len());
+        eprintln!(
+            "DIAG a_dropped_soundfont_gets_its_player_and_a_dropped_project_asks_about_unsaved_work: at {at:?}, channels {}",
+            rig.app().session.project.channels.len()
+        );
         let added = rig.app().session.project.channels.last().cloned().unwrap();
         assert_eq!(
             (added.plugin.kind, added.name.as_str(), added.plugin.sample.as_str()),

@@ -213,7 +213,13 @@ fn journey_10_sound_design_in_the_sampler() {
     for (id, by) in [("start", 0.05), ("end", -0.05), ("loop_start", 0.25), ("loop_end", -0.25), ("crossfade", 0.1)] {
         let before = get(&rig, id);
         turn(&mut rig, &knob(id), by);
-        diag(&format!("turn {id} by {by}: rect {:?} value {before} -> {} focus {:?} front {:?}", rig.rect(&knob(id)), get(&rig, id), rig.focused(), rig.app().desk.front()));
+        diag(&format!(
+            "turn {id} by {by}: rect {:?} value {before} -> {} focus {:?} front {:?}",
+            rig.rect(&knob(id)),
+            get(&rig, id),
+            rig.focused(),
+            rig.app().desk.front()
+        ));
     }
     let near = |rig: &Rig, param: &str, value: f32| (get(rig, param) - value).abs() < 0.04;
     diag(&format!(
@@ -855,9 +861,19 @@ fn journey_15_recording_with_its_options() {
     assert!(options(&rig).precount, "{}", rig.app().status);
     eprintln!("DIAG journey_15_recording_with_its_options: after by_keys focus {:?}", rig.focused());
     chord(&mut rig, "shift", "R");
-    eprintln!("DIAG journey_15_recording_with_its_options: after Shift+R armed {} focus {:?} status {:?}", rig.app().session.live.armed, rig.focused(), rig.app().status);
+    eprintln!(
+        "DIAG journey_15_recording_with_its_options: after Shift+R armed {} focus {:?} status {:?}",
+        rig.app().session.live.armed,
+        rig.focused(),
+        rig.app().status
+    );
     rig.key("Space");
-    eprintln!("DIAG journey_15_recording_with_its_options: after Space playing {} lead {:?} focus {:?}", rig.app().transport.playing, rig.app().lead, rig.focused());
+    eprintln!(
+        "DIAG journey_15_recording_with_its_options: after Space playing {} lead {:?} focus {:?}",
+        rig.app().transport.playing,
+        rig.app().lead,
+        rig.focused()
+    );
     assert_eq!((advance(&mut rig, 3.0), rig.app().lead), (0, LeadIn::Count));
     assert_eq!((advance(&mut rig, 1.5), rig.app().lead), (48, LeadIn::None));
     hold(&mut rig, "X", 1.0);

@@ -61,7 +61,6 @@ pub(super) fn diag(what: &str) {
     eprintln!("DIAG {test}: {what}");
 }
 
-
 /// The answer of the next file dialog the app opens: `path`, as the user would pick it (a save
 /// adds its file type's extension to a name without one).
 pub(super) fn answer(rig: &Rig, path: &std::path::Path) {
