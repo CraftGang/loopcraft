@@ -1071,7 +1071,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut swept_off = false;
     if let Some(swept) = app.piano.sweep.take(ui) {
         swept_off = swept.done;
-        let crossed = |n: &Note| swept.path.iter().any(|stretch| widgets::crosses(*stretch, note_rect(n).intersect(grid)));
+        let crossed = |n: &Note| swept.path.iter().any(|stretch| widgets::crosses_shown(ui.ctx(), resp.layer_id, *stretch, note_rect(n).intersect(grid)));
         let gone: Vec<usize> = notes.iter().enumerate().filter(|(_, n)| crossed(n)).map(|(i, _)| i).collect();
         if !gone.is_empty() {
             app.piano.selected.clear();
@@ -1642,6 +1642,26 @@ mod tests {
         for _ in 0..3 {
             h.state_mut().exec("edit.undo", json!({}));
         }
+        assert_eq!(notes(&h).len(), 3);
+
+        // The press decides, where it was: pressed on the keyboard and moved onto the grid in the
+        // same frame, nothing is swept; pressed on the grid and moved onto the keyboard in the
+        // same frame, the sweep goes on from there.
+        let keys = pos2(rect_of(&h, "piano.grid").left() - 30.0, start.y);
+        let (back, on_c) = (cell(&h, 150.0, 60), cell(&h, 260.0, 60));
+        let before = h.state().session.history().0.len();
+        frame(&mut h, vec![egui::Event::PointerMoved(keys), right(keys, true), egui::Event::PointerMoved(end)]);
+        frame(&mut h, vec![right(end, false)]);
+        h.run_steps(2);
+        assert_eq!((notes(&h).len(), h.state().session.history().0.len()), (3, before));
+        frame(&mut h, vec![egui::Event::PointerMoved(back), right(back, true), egui::Event::PointerMoved(keys)]);
+        frame(&mut h, vec![egui::Event::PointerMoved(on_c)]);
+        frame(&mut h, vec![right(on_c, false)]);
+        h.run_steps(2);
+        let mut left = notes(&h);
+        left.sort_unstable();
+        assert_eq!(left, [(115, 20, 62), (350, 10, 60)]);
+        h.state_mut().exec("edit.undo", json!({}));
         assert_eq!(notes(&h).len(), 3);
 
         // Escape calls the sweep off: what the pointer crosses after it, with the button still held, stays.

@@ -706,20 +706,16 @@ pub struct Swept {
 }
 
 impl Sweep {
-    /// Where `button` went down this frame on the control of `resp`: the control has the press, or
-    /// (pressed and let go within the frame, when egui has forgotten the press by the frame's end)
-    /// the press was inside it with nothing of another layer over it.
+    /// Where `button` went down this frame on the control of `resp`: inside it, with nothing of
+    /// another layer over it, where the press itself was (wherever the pointer went after it).
     pub fn pressed_on(ui: &Ui, resp: &Response, button: egui::PointerButton) -> Option<Pos2> {
-        let (at, down) = ui.input(|i| {
-            let at = i.raw.events.iter().find_map(|e| match e {
+        let at = ui.input(|i| {
+            i.raw.events.iter().find_map(|e| match e {
                 egui::Event::PointerButton { pos, button: which, pressed: true, .. } if *which == button => Some(*pos),
                 _ => None,
-            });
-            (at, i.pointer.button_down(button))
-        });
-        let at = at?;
-        let inside = || resp.interact_rect.contains(at) && ui.ctx().layer_id_at(at) == Some(resp.layer_id);
-        (resp.is_pointer_button_down_on() || !down && inside()).then_some(at)
+            })
+        })?;
+        (resp.interact_rect.contains(at) && ui.ctx().layer_id_at(at) == Some(resp.layer_id)).then_some(at)
     }
 
     /// Takes hold of this frame's press of `button` at `origin`; everything it sweeps is undone as one under `key`.
@@ -773,15 +769,24 @@ impl Sweep {
     }
 }
 
-/// Whether the straight path from `a` to `b` passes through `rect` (its edges count).
-pub fn crosses((a, b): (Pos2, Pos2), rect: Rect) -> bool {
+/// Whether the straight path from `a` to `b` passes through `rect` where `layer` shows it: at a
+/// point of the crossing with no other layer over it (looked at a point apart at most).
+pub fn crosses_shown(ctx: &egui::Context, layer: egui::LayerId, (a, b): (Pos2, Pos2), rect: Rect) -> bool {
+    let Some((enter, leave)) = span((a, b), rect) else { return false };
+    let steps = ((b - a).length() * (leave - enter)).ceil().clamp(1.0, 4096.0) as usize;
+    (0..=steps).any(|k| ctx.layer_id_at(a + (b - a) * egui::lerp(enter..=leave, k as f32 / steps as f32)) == Some(layer))
+}
+
+/// The stretch of the straight path from `a` to `b` (0 at `a`, 1 at `b`) inside `rect`, its edges
+/// included.
+fn span((a, b): (Pos2, Pos2), rect: Rect) -> Option<(f32, f32)> {
     let d = b - a;
     let (mut enter, mut leave) = (0.0_f32, 1.0_f32);
     // Each side cuts the path's parameter range down to where it is on the inner side.
     for (towards, room) in [(-d.x, a.x - rect.min.x), (d.x, rect.max.x - a.x), (-d.y, a.y - rect.min.y), (d.y, rect.max.y - a.y)] {
         if towards == 0.0 {
             if room < 0.0 {
-                return false;
+                return None;
             }
         } else if towards < 0.0 {
             enter = enter.max(room / towards);
@@ -789,7 +794,7 @@ pub fn crosses((a, b): (Pos2, Pos2), rect: Rect) -> bool {
             leave = leave.min(room / towards);
         }
     }
-    enter <= leave
+    (enter <= leave).then_some((enter, leave))
 }
 
 /// Paints `icon` to fit `rect`. The transport's play, stop and record are solid; every other
@@ -1273,6 +1278,7 @@ mod tests {
 
     #[test]
     fn a_path_crosses_a_rect_it_passes_through_even_with_both_ends_outside() {
+        let crosses = |path, rect| span(path, rect).is_some();
         let rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(12.0, 20.0));
         let path = |a: (f32, f32), b: (f32, f32)| (pos2(a.0, a.1), pos2(b.0, b.1));
         assert!(crosses(path((0.0, 15.0), (30.0, 15.0)), rect), "straight through");

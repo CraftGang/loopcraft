@@ -174,6 +174,34 @@ fn a_right_button_drag_deletes_every_clip_it_crosses_in_one_undo_step() {
 }
 
 #[test]
+fn a_right_button_drag_leaves_the_clips_a_window_over_the_playlist_covers() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    for start in [0, 384, 1152] {
+        rig.run("playlist.addClip", json!({"track": 0, "start": start}));
+    }
+    let (first, covered) = (rig.rect("playlist.clip0"), rig.rect("playlist.clip2"));
+    // The mixer floats over the playlist, its left edge in the gap before the last clip.
+    let layer = crate::Panel::Mixer.layer();
+    let app = rig.h.state_mut();
+    (app.session.view.mixer, *app.floating(crate::Panel::Mixer)) = (true, true);
+    app.win_frame(crate::Panel::Mixer).rect = Some([0.0, 0.0, 600.0, 400.0]);
+    rig.frames(3);
+    let placed = rig.h.ctx.memory(|m| m.area_rect(layer.id)).expect("the mixer floats");
+    let to = pos2(covered.left() - 10.0, first.top() - 40.0) - placed.min;
+    rig.h.state_mut().win_frame(crate::Panel::Mixer).rect = Some([to.x, to.y, 600.0, 400.0]);
+    rig.frames(3);
+    assert_eq!(rig.h.ctx.layer_id_at(covered.center()), Some(layer), "the last clip is under the mixer");
+    let playlist = rig.h.ctx.layer_id_at(first.center());
+    assert!(playlist.is_some() && playlist != Some(layer), "the first clip shows");
+
+    // From the first clip on along the track, into the mixer and across the clip it covers.
+    let (from, end) = (first.left_center() + vec2(4.0, 0.0), covered.right_center() - vec2(4.0, 0.0));
+    rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [end.x, end.y], "steps": 16, "button": "secondary"}));
+    let clips: Vec<_> = rig.app().session.project.clips.iter().map(|c| (c.track, c.start)).collect();
+    assert_eq!(clips, [(0, 1152)], "{}", rig.app().status);
+}
+
+#[test]
 fn a_marker_tab_jumps_the_playhead_and_drags_on_the_grid_in_one_undo_step() {
     let mut rig = Rig::with(Session::default(), STEP);
     assert!(!rig.has("playlist.marker0"), "no markers, no lane");
