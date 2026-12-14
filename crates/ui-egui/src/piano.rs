@@ -1522,7 +1522,7 @@ mod tests {
     }
 
     /// A drag with `button` from `from` to `to` in `steps` movements, a frame for each.
-    fn drag(h: &mut Harness<'_, LoopcraftApp>, from: Pos2, to: Pos2, button: PointerButton, steps: u32) {
+    fn drag_with(h: &mut Harness<'_, LoopcraftApp>, from: Pos2, to: Pos2, button: PointerButton, steps: u32) {
         let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
         h.event(egui::Event::PointerMoved(from));
         h.event(button(from, true));
@@ -1545,11 +1545,11 @@ mod tests {
         let before = h.state().session.history().0.len();
         // Over nothing, it neither deletes nor draws, whatever the tool in hand.
         let (from, to) = (cell(&h, 10.0, 70), cell(&h, 300.0, 70));
-        drag(&mut h, from, to, PointerButton::Secondary, 12);
+        drag_with(&mut h, from, to, PointerButton::Secondary, 12);
         assert_eq!((notes(&h).len(), h.state().session.history().0.len()), (5, before));
         // Along C5: the three notes there go, the others stay.
         let (from, to) = (cell(&h, 10.0, 60), cell(&h, 300.0, 60));
-        drag(&mut h, from, to, PointerButton::Secondary, 12);
+        drag_with(&mut h, from, to, PointerButton::Secondary, 12);
         assert_eq!(notes(&h), [(384, 48, 62), (600, 6, 64)]);
         assert_eq!(h.state().session.history().0.len(), before + 1, "the whole drag is one undo step");
         h.state_mut().exec("edit.undo", json!({}));
@@ -1557,7 +1557,7 @@ mod tests {
 
         // One quick movement that starts and ends beside a short note still takes it.
         let (from, to) = (cell(&h, 560.0, 64), cell(&h, 660.0, 64));
-        drag(&mut h, from, to, PointerButton::Secondary, 1);
+        drag_with(&mut h, from, to, PointerButton::Secondary, 1);
         assert_eq!(notes(&h).len(), 4);
         assert!(!notes(&h).contains(&(600, 6, 64)));
         h.state_mut().exec("edit.undo", json!({}));
@@ -1567,7 +1567,7 @@ mod tests {
         h.state_mut().piano.scroll = 452.0;
         h.run_steps(2);
         assert_eq!(h.state().piano.scroll, 452.0, "the note's place, 20 points left of the grid");
-        drag(&mut h, pos2(grid.left() + 20.0, y), pos2(grid.left() - 40.0, y), PointerButton::Secondary, 12);
+        drag_with(&mut h, pos2(grid.left() + 20.0, y), pos2(grid.left() - 40.0, y), PointerButton::Secondary, 12);
         assert_eq!(notes(&h).len(), 5);
         h.state_mut().piano.scroll = 0.0;
         h.run_steps(2);
@@ -1576,7 +1576,7 @@ mod tests {
         h.state_mut().session.view.piano.tool = Tool::Delete;
         h.run_steps(1);
         let (from, to) = (cell(&h, 10.0, 60), cell(&h, 300.0, 60));
-        drag(&mut h, from, to, PointerButton::Primary, 12);
+        drag_with(&mut h, from, to, PointerButton::Primary, 12);
         assert_eq!(notes(&h), [(384, 48, 62), (600, 6, 64)]);
     }
 
