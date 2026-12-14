@@ -234,12 +234,7 @@ mod tests {
         rig.run("view.background", json!({"open": false}));
         rig.h.state_mut().session.view.arrange.tool = crate::playlist::Tool::Select;
         rig.frames(2);
-        eprintln!(
-            "DIAG the_windows_show_their_controls_and_grouped_clips_follow_one_another: playlist keys {:?}, panel keys {:?}",
-            rig.keys("playlist"),
-            rig.keys("panel.")
-        );
-        rig.click("playlist.clip0");
+        rig.click("playlist.clip.0");
         assert_eq!(rig.app().playlist.selected, [0, 2]);
     }
 }

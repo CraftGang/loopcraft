@@ -369,9 +369,22 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             #[cfg(test)]
             crate::tests_stack::diag_probe("rack grid body");
             let mut acts = Vec::new();
+            // Only the rows in sight are built and described: the first row measures the height every row has,
+            // and a row wholly out of the visible region is left as that much room.
+            let mut row_height: Option<f32> = None;
             for &i in &view.rows {
                 if let Some(ch) = view.project.channels.get(i) {
+                    let (top, view_rect) = (ui.cursor().top(), ui.clip_rect());
+                    if let Some(height) = row_height
+                        && (top > view_rect.bottom() || top + height < view_rect.top())
+                    {
+                        ui.allocate_space(egui::vec2(ui.available_width(), height));
+                        continue;
+                    }
                     acts.extend(row(ui, &view, i, ch));
+                    if row_height.is_none() {
+                        row_height = Some((ui.cursor().top() - top).max(1.0));
+                    }
                 }
             }
             acts

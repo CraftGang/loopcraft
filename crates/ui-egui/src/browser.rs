@@ -534,12 +534,6 @@ mod tests {
         rig.text("zzzz");
         rig.h.key_down(Key::Z);
         rig.frames(3);
-        eprintln!(
-            "DIAG search_takes_the_keyboard_and_the_arrows_walk_the_rows: focused {:?}, text_edit_focused {}, held {:?}",
-            rig.focused(),
-            rig.h.ctx.text_edit_focused(),
-            rig.app().held.len()
-        );
         assert_eq!(rig.value("browser.search").as_deref(), Some("zzzz"));
         assert!(rig.app().held.is_empty(), "no note while the search field has the caret");
         assert!(rig.has("browser.found.none"), "{:?}", rig.keys("browser."));

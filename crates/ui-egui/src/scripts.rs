@@ -427,6 +427,12 @@ mod tests {
             rig.click(step);
         }
         rig.run("view.mixer", json!({"open": true}));
+        eprintln!(
+            "DIAG a_macro_recorded_from_the_ui_replays_to_the_same_project: mixer keys {:?} panel keys {:?} mixer open {}",
+            rig.keys("mixer."),
+            rig.keys("panel."),
+            rig.app().session.view.mixer
+        );
         let fader = rig.rect("mixer.2.volume");
         rig.drag(fader.center(), fader.center() - vec2(0.0, 24.0));
         let stopped = rig.run("script.stop", json!({}));
