@@ -1527,25 +1527,54 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
     assert!(project(&rig) == two);
     rig.click("piano.dialog.cancel");
 
-    // A take is recorded, the rack reordered during it, and the dialog opened after: cancelling
-    // the take puts the rack back as it was, so the row the dialog was opened for is elsewhere.
-    // It closes without touching a row.
+    // A take is recorded, the rack or the patterns changed during it, and the dialog opened
+    // after: cancelling the take steps back to where it began, so the row or pattern the dialog
+    // was opened for may be another. It closes without touching a row, even when what comes back
+    // looks just like it (the same ids in the same order, the same names).
     let ids = |rig: &Rig| rig.app().session.project.channels.iter().map(|ch| ch.id).collect::<Vec<_>>();
-    let order = ids(&rig);
-    rig.run("transport.record", json!({"on": true}));
-    rig.run("transport.play", json!({}));
-    rig.run("record.pass", json!({"from": 0, "drag": "take"}));
-    rig.run("record.pass", json!({"key": 64, "start": 0, "drag": "take"}));
-    rig.run("channel.moveUp", json!({"channel": 2}));
-    open(&mut rig);
-    set(&mut rig, 1.0, 42.0);
-    rig.run("transport.cancelRecording", json!({}));
-    assert_eq!(ids(&rig), order, "the take and the move are taken back");
-    // (What the recorder reports of the pass's end takes the hint bar after the dialog's word.)
-    assert!(dialog(&rig).is_none(), "{}", rig.app().status);
-    rig.key("Enter");
-    assert!((0..order.len()).all(|ch| steps(&rig, 0, ch).len() < 16));
-    rig.run("transport.record", json!({"on": false}));
+    let cancelled = |rig: &mut Rig, row: usize, during: &dyn Fn(&mut Rig)| {
+        let (start, order) = (project(rig), ids(rig));
+        rig.run("transport.record", json!({"on": true}));
+        rig.run("transport.play", json!({}));
+        rig.run("record.pass", json!({"from": 0, "drag": "take"}));
+        rig.run("record.pass", json!({"key": 64, "start": 0, "drag": "take"}));
+        during(rig);
+        open_row(rig, row);
+        set(rig, 1.0, 42.0);
+        rig.run("transport.cancelRecording", json!({}));
+        assert!(project(rig) == start && ids(rig) == order, "the take and what was done during it are taken back");
+        // (What the recorder reports of the pass's end takes the hint bar after the dialog's word.)
+        assert!(dialog(rig).is_none(), "{}", rig.app().status);
+        rig.key("Enter");
+        assert!(project(rig) == start);
+        rig.run("transport.record", json!({"on": false}));
+    };
+    // The rack reordered.
+    cancelled(&mut rig, 2, &|rig| {
+        rig.run("channel.moveUp", json!({"channel": 2}));
+    });
+    // The last channel deleted and another added in its place, with its id.
+    let last = ids(&rig).len() - 1;
+    let was = ids(&rig);
+    cancelled(&mut rig, last, &|rig| {
+        rig.run("channel.remove", json!({"channels": [last]}));
+        rig.run("channel.add", json!({}));
+        assert_eq!(ids(rig), was, "the replacement takes the same row and id");
+    });
+    // Two patterns of the same name swapped.
+    for pattern in [0, 1] {
+        rig.run("pattern.set", json!({"pattern": pattern, "name": "Twin"}));
+    }
+    rig.run("pattern.select", json!({"pattern": 0}));
+    let twins = project(&rig);
+    cancelled(&mut rig, 2, &|rig| {
+        rig.run("pattern.moveDown", json!({"pattern": 0}));
+        rig.run("pattern.select", json!({"pattern": 0}));
+    });
+    assert!(project(&rig) == twins && twins.patterns.iter().all(|p| p.notes.values().all(|row| row.len() < 16)));
+    for _ in [0, 1] {
+        chord(&mut rig, "ctrl", "Z");
+    }
     assert!(project(&rig) == two);
 
     // Whatever may move or replace its row or pattern while it is open closes it without

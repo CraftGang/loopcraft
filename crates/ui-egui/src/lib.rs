@@ -1059,9 +1059,18 @@ impl LoopcraftApp {
         }
     }
 
-    /// Counts the command `id`, which ran, in [`Self::relists`] unless it [`keeps_places`].
-    pub(crate) fn count_relist(&mut self, id: &str) {
-        if !keeps_places(id) {
+    /// How many steps there are to redo: more after a command only when it stepped the project
+    /// back through its history.
+    pub(crate) fn redos(&self) -> usize {
+        self.session.history().1.len()
+    }
+
+    /// Counts the command `id`, which ran, in [`Self::relists`] unless it [`keeps_places`] and
+    /// took nothing back: one that steps the project back through its history (cancelling a take
+    /// does, to where the take began) may put back another rack or pattern list, whatever kind
+    /// it is. `redos` is [`Self::redos`] from before it ran.
+    pub(crate) fn count_relist(&mut self, id: &str, redos: usize) {
+        if !keeps_places(id) || self.redos() > redos {
             self.relists += 1;
         }
     }
@@ -1069,9 +1078,10 @@ impl LoopcraftApp {
     /// Runs a command; an error lands in the hint bar instead of interrupting the user.
     pub(crate) fn exec(&mut self, id: &str, params: Value) -> Option<Value> {
         self.notice.clear();
+        let redos = self.redos();
         match self.session.execute(id, &params) {
             Ok(v) => {
-                self.count_relist(id);
+                self.count_relist(id, redos);
                 // What the command did but warns about (a file it could not read or play) is shown
                 // as an error would be: the command still did what it could.
                 let warned: Vec<&str> = v["warnings"].as_array().map_or(Vec::new(), |w| w.iter().filter_map(Value::as_str).collect());
