@@ -96,7 +96,9 @@ struct StemJob {
     /// How far the separation got, of how far it goes.
     separated: (usize, usize),
     stems: Vec<AudioBuffer>,
-    /// Written so far, under their temporary names.
+    /// How many stems are written.
+    written: usize,
+    /// The files written under temporary names and not yet given their own: this job's to remove.
     temps: Vec<PathBuf>,
     made_dir: bool,
     finished: bool,
@@ -151,22 +153,26 @@ impl StemJob {
             std::fs::create_dir_all(&self.dir).map_err(io(&self.dir))?;
             self.made_dir = true;
         }
-        let k = self.temps.len();
+        let k = self.written;
         let (Some(audio), Some(name)) = (self.stems.get(k), self.names.get(k)) else { return Ok(()) };
         let (temp, mut file) = create_new(&self.dir, |n| format!("{name}.{n}.tmp"))?;
         self.temps.push(temp.clone());
+        self.written += 1;
         file.write_all(&encode_wav(audio, WavFormat::Pcm24)).map_err(io(&temp))
     }
 
     /// Gives the written files their own names, each one no other file has: it is made, empty, and
-    /// then the written file takes its place. One that cannot be named takes those named before it along.
+    /// then the written file takes its place. A temporary name renamed away is free again, so it
+    /// is no longer this job's to remove. One that cannot be named takes those named before it along.
     fn publish(&mut self) -> Result<Staged> {
         let mut published = Staged::default();
-        for (temp, name) in self.temps.iter().zip(&self.names) {
+        for name in &self.names {
+            let Some(temp) = self.temps.first().cloned() else { break };
             let (file, reserved) = create_new(&self.dir, |n| if n == 1 { format!("{name}.wav") } else { format!("{name} {n}.wav") })?;
             drop(reserved);
             published.push(file.to_string_lossy().into_owned());
-            std::fs::rename(temp, &file).map_err(io(&file))?;
+            std::fs::rename(&temp, &file).map_err(io(&file))?;
+            self.temps.remove(0);
         }
         self.finished = true;
         Ok(published)
@@ -189,7 +195,7 @@ impl Job for StemJob {
             }
             return Ok(None);
         }
-        if self.temps.len() < self.stems.len() {
+        if self.written < self.stems.len() {
             self.write_next()?;
             return Ok(None);
         }
@@ -203,7 +209,7 @@ impl Job for StemJob {
         let count = self.names.len().max(1);
         let unit = (total / count).max(1);
         let stage = if self.pending.is_some() || self.separation.is_some() { Stage::Separating } else { Stage::Writing };
-        Progress { done: done.saturating_add(self.temps.len().saturating_mul(unit)), total: total.saturating_add(count.saturating_mul(unit)), stage }
+        Progress { done: done.saturating_add(self.written.saturating_mul(unit)), total: total.saturating_add(count.saturating_mul(unit)), stage }
     }
 }
 
@@ -267,6 +273,11 @@ fn source(s: &Session, p: &Value, layout: &Layout) -> Result<Origin> {
     if s.clip_audio(&clip).is_none() {
         return Err(Error::BadParam(format!("clip {i} has no audio loaded to separate")));
     }
+    // A frozen track's audio plays as no other clip does (it opens at once): its stems would not
+    // sound as it did.
+    if clip.audio.frozen != 0 {
+        return Err(Error::BadParam(format!("clip {i} is on a frozen track: unfreeze it (playlist.unfreezeTrack) to separate the clip")));
+    }
     room(s, layout)?;
     Ok(Origin { clip, sample, arrangement: s.project.arrangement, era: s.arrangement_era })
 }
@@ -311,7 +322,19 @@ fn separate(s: &mut Session, p: &Value) -> Result<Value> {
         let dir = s.recordings_dir()?;
         let pending = Some((separator, mix, layout));
         let separated = (0, shape.frames);
-        Ok(StemJob { pending, separation: None, shape, dir, names, separated, stems: Vec::new(), temps: Vec::new(), made_dir: false, finished: false })
+        Ok(StemJob {
+            pending,
+            separation: None,
+            shape,
+            dir,
+            names,
+            separated,
+            stems: Vec::new(),
+            written: 0,
+            temps: Vec::new(),
+            made_dir: false,
+            finished: false,
+        })
     })?;
     if made.stems.is_empty() {
         return Ok(made.value);
@@ -352,9 +375,7 @@ fn place(s: &mut Session, layout: &Layout, origin: &Origin, staged: Staged, stem
         copy.plugin.sample.clone_from(path);
         let at = project.add_channel(copy).ok_or_else(rack_full)?;
         let id = project.channels.get(at).map_or(0, |c| c.id);
-        let mut audio = clip.audio;
-        audio.frozen = 0;
-        project.clips.push(Clip { track, source: ClipSource::Audio { channel: id }, group: 0, audio, ..clip.clone() });
+        project.clips.push(Clip { track, source: ClipSource::Audio { channel: id }, group: 0, ..clip.clone() });
         clips.push(project.clips.len() - 1);
         channels.push(at);
         tracks.push(track);
@@ -657,6 +678,70 @@ mod tests {
         let result = s.jobs.finished.last().unwrap().result.clone().unwrap();
         assert!(result["warning"].is_string() && Arc::ptr_eq(&s.project, &copy), "{result}");
         assert_eq!(recordings(&dir).len(), 8);
+
+        // Two arrangements with the very same playlist: separating in the first, moving it down
+        // and putting the copy current in its old place gives the copy no stems.
+        s.execute("arrangement.clone", &json!({})).unwrap();
+        s.execute("arrangement.select", &json!({"arrangement": 0})).unwrap();
+        s.execute("tools.stems", &json!({"clip": i})).unwrap();
+        s.execute("arrangement.move", &json!({"arrangement": 0, "to": 1})).unwrap();
+        s.execute("arrangement.select", &json!({"arrangement": 0})).unwrap();
+        let copy = s.project.clone();
+        while s.jobs.busy() {
+            s.poll_jobs();
+        }
+        let result = s.jobs.finished.last().unwrap().result.clone().unwrap();
+        assert!(result["warning"].is_string() && Arc::ptr_eq(&s.project, &copy), "{result}");
+        assert_eq!(recordings(&dir).len(), 12);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_temporary_name_renamed_away_is_no_longer_the_jobs_to_remove() {
+        let dir = std::env::temp_dir().join(format!("loopcraft-stems-release-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stem = AudioBuffer { sample_rate: RATE, channels: vec![vec![0.1; 10]] };
+        let mut job = StemJob {
+            pending: None,
+            separation: None,
+            shape: Shape { rate: RATE, channels: 1, frames: 10 },
+            dir: dir.clone(),
+            names: vec!["Loop Drums".into(), "Loop Bass".into()],
+            separated: (10, 10),
+            stems: vec![stem.clone(), stem],
+            written: 0,
+            temps: Vec::new(),
+            made_dir: false,
+            finished: false,
+        };
+        job.write_next().unwrap();
+        job.write_next().unwrap();
+        let first = job.temps[0].clone();
+        // The second stem cannot be named: the first is named already, and its temporary name is free.
+        job.names[1] = "Loop\0Bass".into();
+        assert!(job.publish().is_err());
+        // Another job writes under that name before this one is dropped.
+        std::fs::write(&first, b"theirs").unwrap();
+        drop(job);
+        assert_eq!(std::fs::read(&first).unwrap(), b"theirs", "the other job's file stays");
+        let left: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(left, [first], "what this job wrote and named is gone");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_frozen_tracks_clips_are_refused() {
+        let (mut s, dir, i) = session("frozen");
+        let track = s.project.clips[i].track;
+        s.execute("playlist.freezeTrack", &json!({"track": track})).unwrap();
+        let before = s.project.clone();
+        let frozen: Vec<usize> = (0..s.project.clips.len()).filter(|k| s.project.clips[*k].audio.frozen != 0).collect();
+        assert_eq!(frozen.len(), 2, "the frozen audio and the clip it stands for");
+        for k in frozen {
+            let e = s.execute("tools.stems", &json!({"clip": k})).unwrap_err().to_string();
+            assert!(e.contains("frozen") && Arc::ptr_eq(&s.project, &before) && !s.jobs.busy(), "{e}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

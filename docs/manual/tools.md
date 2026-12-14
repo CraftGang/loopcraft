@@ -53,8 +53,10 @@ With a model installed:
   a copy of the clip that plays the stem, at the same place and length, so the stems together sound
   like the clip. The original clip stays as it was. Tracks, channels and clips arrive as one undo
   step.
-- If you move or change the clip, or switch to another arrangement, while it runs, the playlist is
-  left as it is and the stems are kept as files.
+- If, while it runs, you move or change the clip, switch arrangements (even if you switch back), or
+  add, remove, move or rename an arrangement, the playlist is left as it is and the stems are kept
+  as files.
+- A clip on a frozen track can't be separated. Unfreeze the track first.
 
 ## Pickers
 

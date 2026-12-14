@@ -385,24 +385,16 @@ pub struct Session {
     pub perform: perform::State,
     /// What splits an audio clip into stems (`tools.stems`); `None` until a host installs one.
     pub separator: Option<Arc<dyn stems::Separator>>,
-    /// Counts the changes that added, removed or moved arrangements: an arrangement's place in the
-    /// list names the same one only while this stays the same ([`reshaped`]).
+    /// Counts the changes to the list of arrangements or to which of them is current: the current
+    /// arrangement is known to be the same one only while this stays the same ([`reshaped`]).
     pub(crate) arrangement_era: u64,
 }
 
-/// Whether `after` has arrangements added, removed or moved against `before`: a switch to another
-/// arrangement or a new name leaves each where it was.
+/// Whether `after` has another arrangement current than `before`, or arrangements added, removed,
+/// moved or renamed. Two arrangements can hold the very same playlist, so a move or a switch
+/// cannot be told from no change by what they hold: any of them counts.
 fn reshaped(before: &Project, after: &Project) -> bool {
-    if before.arrangements.len() != after.arrangements.len() {
-        return true;
-    }
-    if before.arrangements == after.arrangements && before.arrangement == after.arrangement {
-        return false;
-    }
-    // Seen from the same current arrangement, each must hold what it held.
-    let mut seen = before.clone();
-    seen.switch_arrangement(after.arrangement);
-    seen.arrangements.iter().zip(&after.arrangements).any(|(a, b)| (&a.tracks, &a.clips, &a.markers) != (&b.tracks, &b.clips, &b.markers))
+    before.arrangement != after.arrangement || before.arrangements != after.arrangements
 }
 
 impl Default for Session {
