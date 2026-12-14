@@ -472,6 +472,7 @@ mod tests {
 
     impl Place {
         fn of(rig: &Rig) -> Place {
+            eprintln!("DIAG the_editor_draws_bends_selects_and_types_levels: keys {:?}", rig.keys("autoedit"));
             let [first, second, third] = ["kf.0", "kf.1", "kf.2"].map(|key| rig.rect(&format!("autoedit.curve.{key}")).center());
             Place { zero: first.x, per_tick: (third.x - first.x) / 768.0, low: first.y, per_level: (second.y - first.y) / 0.6 }
         }
@@ -584,7 +585,9 @@ mod tests {
         let top = rig.in_playlist(384.0, 0.8);
         rig.click_at(top, json!({"button": "secondary"}));
         eprintln!(
-            "DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: at {top:?} clip {:?} menu {:?} point {:?} keys {:?}",
+            "DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: at {top:?} kf1 {:?} kf0 {:?} clip {:?} menu {:?} point {:?} keys {:?}",
+            rig.rect("playlist.clip0.curve.kf.1"),
+            rig.rect("playlist.clip0.curve.kf.0"),
             rig.rect("playlist.clip.0"),
             rig.app().playlist.clip_menu.is_some(),
             rig.app().curves.menu,

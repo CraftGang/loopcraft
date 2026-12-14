@@ -8,7 +8,7 @@
 
 use craft::behavior::EditEvent;
 use craft::timeline::ui::{ClipLane, MarkerEdit, MarkerGestures, MarkerStrip, time_axis};
-use craft::timeline::{ClipId, MarkerId, ValueLineInfo};
+use craft::timeline::{ClipId, MarkerId, TrackId, ValueLineInfo};
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Text};
 use craft::ui::menu::{Menu, MenuItem};
@@ -65,17 +65,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     let position = |bpm: f64| if high - low < 1e-6 { 0.5 } else { ((bpm - low) / (high - low)) as f32 };
     let trace: Vec<(craft::time::Tick, f32)> = readings.iter().map(|(at, bpm)| (*at, position(*bpm))).collect();
     let line = ValueLineInfo::new(&trace, &[], "playlist.tempo.line").name("Tempo").trace(&trace);
-    let lane = ClipLane::new(&[]).tool(None).lines(&no_clip_line, Some(line)).automation_key("playlist.tempo").tooltip(LANE_HINT).show(ui);
+    // The lane's one track names the gap a right-click opens its menu on, and hosts the tempo as the track's line.
+    let lane = ClipLane::new(&[]).track(TrackId(0)).tool(None).lines(&no_clip_line, Some(line)).automation_key("playlist.tempo").tooltip(LANE_HINT).show(ui);
 
     // The lane's menu, at the time it was opened at: the lane holds it while the menu is open.
-    #[cfg(test)]
-    if lane.events.context.is_some() || lane.context_held.is_some() {
-        eprintln!(
-            "DIAG the_lane_shows_adds_moves_and_changes_signatures_and_adds_tempo_changes: context {:?} held {:?}",
-            lane.events.context.as_ref().map(|c| &c.0),
-            lane.context_held
-        );
-    }
     let Some((_, Some(at))) = &lane.context_held else { return };
     let at = grid::app_tick(*at).max(0.0) as Tick;
     Menu::context("Tempo", &lane.response).show(ui, |ui, _| {
@@ -183,11 +176,6 @@ mod tests {
         // The key in the tool strip switches the lane on: it lies between the ruler and the first track.
         assert!(!rig.has("playlist.tempo"));
         rig.click("playlist.tempoLane");
-        eprintln!(
-            "DIAG the_lane_shows_adds_moves_and_changes_signatures_and_adds_tempo_changes: lane_on {} keys {:?}",
-            rig.app().session.view.arrange.tempo_lane,
-            rig.keys("playlist.")
-        );
         let (lane, ruler, ppt) = (rig.rect("playlist.tempo"), rig.rect("playlist.ruler"), rig.app().playlist.px_per_tick());
         assert!(rig.app().session.view.arrange.tempo_lane);
         assert!(lane.top() >= ruler.bottom() - 0.5 && lane.bottom() <= rig.rect("playlist.track0.name").top() + 0.5, "{lane:?} {ruler:?}");
