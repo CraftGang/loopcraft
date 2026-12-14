@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use craft::keymap::{Binding, Chord, CommandDef, CommandRef, Key, Keymap, Mods, Overrides, Platform, Scope, Scopes};
 use craft::ui::contract::Tracked;
-use craft::ui::runtime::commands::{AppCatalog, CommandInput, CommandState, CommandStates, FirePhase};
+use craft::ui::runtime::commands::{AppCatalog, CommandInput, CommandSet as _, CommandState, CommandStates, FirePhase, WindowCommand};
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::FrameInput;
 use craft::ui::shell::{AppShell, embed};
@@ -382,6 +382,8 @@ pub struct LoopcraftApp {
     pub(crate) desk: dock::Desk,
     /// The browser panel's state.
     pub(crate) browser: browser::Browser,
+    /// The pattern selector's list is down.
+    pub(crate) patterns_open: bool,
     /// The keyboard's line in each column of the welcome window.
     pub(crate) welcome_leads: [Option<usize>; 3],
     /// The File settings window's state.
@@ -412,8 +414,10 @@ impl LoopcraftApp {
         // this catalog by the runtime, under their own scopes, from their derive.
         let keymap = Keymap::new(defs.clone(), Scopes::new(), platform).with_overrides(shortcut_overrides(&prefs::stored().shortcuts, platform));
         // A refused catalog leaves every engine shortcut and menu state out: the hint well says why.
+        // Alt+F8 is the browser's key, as in every version of the app: the framework's keyboard
+        // resize of a floating window gives it up (its title-row menu still offers Size).
         let (catalog, status) = match AppCatalog::new(defs, 1) {
-            Ok(catalog) => (Some(catalog), String::new()),
+            Ok(catalog) => (Some(catalog.replace_defaults(WindowCommand::Size.id(), Vec::new())), String::new()),
             Err(error) => (None, format!("The commands' shortcuts and menu states are not available: {error}")),
         };
         let desk = dock::Desk::from_view(&session.view);
@@ -468,6 +472,7 @@ impl LoopcraftApp {
             pad_copied: None,
             desk,
             browser: Default::default(),
+            patterns_open: false,
             welcome_leads: welcome::LEADS_ON_OPEN,
             file_settings: Default::default(),
             script_prompt: Default::default(),
@@ -893,11 +898,13 @@ impl LoopcraftApp {
             return;
         }
         // In the windows layout a window key on a floating window brings it to the front when it is
-        // covered and hides it when it is in front, which the desk decides once every floating
-        // window of the pass has shown (`Desk::settle`); on a hidden or docked one it shows or hides
-        // it as the command does.
+        // covered and hides it when it is in front, and on a docked one that a floating window
+        // covers it hides the floating window in front; the desk decides both once every floating
+        // window of the pass has shown (`Desk::settle`). On a hidden window, or a docked one nothing
+        // covers, it shows or hides it as the command does.
+        let covered = |desk: &dock::Desk, panel: Panel| desk.is_floating(panel) || desk.front().is_some_and(|front| front != panel);
         if let Some(panel) =
-            Panel::of_command(id).filter(|panel| self.session.view.layout == Layout::Windows && self.desk.is_open(*panel) && self.desk.is_floating(*panel))
+            Panel::of_command(id).filter(|panel| self.session.view.layout == Layout::Windows && self.desk.is_open(*panel) && covered(&self.desk, *panel))
         {
             self.desk.show_window(panel);
             return;
