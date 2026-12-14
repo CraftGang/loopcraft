@@ -101,11 +101,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             Window::Background => ("workspace.background", "Background"),
         };
         let mut open = true;
-        let _ = widgets::tool_window(key, title, &mut open).show(ui, |ui, _| match window {
+        let shown = widgets::tool_window(key, title, &mut open).show(ui, |ui, _| match window {
             Window::Files => file_settings::body(app, ui),
             Window::Plugins => plugin_manage::body(app, ui),
             Window::Background => background(app, ui),
         });
+        open &= !app.escaped(ui.ctx(), shown.output.response.id);
         // A body that switched to another window leaves the switch standing.
         if !open && app.session.view.workspace == Some(window) {
             app.session.view.workspace = None;
@@ -114,7 +115,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     if app.session.view.settings.is_some() {
         let mut open = true;
-        let _ = widgets::tool_window("settings", "Settings", &mut open).show(ui, |ui, _| settings::body(app, ui));
+        let shown = widgets::tool_window("settings", "Settings", &mut open).show(ui, |ui, _| settings::body(app, ui));
+        open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
             app.session.view.settings = None;
         }
@@ -123,7 +125,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if app.session.view.remote_control {
         let mut open = true;
         let window = widgets::tool_window("remote", "Remote control", &mut open).first_place(room.min + REMOTE_AT, Align2::LEFT_TOP);
-        let _ = window.show(ui, |ui, _| controllers::body_remote(app, ui));
+        let shown = window.show(ui, |ui, _| controllers::body_remote(app, ui));
+        open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
             app.session.view.remote_control = false;
         }
@@ -133,7 +136,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let mut open = true;
         let at = pos2(room.center().x - TOUCH_LEFT, room.bottom() - TOUCH_UP);
         let window = widgets::tool_window("touch", "Touch controller", &mut open).first_place(at, Align2::LEFT_TOP);
-        let _ = window.show(ui, |ui, _| controllers::body_touch(app, ui));
+        let shown = window.show(ui, |ui, _| controllers::body_touch(app, ui));
+        open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
             app.session.view.touch_controller = false;
         }
@@ -142,7 +146,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if app.session.perform.on {
         let mut open = true;
         let window = widgets::tool_window("perform", "Performance", &mut open).first_place(room.min + PERFORM_AT, Align2::LEFT_TOP);
-        let _ = window.show(ui, |ui, _| perform::body(app, ui));
+        let shown = window.show(ui, |ui, _| perform::body(app, ui));
+        open &= !app.escaped(ui.ctx(), shown.output.response.id);
         // Performance mode is the session's: closing its window turns it off, as the menu does.
         if !open {
             app.exec("perform.toggle", json!({"on": false}));

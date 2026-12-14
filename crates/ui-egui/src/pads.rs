@@ -124,6 +124,16 @@ fn bank(app: &mut LoopcraftApp, ui: &mut Ui, (channel, id): (usize, u32), plugin
         .takes_drop(DropKind::new(DropPlace::Onto, takes))
         .show_items(ui, &source, &mut |pad, _| face(plugin, tag, *pad, lit & (1u16 << *pad) != 0));
     // A click picks a pad; a strike or a menu request names it below.
+    #[cfg(test)]
+    if ui.input(|i| i.pointer.any_down()) {
+        eprintln!(
+            "DIAG pads_are_struck_selected_and_edited_from_their_window: bank events {} pos {:?} pad3 {:?} shown {:?}",
+            out.events.len(),
+            ui.input(|i| i.pointer.latest_pos()),
+            out.response.rect,
+            out.response.hovered()
+        );
+    }
     let mut touched = selection.items.first().copied().filter(|pad| *pad != chosen);
     for event in &out.events {
         match event {
