@@ -590,39 +590,16 @@ enum Bound {
     Script(String),
 }
 
-/// The commands that delete, add or move patterns or channels, or put another project or
-/// another point of its history in place: what may leave a row or pattern somebody holds on to
-/// by its place (the rack's Randomize dialog) holding something else.
-pub(crate) const RELISTS: &[&str] = &[
-    "channel.add",
-    "channel.clone",
-    "channel.move",
-    "channel.moveDown",
-    "channel.moveUp",
-    "channel.remove",
-    "pads.fromChannels",
-    "pads.toChannels",
-    "pattern.add",
-    "pattern.clone",
-    "pattern.insert",
-    "pattern.move",
-    "pattern.moveDown",
-    "pattern.moveUp",
-    "pattern.remove",
-    "pattern.removeUnused",
-    "pattern.renderAndReplace",
-    "pattern.splitByChannel",
-    "edit.history",
-    "edit.redo",
-    "edit.undo",
-    "file.importMidi",
-    "file.new",
-    "file.open",
-    "file.openZip",
-    "file.recover",
-    "file.restoreBackup",
-    "file.revert",
-];
+/// The live notes a controller or the keyboard plays: they reach no pattern.
+const PLAYED: &[&str] = &["channel.noteOn", "channel.noteOff", "channel.pressure", "channel.bend"];
+
+/// Whether the command `id` leaves every pattern and channel where it is and what it is:
+/// selecting (`*.select*`), the transport, views and notes played live. Every other command may
+/// delete, add, move or replace one, or put another project in place, directly or through what
+/// it runs (a recent project, a template, a script), even when the project comes out as it was.
+pub(crate) fn keeps_places(id: &str) -> bool {
+    id.contains(".select") || id.starts_with("transport.") || id.starts_with("view.") || PLAYED.contains(&id)
+}
 
 pub struct LoopcraftApp {
     #[cfg(not(target_arch = "wasm32"))]
@@ -663,9 +640,9 @@ pub struct LoopcraftApp {
     /// Something to tell that is no error (what a controller is waited for, what was last
     /// tweaked): shown in the hint bar as plain lettering, until the next command.
     pub(crate) notice: String,
-    /// How many commands ran, and did not fail, that delete, add or move patterns or channels,
-    /// or put another project or another point of its history in place ([`RELISTS`]). Such a
-    /// command can leave the project as it was (an empty pattern deleted and made again), so the
+    /// How many commands ran, and did not fail, that may delete, add, move or replace patterns
+    /// or channels: all but those that [`keeps_places`]. Such a command can leave the project as
+    /// it was (an empty pattern deleted and made again, the open project opened again), so the
     /// revision does not tell.
     pub(crate) relists: u64,
     pub(crate) transport: Transport,
@@ -1079,9 +1056,9 @@ impl LoopcraftApp {
         }
     }
 
-    /// Counts the command `id`, which ran, in [`Self::relists`] if it is one of [`RELISTS`].
+    /// Counts the command `id`, which ran, in [`Self::relists`] unless it [`keeps_places`].
     pub(crate) fn count_relist(&mut self, id: &str) {
-        if RELISTS.contains(&id) {
+        if !keeps_places(id) {
             self.relists += 1;
         }
     }
@@ -3044,12 +3021,15 @@ mod tests {
     const BEAT: u32 = loopcraft_project::PPQ;
 
     #[test]
-    fn the_commands_that_relist_are_commands_and_selecting_is_not_one() {
-        for id in RELISTS {
+    fn selecting_playing_and_views_keep_places_and_every_other_command_may_relist() {
+        for id in PLAYED {
             assert!(COMMANDS.iter().any(|c| c.id == *id), "{id} is no command");
         }
-        for id in ["channel.select", "channel.selectMany", "pattern.select", "mixer.select", "channel.step"] {
-            assert!(!RELISTS.contains(&id), "{id}");
+        for id in ["channel.select", "channel.selectMany", "pattern.select", "transport.loop", "view.undoHistory", "channel.noteOn"] {
+            assert!(keeps_places(id), "{id}");
+        }
+        for id in ["file.recent", "file.open", "file.new", "pattern.remove", "channel.add", "channel.moveUp", "edit.undo", "channel.step"] {
+            assert!(!keeps_places(id), "{id}");
         }
     }
 

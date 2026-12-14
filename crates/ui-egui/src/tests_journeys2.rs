@@ -1541,5 +1541,18 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
         assert_eq!(rig.app().session.revision, revision, "the project is as it was");
     });
     assert!(steps(&rig, 0, 2).is_empty());
+
+    // The open project, saved, opened again from File > Recent: another project in its place,
+    // though just like it.
+    chord(&mut rig, "ctrl", "S");
+    let saved = (project(&rig), rig.app().session.path.clone());
+    assert!(saved.1.is_some() && !rig.app().session.dirty, "{}", rig.app().status);
+    closes(&mut rig, 2, &|rig| {
+        for id in ["menu.file", "menu.file.sub.recent", "menu.file.recent.0"] {
+            rig.click(id);
+        }
+        assert!(project(rig) == saved.0 && rig.app().session.path == saved.1, "{}", rig.app().status);
+    });
+    assert!(steps(&rig, 0, 2).is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
