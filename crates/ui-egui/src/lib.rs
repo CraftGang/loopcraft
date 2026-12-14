@@ -1192,6 +1192,14 @@ impl LoopcraftApp {
         if id == "playlist.zoomSelection" {
             params["clips"] = json!(self.playlist.selected);
         }
+        // Stem separation works on the one audio clip selected in the playlist.
+        if id == "tools.stems" && params.get("clip").is_none() {
+            let Some(clip) = self.stem_source() else {
+                self.status = "Select one audio clip in the playlist to separate it into stems".into();
+                return;
+            };
+            params["clip"] = json!(clip);
+        }
         // These go by the snap setting, which is kept here.
         if matches!(id, "record.rest" | "tools.dumpScoreLog") {
             params["grid"] = json!(self.snap_grid(STEP, self.session.project.bar_ticks()));
@@ -1799,7 +1807,17 @@ impl LoopcraftApp {
         let tweaked = session.controllers.last_tweaked.as_ref().filter(|_| c.id == "tools.lastTweaked").map(|tweak| format!("{label}: {}", tweak.label));
         let (shortcut, mark) = (prefs::shortcut_of(c.id), checked.map_or(widgets::Mark::None, widgets::Mark::Tick));
         let row = widgets::MenuRow::new(tweaked.as_deref().unwrap_or(label)).shortcut(&shortcut).mark(mark);
-        widgets::menu_entry(self, ui, "menu", c.id, label, row, true)
+        // Stem separation needs a model and one audio clip selected in the playlist.
+        let enabled = c.id != "tools.stems" || (self.session.separator.is_some() && self.stem_source().is_some());
+        widgets::menu_entry(self, ui, "menu", c.id, label, row, enabled)
+    }
+
+    /// The clip Tools ▸ Stem separation works on: the one clip selected in the playlist, when it
+    /// is an audio clip that is not on a frozen track.
+    fn stem_source(&self) -> Option<usize> {
+        let [clip] = self.playlist.selected[..] else { return None };
+        let found = self.session.project.clips.get(clip)?;
+        (matches!(found.source, loopcraft_project::ClipSource::Audio { .. }) && found.audio.frozen == 0).then_some(clip)
     }
 
     /// File ▸ Recent (`menu.file.sub.recent`): the projects last opened or saved, newest first

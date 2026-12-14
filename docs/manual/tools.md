@@ -43,6 +43,9 @@ installed, the command says that none is installed and changes nothing.
 
 With a model installed:
 
+- Select one audio clip in the playlist, then choose **Tools ▸ Stem separation**. The menu entry is
+  unavailable until a model is installed and exactly one audio clip is selected.
+
 - The separation runs in the background. The render strip, `job.list` and `inspect` show its
   progress: first "Separating", then "Writing" while the files are saved. Cancel it with
   `job.cancel` (or the render strip). A cancelled or failed separation leaves no files and does not

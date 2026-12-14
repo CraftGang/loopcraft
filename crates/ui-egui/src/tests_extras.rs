@@ -273,3 +273,54 @@ fn a_menu_row_lays_out_its_tick_shortcut_and_arrow_within_its_bounds() {
         texts.iter().any(|text| text.right() <= long.0.right() - widgets::MENU_LABEL_CLIP + 0.5 && text.left() >= long.0.left() + widgets::MENU_LABEL_X - 0.5)
     );
 }
+
+#[test]
+fn stem_separation_takes_the_audio_clip_selected_in_the_playlist() {
+    use std::sync::Arc;
+
+    use loopcraft_dsp::AudioBuffer;
+    use loopcraft_engine::stems::{Layout, Separation, Separator};
+
+    /// A model that fails as it starts: enough to tell that a job was started, and on what.
+    struct Failing;
+    impl Separator for Failing {
+        fn supports(&self, _: &Layout) -> bool {
+            true
+        }
+        fn start(&self, _: Arc<AudioBuffer>, _: &'static Layout) -> loopcraft_engine::Result<Box<dyn Separation>> {
+            Err(loopcraft_engine::Error::Io("the test model".into()))
+        }
+    }
+
+    let mut session = Session::default();
+    session.add_sample("tone.wav", AudioBuffer { sample_rate: 8000, channels: vec![(0..4000).map(|i| (i as f32 * 0.3).sin() * 0.5).collect()] });
+    let clip = session.execute("record.import", &json!({"path": "tone.wav", "tick": 0, "track": 1})).unwrap()["clip"].as_u64().unwrap() as usize;
+    session.execute("playlist.addClip", &json!({"track": 2, "start": 0})).unwrap();
+    session.jobs.sliced = true;
+    let mut rig = Rig::with(session, STEP);
+    let started = |rig: &Rig| rig.app().session.jobs.finished.iter().filter(|job| job.label.contains("stems")).count();
+
+    // Without a model, or without one audio clip selected, the menu entry is unavailable.
+    let pick = |rig: &mut Rig| {
+        rig.click("menu.tools");
+        rig.click("menu.tools.stems");
+        rig.frames(3);
+    };
+    rig.h.state_mut().playlist.selected = vec![clip];
+    pick(&mut rig);
+    rig.h.state_mut().session.separator = Some(Arc::new(Failing));
+    for selected in [vec![], vec![clip, clip + 1], vec![clip + 1]] {
+        rig.h.state_mut().playlist.selected = selected.clone();
+        pick(&mut rig);
+        assert_eq!(started(&rig), 0, "{selected:?}");
+    }
+    // Asked for by name with nothing to work on, it says what to select.
+    rig.h.state_mut().playlist.selected.clear();
+    rig.h.state_mut().invoke("tools.stems");
+    assert!(rig.app().status.contains("Select one audio clip"), "{}", rig.app().status);
+    // With a model and the audio clip selected, the entry separates that clip, in the background.
+    rig.h.state_mut().playlist.selected = vec![clip];
+    pick(&mut rig);
+    let job = rig.app().session.jobs.finished.iter().find(|job| job.label.contains("stems")).map(|job| job.result.clone());
+    assert!(matches!(&job, Some(Err(e)) if e.contains("the test model")), "{job:?} {}", rig.app().status);
+}

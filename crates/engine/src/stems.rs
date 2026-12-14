@@ -158,7 +158,12 @@ impl StemJob {
         let (temp, mut file) = create_new(&self.dir, |n| format!("{name}.{n}.tmp"))?;
         self.temps.push(temp.clone());
         self.written += 1;
-        file.write_all(&encode_wav(audio, WavFormat::Pcm24)).map_err(io(&temp))
+        // A WAV file is never empty: no bytes is an encoding that failed (audio at no sample rate).
+        let bytes = encode_wav(audio, WavFormat::Pcm24);
+        if bytes.is_empty() {
+            return Err(Error::Io(format!("{name}: the stem could not be encoded as a WAV file ({} Hz)", audio.sample_rate)));
+        }
+        file.write_all(&bytes).map_err(io(&temp))
     }
 
     /// Gives the written files their own names, each one no other file has: it is made, empty, and
@@ -296,7 +301,12 @@ fn expected(p: &Value) -> Result<Origin> {
 /// Splits an audio clip's sample into stems and writes them, on a job, and places them ([`place`]).
 fn separate(s: &mut Session, p: &Value) -> Result<Value> {
     let layout = layout(p)?;
-    let origin = if p.get("job").is_some() { expected(p)? } else { source(s, p, layout)? };
+    // Only a job's id hands a job's stems back, as `jobs::run` takes it: anything else is no job.
+    let origin = match p.get("job").filter(|job| !job.is_null()) {
+        None => source(s, p, layout)?,
+        Some(job) if job.as_u64().is_some() => expected(p)?,
+        Some(job) => return Err(Error::BadParam(format!("'job' is a job's id, not {job}"))),
+    };
     // What the background run hands back here, to check the clip by when the stems are there.
     let mut asked = p.as_object().cloned().unwrap_or_else(Map::new);
     asked.insert("expect".into(), json!(origin.clip));
@@ -354,6 +364,9 @@ fn place(s: &mut Session, layout: &Layout, origin: &Origin, staged: Staged, stem
         ClipSource::Audio { channel } => s.project.channels.iter().find(|c| c.id == channel && c.plugin.sample == *sample).cloned(),
         _ => None,
     };
+    if clip.audio.frozen != 0 {
+        return Err(Error::BadParam("a clip on a frozen track is not separated: unfreeze it (playlist.unfreezeTrack) first".into()));
+    }
     let same = s.arrangement_era == *era && s.project.arrangement == *arrangement && s.project.clips.contains(clip);
     let Some(channel) = channel.filter(|_| same) else {
         let warning =
@@ -738,10 +751,36 @@ mod tests {
         let before = s.project.clone();
         let frozen: Vec<usize> = (0..s.project.clips.len()).filter(|k| s.project.clips[*k].audio.frozen != 0).collect();
         assert_eq!(frozen.len(), 2, "the frozen audio and the clip it stands for");
+        let files = recordings(&dir).len();
         for k in frozen {
             let e = s.execute("tools.stems", &json!({"clip": k})).unwrap_err().to_string();
             assert!(e.contains("frozen") && Arc::ptr_eq(&s.project, &before) && !s.jobs.busy(), "{e}");
+            // Nor does what only a job hands back start one: a job id that is none, or no job's.
+            let clip = s.project.clips[k].clone();
+            let ClipSource::Audio { channel } = clip.source else { panic!("{clip:?}") };
+            let sample = s.project.channels.iter().find(|c| c.id == channel).unwrap().plugin.sample.clone();
+            let era = s.arrangement_era;
+            let handed = |job: Value| json!({"job": job, "expect": clip, "sample": sample, "arrangement": 0, "era": era});
+            for job in [json!("1"), json!(-1), json!(1.5), json!(999)] {
+                let e = s.execute("tools.stems", &handed(job.clone())).unwrap_err().to_string();
+                assert!(Arc::ptr_eq(&s.project, &before) && !s.jobs.busy() && recordings(&dir).len() == files, "{job}: {e}");
+            }
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stems_that_cannot_be_encoded_fail_the_job_and_leave_nothing() {
+        let (mut s, dir, _) = session("encode");
+        // Audio at no sample rate splits, but makes no WAV file.
+        let mut silent_rate = mix();
+        silent_rate.sample_rate = 0;
+        s.add_sample("norate.wav", silent_rate);
+        let clip = s.execute("record.import", &json!({"path": "norate.wav", "tick": 0, "track": 4})).unwrap()["clip"].as_u64().unwrap() as usize;
+        let before = s.project.clone();
+        let e = separated(&mut s, json!({"clip": clip})).unwrap_err();
+        assert!(e.contains("could not be encoded") && Arc::ptr_eq(&s.project, &before), "{e}");
+        assert!(recordings(&dir).is_empty(), "{:?}", recordings(&dir));
         let _ = std::fs::remove_dir_all(dir);
     }
 
