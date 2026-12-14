@@ -1383,3 +1383,65 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     assert!(rig.has("piano.grid"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
+    use crate::pianotools::RANDOMIZE_STEPS;
+    let (mut rig, dir) = start("journey20", |_| {});
+    for step in [1, 5] {
+        rig.click(&format!("rack.2.step{step}"));
+    }
+    let before = project(&rig);
+    let hat = rig.rect("rack.2.name").center();
+    let dialog = |rig: &Rig| rig.app().session.view.piano.dialog.clone();
+    let param = |rig: &Rig, key: &str| dialog(rig).and_then(|d| d.params.get(key).and_then(serde_json::Value::as_f64)).unwrap_or(f64::NAN);
+    // Randomize… in the row's menu opens the dialog for that row, and changes nothing yet.
+    let open = |rig: &mut Rig| {
+        rig.pick(hat, "rack.2.menu", "randomize");
+        let shown = dialog(rig);
+        assert!(shown.as_ref().is_some_and(|d| d.tool == RANDOMIZE_STEPS && d.params["channel"] == 2), "{shown:?} {}", rig.app().status);
+        assert!(rig.has("piano.dialog.density") && rig.has("piano.dialog.seed"));
+    };
+    // The density in steps of a twentieth, and the seed to `seed`, by the dialog's keys.
+    let set = |rig: &mut Rig, density: f64, seed: f64| {
+        while param(rig, "density") < density - 1e-6 {
+            rig.click("piano.dialog.density.more");
+        }
+        while param(rig, "seed") != seed {
+            let key = if param(rig, "seed") < seed { "more" } else { "less" };
+            rig.click(&format!("piano.dialog.seed.{key}"));
+        }
+        assert_eq!((param(rig, "density"), param(rig, "seed")), (density, seed));
+    };
+    open(&mut rig);
+    assert!(project(&rig) == before);
+
+    // Cancel leaves the row as it was.
+    rig.click("piano.dialog.cancel");
+    assert!(dialog(&rig).is_none() && project(&rig) == before);
+
+    // Density 1 lights every step of the bar, as one step to undo.
+    open(&mut rig);
+    set(&mut rig, 1.0, 42.0);
+    rig.click("piano.dialog.go");
+    assert!(dialog(&rig).is_none(), "{}", rig.app().status);
+    assert_eq!(steps(&rig, 0, 2), (0..16).collect::<Vec<u32>>());
+    chord(&mut rig, "ctrl", "Z");
+    assert!(project(&rig) == before && steps(&rig, 0, 2) == [1, 5], "{:?}", steps(&rig, 0, 2));
+
+    // The same seed gives the same steps twice; another seed, others.
+    let roll = |rig: &mut Rig, seed: f64| {
+        open(rig);
+        set(rig, 0.5, seed);
+        rig.click("piano.dialog.go");
+        let rolled = steps(rig, 0, 2);
+        chord(rig, "ctrl", "Z");
+        assert!(project(rig) == before);
+        rolled
+    };
+    let first = roll(&mut rig, 7.0);
+    assert!(!first.is_empty() && first.len() < 16, "{first:?}");
+    assert_eq!(roll(&mut rig, 7.0), first);
+    assert_ne!(roll(&mut rig, 8.0), first);
+    let _ = std::fs::remove_dir_all(dir);
+}

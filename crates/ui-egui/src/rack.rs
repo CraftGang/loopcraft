@@ -15,7 +15,7 @@ use serde_json::json;
 use crate::focus::Cell;
 use crate::theme as t;
 use crate::widgets::{self, Icon};
-use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer};
+use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer, pianotools};
 
 pub const WIDTH: f32 = 520.0;
 const ROW: f32 = 30.0;
@@ -553,7 +553,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 ("Fill each 4 steps", "channel.fillSteps", json!({"channel": i, "every": 4})),
                 ("Rotate left", "step.rotate", json!({"channel": i, "by": -1})),
                 ("Rotate right", "step.rotate", json!({"channel": i, "by": 1})),
-                ("Randomize", "step.randomize", json!({"channel": i, "density": 0.4})),
+                ("Randomize…", "step.randomize", json!({"channel": i})),
                 ("", "", json!(null)),
                 ("Copy steps", "step.copyRow", json!({"channel": i})),
                 ("Paste steps", "step.pasteRow", json!({"channel": i})),
@@ -606,6 +606,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             match FileDialog::of_state(command).map(|dialog| app.pick(dialog)) {
                 // The dialog was cancelled.
                 Some(None) => {}
+                // Randomize asks for its density and seed first; the seed starts somewhere new each time.
+                _ if command == "step.randomize" => {
+                    params["seed"] = json!(app.session.revision % 10_000);
+                    pianotools::open(app, pianotools::RANDOMIZE_STEPS, &params);
+                }
                 picked => {
                     if let Some(path) = picked.flatten() {
                         params["path"] = json!(path);

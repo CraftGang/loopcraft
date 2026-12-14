@@ -7,6 +7,7 @@
 //! The playlist's clip tools that take numbers (consolidating, a clip's pitch and stretch, chopping
 //! and stripping silence) use the same window: their commands are not `note.*`, the clip or clips
 //! they work on ride along as a fixed parameter, and Apply runs the command as the playlist does.
+//! So does the channel rack's Randomize: the row rides along, and Apply runs `step.randomize`.
 
 use egui::{Rect, Ui, pos2, vec2};
 use loopcraft_engine::pianoroll::{Dialog, SHAPES};
@@ -42,6 +43,8 @@ pub(crate) struct Tool {
 /// The properties of one note, and of several at once (as changes to each note's own).
 pub(crate) const PROPS: &str = "props";
 pub(crate) const PROPS_MANY: &str = "propsMany";
+/// The channel rack's Randomize, on a row's steps.
+pub(crate) const RANDOMIZE_STEPS: &str = "randomizeSteps";
 
 /// More ticks than a pattern is ever long.
 const TICKS: f64 = 1e6;
@@ -177,6 +180,12 @@ pub(crate) const TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        id: RANDOMIZE_STEPS,
+        label: "Randomize steps",
+        command: "step.randomize",
+        fields: &[("channel", "", Input::Fixed), ("density", "Density", Input::Number(0.0, 1.0, 0.4, 0.05)), SEED],
+    },
+    Tool {
         id: PROPS,
         label: "Note properties",
         command: "note.props",
@@ -261,6 +270,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     done = done.or_else(|| app.entered(ctx, id).then_some(true));
     // A command that refuses its parameters keeps the dialog open on the reason (in the hint bar).
     let closed = match done.filter(|_| open) {
+        Some(true) if on_steps(tool) => app.exec(tool.command, Value::Object(params.clone())).is_some(),
         Some(true) if on_clips(tool) => app.clip_command(tool.command, Value::Object(params.clone())).is_some(),
         Some(true) => app.note_tool(tool.command, Value::Object(params.clone())),
         Some(false) => true,
@@ -269,9 +279,15 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     app.session.view.piano.dialog = (!closed).then_some(Dialog { params, ..shown });
 }
 
-/// Whether the tool is one of the playlist's, on clips, not one of the piano roll's, on notes.
+/// Whether the tool is one of the playlist's, on clips, not one of the piano roll's, on notes,
+/// nor the channel rack's, on a row's steps.
 fn on_clips(tool: &Tool) -> bool {
-    !tool.command.starts_with("note.")
+    !tool.command.starts_with("note.") && !on_steps(tool)
+}
+
+/// Whether the tool is the channel rack's, on the steps of the row it was opened for.
+fn on_steps(tool: &Tool) -> bool {
+    tool.command.starts_with("step.")
 }
 
 /// Paints the dialog and applies what is clicked to `params`. Returns what its buttons said:
@@ -313,7 +329,9 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &m
     let foot = Rect::from_min_max(pos2(area.left(), area.bottom() - 24.0), area.max);
     let (target, buttons) = foot.split_left_right_at_x(foot.right() - 172.0);
     let clips = params.get("clips").and_then(Value::as_array).map_or(1, Vec::len);
+    let row = params.get("channel").and_then(Value::as_u64).and_then(|i| app.session.project.channels.get(i as usize));
     let on = match app.note_targets() {
+        _ if on_steps(tool) => row.map_or_else(|| "On the row's steps".to_string(), |ch| format!("On the steps of {}", ch.name)),
         _ if on_clips(tool) && clips == 1 => "On the clip".to_string(),
         _ if on_clips(tool) => format!("On the {clips} selected clips"),
         Some(notes) if app.piano.selected.is_empty() => format!("On the {} notes in the time selection", notes.len()),
@@ -323,7 +341,13 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &m
     };
     widgets::label(ui.painter(), target, &on, 12.0, t::TEXT_DIM());
     let (left, right) = buttons.split_left_right_at_fraction(0.5);
-    let what = if on_clips(tool) { "clips" } else { "notes" };
+    let what = if on_steps(tool) {
+        "steps"
+    } else if on_clips(tool) {
+        "clips"
+    } else {
+        "notes"
+    };
     let leave = widgets::text_button(
         app,
         ui,
