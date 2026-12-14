@@ -215,6 +215,11 @@ fn journey_10_sound_design_in_the_sampler() {
         turn(&mut rig, &knob(id), by);
     }
     let near = |rig: &Rig, param: &str, value: f32| (get(rig, param) - value).abs() < 0.04;
+    diag(&format!(
+        "sample page: {:?} status {:?}",
+        ["one_shot", "loop", "start", "end", "loop_start", "loop_end", "crossfade"].map(|param| (param, get(&rig, param))),
+        rig.app().status
+    ));
     assert!(get(&rig, "one_shot") == 0.0 && get(&rig, "loop") == 1.0 && near(&rig, "start", 0.05) && near(&rig, "end", 0.95), "{}", rig.app().status);
     assert!(
         near(&rig, "loop_start", 0.25) && near(&rig, "loop_end", 0.75) && get(&rig, "crossfade") > 20.0,
@@ -415,7 +420,6 @@ fn journey_12_an_arrangement_through_changes_of_metre_and_tempo() {
     let (grid, y, zoom) = (rig.rect("playlist.grid"), rig.rect("playlist.track0.name").center().y, rig.app().playlist.px_per_tick());
     rig.drag(pos2(grid.left() + 3.0, y), pos2(grid.left() + 3000.0 * zoom, y));
     rig.click("playlist.tool.draw");
-    diag(&format!("paint grid {grid:?} y {y} zoom {zoom} clips {:?} status {:?} tool keys {:?}", clips(&rig), rig.app().status, seen(&rig, "playlist.tool")));
     assert_eq!((clips(&rig).len(), project(&rig).song_len()), (8, 3072));
     let signatures = |rig: &Rig| {
         let markers = &rig.app().session.project.markers;
@@ -697,6 +701,17 @@ fn journey_14_mixing_in_depth() {
     // LINK TO…, then the next fader that moves is what it drives: the hats' track ducks under the kick.
     rig.click(&format!("{window}.link"));
     assert_eq!(rig.app().session.controllers.linking, Some((1, 0)));
+    if !rig.has("mixer.3.volume") {
+        let volumes: Vec<String> = rig.keys("mixer.").into_iter().filter(|key| key.ends_with(".volume")).collect();
+        diag(&format!(
+            "after link: volumes {volumes:?} mixer open {} floating {} front {:?} windows {:?} focused {:?}",
+            rig.app().desk.is_open(crate::Panel::Mixer),
+            rig.app().desk.is_floating(crate::Panel::Mixer),
+            rig.app().desk.front(),
+            rig.app().plugin_windows,
+            rig.focused()
+        ));
+    }
     let fader = rig.rect("mixer.3.volume").center();
     rig.drag(fader, fader - vec2(0.0, 3.0));
     let link = mixer(&rig, 1).effects[0].link.clone();
@@ -803,8 +818,12 @@ fn journey_14_mixing_in_depth() {
 }
 
 /// Picks `entry` (`menu.<command id>`) of the main menu `bar` by the keyboard alone: F10 onto the
-/// menu bar, the arrows along it and into the menu, `letter` (its first) until it is on it, Enter, F10 off.
-fn by_keys(rig: &mut Rig, bar: &str, entry: &str, letter: &str) {
+/// menu bar, the arrows along it and into the menu, the row's access letter, F10 off.
+///
+/// Production's menus moved the highlight to the next row starting with a typed letter and Enter
+/// picked it. The framework's menus give every row a letter of its own (its mnemonic, which the
+/// access tree tells), and that letter picks the row at once (L-192).
+fn by_keys(rig: &mut Rig, bar: &str, entry: &str) {
     rig.key("F10");
     for _ in 0..8 {
         if on(rig) == format!("menu.{bar}") {
@@ -813,17 +832,14 @@ fn by_keys(rig: &mut Rig, bar: &str, entry: &str, letter: &str) {
         rig.key("ArrowRight");
     }
     rig.key("ArrowDown");
-    diag(&format!("by_keys {bar}: after ArrowDown on={:?} rows shown {:?}", on(rig), rig.keys(&format!("menu.{bar}.")).iter().take(8).collect::<Vec<_>>()));
-    for _ in 0..12 {
-        if on(rig) == entry {
-            break;
-        }
-        rig.key(letter);
+    let tree = rig.tree();
+    let letter = tree.find_key(entry).into_iter().find_map(|node| tree.access_key_of(node));
+    let letter = letter.unwrap_or_else(|| panic!("{entry} has an access letter among {:?}", rig.keys(&format!("menu.{bar}."))));
+    rig.key(&letter.to_ascii_uppercase().to_string());
+    // A keyboard left on the menu bar comes off it with F10.
+    if on(rig).starts_with("menu.") {
+        rig.key("F10");
     }
-    assert_eq!(on(rig), entry, "the keys reach {entry}");
-    rig.key("Enter");
-    // The keyboard stays on the menu bar for the next menu; F10 takes it off.
-    rig.key("F10");
 }
 
 #[test]
@@ -834,7 +850,7 @@ fn journey_15_recording_with_its_options() {
     let beat = |rig: &Rig| 60.0 / f64::from(rig.app().session.project.tempo);
 
     // The count-in, from the Options menu by keys: Record armed (Shift+R), Space: a bar is counted while the song waits.
-    by_keys(&mut rig, "options", "menu.options.precount", "R");
+    by_keys(&mut rig, "options", "menu.options.precount");
     assert!(options(&rig).precount, "{}", rig.app().status);
     chord(&mut rig, "shift", "R");
     rig.key("Space");
@@ -852,11 +868,11 @@ fn journey_15_recording_with_its_options() {
         rig.click(id);
     }
     assert!(!rig.app().transport.playing && taken(&rig) == [(48, 62, 96)], "the take is gone: {:?} {}", taken(&rig), rig.app().status);
-    by_keys(&mut rig, "options", "menu.options.precount", "R");
+    by_keys(&mut rig, "options", "menu.options.precount");
     assert!(!options(&rig).precount);
 
     // Start on input: Play arms the song, which waits for the first note; that note is the first of the take.
-    by_keys(&mut rig, "options", "menu.options.startOnInput", "S");
+    by_keys(&mut rig, "options", "menu.options.startOnInput");
     assert!(options(&rig).start_on_input && rig.app().recording);
     rig.key("Space");
     assert_eq!(advance(&mut rig, 2.0), 0, "the song waits");
@@ -865,11 +881,11 @@ fn journey_15_recording_with_its_options() {
     assert!((140..=148).contains(&at), "the note started the song: {at} {}", rig.app().status);
     rig.key("Space");
     assert!(taken(&rig).contains(&(0, 67, 96)), "{:?} {}", taken(&rig), rig.app().status);
-    by_keys(&mut rig, "options", "menu.options.startOnInput", "S");
+    by_keys(&mut rig, "options", "menu.options.startOnInput");
     assert!(!options(&rig).start_on_input);
 
     // Blend off, loop record on: each lap replaces what it passes over.
-    by_keys(&mut rig, "options", "menu.options.blendNotes", "B");
+    by_keys(&mut rig, "options", "menu.options.blendNotes");
     assert!(!options(&rig).blend_notes && options(&rig).loop_record);
     rig.key("Space");
     advance(&mut rig, 2.0);
@@ -880,21 +896,21 @@ fn journey_15_recording_with_its_options() {
     assert_eq!(advance(&mut rig, 2.5 + 0.5), 48);
     rig.key("Space");
     assert_eq!(taken(&rig), [(96, 69, 48)], "{}", rig.app().status);
-    by_keys(&mut rig, "options", "menu.options.blendNotes", "B");
+    by_keys(&mut rig, "options", "menu.options.blendNotes");
 
     // Step edit, by keys too: with Record armed and the song standing, a key is a note at the cursor and Period a rest.
-    by_keys(&mut rig, "options", "menu.options.stepEdit", "S");
+    by_keys(&mut rig, "options", "menu.options.stepEdit");
     assert!(options(&rig).step_edit);
     for key in ["Z", "Period", "X"] {
         rig.key(key);
     }
     let stepped = taken(&rig);
     assert!(stepped.len() == 3 && stepped.contains(&(0, 60, 24)) && stepped.contains(&(48, 62, 24)), "{stepped:?} {}", rig.app().status);
-    by_keys(&mut rig, "options", "menu.options.stepEdit", "S");
+    by_keys(&mut rig, "options", "menu.options.stepEdit");
 
     // Record automation (Record is armed still): a knob turned while the song plays is written as a
     // clip, a point a sixteenth at most. (The song: four bars of the pattern, painted in the playlist, and L.)
-    by_keys(&mut rig, "options", "menu.options.recordAutomation", "R");
+    by_keys(&mut rig, "options", "menu.options.recordAutomation");
     assert!(options(&rig).record_automation, "{}", rig.app().status);
     rig.click("playlist.tool.paint");
     let (grid, y) = (rig.rect("playlist.grid"), rig.rect("playlist.track0.name").center().y);
@@ -1081,7 +1097,7 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
     rig.key("Enter");
     assert!(!rig.app().session.view.welcome && rig.app().session.project.channels.len() == 4);
     // F10: Options > Metronome.
-    by_keys(&mut rig, "options", "menu.options.metronome", "M");
+    by_keys(&mut rig, "options", "menu.options.metronome");
     assert!(rig.app().session.metronome);
 
     // A beat in the rack: Ctrl+F6 to its panel, Tab to the steps, Enter on each beat.
@@ -1400,12 +1416,13 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     assert_eq!(front(&rig), Some(Panel::Rack));
 
     // A window key brings a covered window forward, hides the one in front, and shows a hidden one in front.
+    // (The playlist stays docked and maximised: forward is no floating window covering it, L-189a.)
     rig.click("view.playlist");
-    assert!(view(&rig).playlist && front(&rig) == Some(Panel::Playlist));
+    assert!(view(&rig).playlist && front(&rig).is_none(), "{:?}", front(&rig));
     rig.click("view.playlist");
     assert!(!view(&rig).playlist);
     rig.click("view.playlist");
-    assert!(view(&rig).playlist && front(&rig) == Some(Panel::Playlist));
+    assert!(view(&rig).playlist && front(&rig).is_none(), "{:?}", front(&rig));
     rig.click("view.channelRack");
     assert_eq!(front(&rig), Some(Panel::Rack));
 

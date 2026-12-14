@@ -76,7 +76,8 @@ pub fn picker(app: &mut LoopcraftApp, ui: &mut Ui, opener: &Response) {
     let colors: Vec<Rgb> = patterns.iter().map(|pattern| pattern.color).collect();
     let current = app.session.pattern;
     let list = opener.id.with("pattern.picker.list");
-    let shown = PopupList::new("Patterns", Bind::kept()).overlay(|overlay| overlay.opened_by(opener, Trigger::Click)).list(list).show(ui, |ui, _| {
+    let mut open = app.patterns_open;
+    let shown = PopupList::new("Patterns", Bind::bound(&mut open)).overlay(|overlay| overlay.opened_by(opener, Trigger::Click)).list(list).show(ui, |ui, _| {
         let out = List::<usize>::new("Patterns")
             .id(list)
             .select(SelectMode::Single)
@@ -115,12 +116,15 @@ pub fn picker(app: &mut LoopcraftApp, ui: &mut Ui, opener: &Response) {
             let name = names.get(at).map_or("", String::as_str);
             let color = colors.get(at).copied().unwrap_or_default();
             if let Some(asked) = row_menu(ui, &out.response, at, name, color, names.len().saturating_sub(1)) {
-                pick = Some(asked);
+                return Some((asked, true));
             }
         }
-        pick
+        pick.map(|pick| (pick, false))
     });
-    match shown.inner.flatten() {
+    let picked = shown.inner.flatten();
+    // A pick from a row's menu closes the list with it, as a pick of a row does.
+    app.patterns_open = open && !picked.as_ref().is_some_and(|(_, from_menu)| *from_menu);
+    match picked.map(|(pick, _)| pick) {
         Some(Pick::Rename(at)) => {
             let name = app.session.project.patterns.get(at).map(|pattern| pattern.name.clone()).unwrap_or_default();
             app.ask("Rename pattern", &name, "pattern.set", json!({"pattern": at}));

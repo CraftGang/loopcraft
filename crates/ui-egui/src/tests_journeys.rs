@@ -718,7 +718,18 @@ fn journey_5_recording_from_the_typing_keyboard() {
     assert_eq!(taken(&rig), [(48, 60, 96)], "{}", rig.app().status);
     assert!(!rig.app().transport.playing && rig.app().recording, "Stop leaves Record armed");
     // The take is one undo step.
+    let steps = rig.app().session.history().0.len();
     chord(&mut rig, "ctrl", "Z");
+    if !taken(&rig).is_empty() {
+        diag(&format!(
+            "after Ctrl+Z focus {:?} history {} -> {} last {:?} taken {:?}",
+            rig.focused(),
+            steps,
+            rig.app().session.history().0.len(),
+            rig.app().session.history().0.last(),
+            taken(&rig)
+        ));
+    }
     assert!(taken(&rig).is_empty());
 
     // Step entry: with the song standing, each key is a note at the cursor a snap step long, a full stop a rest.
@@ -1137,6 +1148,13 @@ fn journey_7_window_management_at_three_sizes_in_three_themes() {
         assert!(layout_faults(&rig, egui::vec2(1400.0, 900.0)).is_empty(), "{panel} floating: {:#?}", layout_faults(&rig, egui::vec2(1400.0, 900.0)));
         panel_row(&mut rig, panel, "dock");
         assert!(!floating(&rig)[n], "{panel} docks again");
+        diag(&format!(
+            "after {panel} docks: panel keys {:?} piano open {} floating {} view.piano_roll {}",
+            rig.keys("panel."),
+            rig.app().desk.is_open(crate::Panel::PianoRoll),
+            rig.app().desk.is_floating(crate::Panel::PianoRoll),
+            rig.app().session.view.piano_roll
+        ));
     }
     rig.click("panel.playlist.tab");
 
@@ -1408,6 +1426,12 @@ fn journey_8_a_hostile_user_breaks_nothing_and_undo_goes_all_the_way_back() {
         let left = rig.app().session.history().0;
         if !left.is_empty() {
             diag(&format!("{name}: undo stalls with focus on {:?}, front window {:?}", rig.focused(), rig.app().desk.front_window()));
+            // Once more with the keyboard on a desk control, outside every floating window.
+            rig.key("F10");
+            rig.key("F10");
+            jab(&mut rig, "ui.key", json!({"key": "Z", "ctrl": true}), 2);
+            let after = rig.app().session.history().0;
+            diag(&format!("{name}: one more Ctrl+Z with focus on {:?}: {} steps left of {}", rig.focused(), after.len(), left.len()));
         }
         assert!(left.is_empty(), "{name}: Ctrl+Z does not get past {:?} ({})", left.last(), rig.app().status);
         assert!(project(&rig) == original, "{name}: undoing {steps} steps is not the project it began with");

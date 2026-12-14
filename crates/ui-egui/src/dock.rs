@@ -112,7 +112,10 @@ impl Desk {
         // report says whether it is in front.
         let (toggled, opened): (Vec<Panel>, Vec<Panel>) = std::mem::take(&mut app.desk.asked).into_iter().partition(|panel| app.desk.is_open(*panel));
         let (floating, docked): (Vec<Panel>, Vec<Panel>) = toggled.into_iter().partition(|panel| app.desk.is_floating(*panel));
-        app.desk.toggled = floating;
+        // In the windows layout a docked window asked for also waits for the report: a floating
+        // window in front of it hides (`settle`).
+        let covered = if app.desk.layout == Layout::Windows { docked.clone() } else { Vec::new() };
+        app.desk.toggled = floating.into_iter().chain(covered).collect();
         follow_view(app, room);
         let titles = titles(app);
         if app.desk.specs.titles != titles {
@@ -168,6 +171,14 @@ impl Desk {
         let front = app.desk.front_of(&report);
         for panel in std::mem::take(&mut app.desk.toggled) {
             if !app.desk.is_open(panel) {
+                continue;
+            }
+            // A docked window that a floating one covers: the floating window in front hides, and
+            // the docked one, its tab shown in `show`, is what the user sees.
+            if !app.desk.is_floating(panel) {
+                if let Some(cover) = front.filter(|cover| *cover != panel) {
+                    app.desk.apply([Action::close(cover)]);
+                }
                 continue;
             }
             if front == Some(panel) {

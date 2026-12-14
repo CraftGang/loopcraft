@@ -142,14 +142,14 @@ pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
                 ListRow::new(pattern.map_or_else(|| "?".to_owned(), |p| p.name.clone()))
                     .stripe(colour(pattern.map_or([90, 90, 90], |p| p.color)), StrokeWidth::Thick)
                     .tooltip("Pattern: click to select it, then click the grid to place it")
-                    .automation_key(format!("pattern{i}"))
+                    .automation_key(format!("playlist.pattern{i}"))
             }
             Source::Automation(i) => {
                 let clip = project.automation.get(i);
                 ListRow::new(clip.map_or_else(|| "?".to_owned(), |a| a.name.clone()))
                     .stripe(colour(clip.map_or([90, 90, 90], |a| a.color)), StrokeWidth::Thick)
                     .tooltip("Automation clip: click to select it, then click the grid to place it; right-click to delete")
-                    .automation_key(format!("automation{i}"))
+                    .automation_key(format!("playlist.automation{i}"))
             }
         })
         .events;
