@@ -14,9 +14,9 @@ use crate::{
 
 /// The file format this build writes. A file from a later one loads with a warning: what this
 /// build does not know of it is left out. Format 4 is a project in which a controller drives more
-/// than one target ([`crate::EffectSlot::links`]): a build of format 3 would keep only the first of
-/// them, and warns that it leaves something out. Any other project is written as format 3
-/// ([`VERSION_ONE_LINK`], [`Project::format`]), which such a build reads whole.
+/// than one target ([`crate::EffectSlot::links`]), written as a list that a build of format 3
+/// cannot read: it does not open the file, rather than drop all but one of them. Any other project
+/// is written as format 3 ([`VERSION_ONE_LINK`], [`Project::format`]), which such a build reads whole.
 pub const VERSION: u32 = 4;
 /// The format of a project in which no controller drives more than one target.
 pub const VERSION_ONE_LINK: u32 = 3;
@@ -560,18 +560,38 @@ mod tests {
         assert_eq!(links, [vec![volume(2)], vec![], vec![], vec![], vec![volume(4), volume(5)]]);
         // The links are part of the file, and a slot without one writes nothing of them.
         let saved = serde_json::to_string(&p).unwrap();
-        let written = (saved.matches(r#""link":"#).count(), saved.matches(r#""more_links":"#).count());
-        assert_eq!((written, serde_json::from_str::<Project>(&saved).unwrap() == p), ((2, 1), true));
-        // The first is where a file had a controller's one link, so a build from before reads that
-        // one as it did; and a project in which one drives several is of a newer format, so such a
-        // build warns that it leaves the others out.
+        assert_eq!((saved.matches(r#""link":"#).count(), serde_json::from_str::<Project>(&saved).unwrap() == p), (2, true));
+        // One target is written alone, as format 3 has it; several as a list, in format 4.
         let file = serde_json::to_value(&p).unwrap();
-        let slot = &file["mixer"][3]["effects"][0];
-        assert_eq!(
-            (&slot["link"], &slot["more_links"]),
-            (&serde_json::json!({"type": "insert-volume", "insert": 4}), &serde_json::json!([{"type": "insert-volume", "insert": 5}]))
-        );
+        let (one, several) = (&file["mixer"][1]["effects"][0]["link"], &file["mixer"][3]["effects"][0]["link"]);
+        assert_eq!(one, &serde_json::json!({"type": "insert-volume", "insert": 2}));
+        assert_eq!(several, &serde_json::json!([{"type": "insert-volume", "insert": 4}, {"type": "insert-volume", "insert": 5}]));
         assert_eq!((p.version, &file["version"]), (VERSION, &serde_json::json!(VERSION)));
+        // A build of format 3 (its slots as it read them: `link` one target or none) opens a project
+        // whose controllers drive one target each whole, and one that drives several not at all,
+        // so it never saves that project with the others left out.
+        #[derive(serde::Deserialize)]
+        struct Format3Slot {
+            #[serde(default)]
+            #[allow(dead_code)]
+            link: Option<Target>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Format3Insert {
+            #[serde(default)]
+            #[allow(dead_code)]
+            effects: Vec<Format3Slot>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Format3 {
+            #[serde(default)]
+            #[allow(dead_code)]
+            mixer: Vec<Format3Insert>,
+        }
+        assert!(serde_json::from_value::<Format3>(file.clone()).is_err());
+        let mut single = p.clone();
+        single.mixer[3].effects[0].links.truncate(1);
+        assert!(serde_json::from_value::<Format3>(serde_json::to_value(&single).unwrap()).is_ok());
         let mut older = p.clone();
         older.version = VERSION_ONE_LINK;
         older.mixer[3].effects[0].links.truncate(1);
@@ -614,7 +634,7 @@ mod tests {
         assert_eq!(links, [vec![Target::InsertVolume { insert: 1 }], vec![], vec![]]);
         // Saved again it is written as it was read, and reads back the same.
         let saved = serde_json::to_string(&p).unwrap();
-        assert!(saved.contains(r#""link":{"type":"insert-volume","insert":1}"#) && !saved.contains("more_links"), "{saved}");
+        assert!(saved.contains(r#""link":{"type":"insert-volume","insert":1}"#), "{saved}");
         // One link a controller is the format such a file was written in: a build from then reads it whole, and is not warned.
         assert_eq!(p.version, VERSION_ONE_LINK);
         assert_eq!(serde_json::from_str::<Project>(&saved).unwrap(), p);

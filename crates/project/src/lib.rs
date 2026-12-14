@@ -669,9 +669,11 @@ pub struct EffectSlot {
     pub instance: u64,
 }
 
-/// An effect slot as a file has it. The first target a controller drives is `link`, where files
-/// had the one target of a controller before it drove more: a build from then reads it as it did,
-/// and leaves out only the rest, `more_links`. So the file format stays as it was.
+/// An effect slot as a file has it. What a controller drives is `link`: its one target as it was
+/// before a controller drove more (format 3, which a build from then reads whole), or the list of
+/// its targets where it drives several (format 4, [`Project::format`]). A build of format 3 takes
+/// such a list for no target and does not open the file at all, rather than open it with one of
+/// them and save it so.
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct SlotFile {
@@ -679,10 +681,31 @@ struct SlotFile {
     enabled: bool,
     mix: f32,
     smart_disable: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    link: Option<Target>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    more_links: Vec<Target>,
+    #[serde(skip_serializing_if = "Vec::is_empty", serialize_with = "write_links", deserialize_with = "read_links")]
+    link: Vec<Target>,
+}
+
+/// One target alone, as format 3 has it; several as a list ([`SlotFile`]).
+fn write_links<S: serde::Serializer>(links: &[Target], ser: S) -> Result<S::Ok, S::Error> {
+    match links {
+        [one] => one.serialize(ser),
+        several => several.serialize(ser),
+    }
+}
+
+/// A target alone, a list of them, or nothing ([`SlotFile`]).
+fn read_links<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Target>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Links {
+        Several(Vec<Target>),
+        One(Target),
+    }
+    Ok(match Option::<Links>::deserialize(de)? {
+        Some(Links::Several(targets)) => targets,
+        Some(Links::One(target)) => vec![target],
+        None => Vec::new(),
+    })
 }
 
 impl Default for SlotFile {
@@ -694,15 +717,14 @@ impl Default for SlotFile {
 impl From<EffectSlot> for SlotFile {
     fn from(slot: EffectSlot) -> Self {
         let EffectSlot { plugin, enabled, mix, smart_disable, links, instance: _ } = slot;
-        let mut links = links.into_iter();
-        SlotFile { plugin, enabled, mix, smart_disable, link: links.next(), more_links: links.collect() }
+        SlotFile { plugin, enabled, mix, smart_disable, link: links }
     }
 }
 
 impl From<SlotFile> for EffectSlot {
     fn from(file: SlotFile) -> Self {
-        let SlotFile { plugin, enabled, mix, smart_disable, link, more_links } = file;
-        EffectSlot { plugin, enabled, mix, smart_disable, links: link.into_iter().chain(more_links).collect(), instance: next_instance() }
+        let SlotFile { plugin, enabled, mix, smart_disable, link } = file;
+        EffectSlot { plugin, enabled, mix, smart_disable, links: link, instance: next_instance() }
     }
 }
 

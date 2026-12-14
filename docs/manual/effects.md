@@ -91,7 +91,8 @@ kick.
 3. Move the control it should drive: a mixer fader or pan, a send knob, a channel's volume or pan,
    or any knob of an instrument or effect. The row now names it.
 4. To drive another control as well, click **Link to…** again and move that one: it is added to the
-   ones before, and the row names them all. A controller drives up to 64 controls; past that, the
+   ones before. With more than one, the row says how many controls it drives (**2 controls**);
+   right-click it for the name of each. A controller drives up to 64 controls; past that, the
    status line says the control was not linked.
 
 You can also start from the control: right-click a knob, a fader or a connected send knob and
@@ -260,10 +261,10 @@ you change it.
 - An Envelope Controller is not triggered by audio clips.
 - A saved mixer track state (`.loopmix`) and a copy of a track to another do not keep a Peak or
   Envelope Controller's links.
-- A project in which a controller drives several controls is saved in a newer file format. A
-  LoopCraft from before then warns, when it opens such a project, that it leaves something out: it
-  keeps only the first control each controller drives. A project in which each controller drives
-  one control at most opens there whole.
+- A project in which a controller drives several controls is saved in a newer file format, which a
+  LoopCraft from before then does not open (it says the file is not a project it can read), so it
+  cannot save the project with links left out. A project in which each controller drives one
+  control at most opens there whole.
 - Automating a Maximizer's look-ahead or its on/off switch moves its track out of time with the
   others while the automation plays. A Maximizer with look-ahead placed before a sidechained
   Compressor on the same track makes the compressor react early by the look-ahead.
