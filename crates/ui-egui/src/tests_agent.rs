@@ -86,6 +86,32 @@ fn a_double_click_does_what_the_hints_promise() {
 }
 
 #[test]
+fn drawing_and_dragging_follow_the_visible_pitch_after_a_partial_row_scroll() {
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
+    session.execute("note.add", &json!({"start": 96, "len": 48, "key": 72})).unwrap();
+    session.view.floating.piano_roll = true;
+    let mut rig = Rig::windows(session, PACE, |app| app);
+    let row = rig.app().session.view.piano.key_height;
+    let before = rig.rect("piano.note0");
+    rig.send("ui.scroll", json!({"id": "piano.grid", "dy": row / 2.0}));
+
+    // Use the drawn note as the reference for both halves of the row.
+    let note = rig.rect("piano.note0");
+    let shift = note.top() - before.top();
+    assert!(shift > 0.0 && shift < row);
+    let lower = note.center() + egui::vec2(0.0, note.height() / 4.0);
+    let upper = note.center() - egui::vec2(0.0, note.height() / 4.0);
+    rig.click_at(upper + egui::vec2(192.0, 0.0), json!({}));
+    rig.click_at(lower + egui::vec2(288.0, 0.0), json!({}));
+    assert_eq!(notes(&rig).iter().map(|n| n.1).collect::<Vec<_>>(), [72, 72, 72]);
+
+    rig.drag(lower, lower + egui::vec2(96.0, 0.0));
+    let moved = notes(&rig);
+    assert!(moved[0].0 > 96 && moved[0].1 == 72, "a horizontal drag keeps the pitch");
+}
+
+#[test]
 fn a_double_click_opens_a_notes_properties_and_maximises_the_window() {
     let mut session = bare();
     session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };

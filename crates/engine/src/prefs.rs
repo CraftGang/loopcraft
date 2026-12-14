@@ -30,7 +30,7 @@ pub const COMMANDS: &[Command] = &[
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
          monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5; null = the system's text scale), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
+         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
         set,
     ),
     no_history(cmd(
@@ -188,6 +188,9 @@ pub struct Prefs {
     pub reopen_last: bool,
     /// The welcome window shows when LoopCraft starts on no project.
     pub show_welcome: bool,
+    /// A double-click on a pattern opens it in the piano roll even when it is only steps, which
+    /// otherwise open in the channel rack.
+    pub always_piano_roll: bool,
     /// Lettering and the outlines of controls stand out more from what they are on; `None`
     /// follows the system's high-contrast setting.
     pub high_contrast: Option<bool>,
@@ -228,6 +231,7 @@ impl Default for Prefs {
             recent_projects: Vec::new(),
             reopen_last: false,
             show_welcome: true,
+            always_piano_roll: false,
             high_contrast: None,
             reduce_motion: None,
         }
@@ -706,6 +710,11 @@ pub fn recent_projects() -> Vec<String> {
 /// who asked for that (Settings ▸ General) and still has the file.
 pub fn reopen() -> Option<String> {
     with(|prefs| prefs.recent_projects.first().filter(|path| prefs.reopen_last && std::path::Path::new(path).is_file()).cloned())
+}
+
+/// Whether a double-click on a pattern always opens the piano roll, steps or not (Settings ▸ General).
+pub fn always_piano_roll() -> bool {
+    with(|prefs| prefs.always_piano_roll)
 }
 
 /// Whether the app starts on the welcome window: when it `opened` no project (none was named, and
@@ -1253,7 +1262,7 @@ pub(crate) mod tests {
         let recording = json!({"punch": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4});
         let sync = json!({"midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30});
         let installed = json!({"plugin_folders": [], "favorite_installed": ["clap:c:/p/keys.clap:keys"], "hidden_installed": []});
-        for more in [recording, sync, installed] {
+        for more in [recording, sync, installed, json!({"always_piano_roll": true})] {
             wanted.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         }
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);

@@ -476,20 +476,30 @@ impl Session {
         let lead_in = self.lead_in();
         let performing = (self.perform.on, f64::from(self.perform.home));
         let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
-        let (basis, pos) = self.with_renderer(|r| (r.basis(), r.pos_ticks()));
-        // shortcut: the loop marker ahead is looked for here, after a command; a song left to wrap
-        // round by itself past its last loop marker passes the first until the next command.
-        // Follow the playhead from the host's frame if that shows.
-        let (loop_range, staged) = (self.looped(pos), basis.stage(project.clone()));
-        let (stretched, impulses, (hosts, rate), _replaced) = self.with_renderer(|r| {
-            r.metronome = metronome;
-            r.set_monitor(monitor);
-            r.lead_in = lead_in;
-            r.set_loop(loop_range);
-            r.mode = mode;
-            r.perform(performing.0, performing.1);
-            (r.stretched(), r.impulses(), (r.hosts(), r.sample_rate()), (r.install(staged), r.set_bank(bank.clone())))
-        });
+        // Staged again while what it was staged from was swapped out meanwhile (plugins the worker
+        // finished loading, which plan other delays; a device that opened at another rate).
+        let (stretched, impulses, (hosts, rate), _replaced) = loop {
+            let (basis, pos) = self.with_renderer(|r| (r.basis(), r.pos_ticks()));
+            // shortcut: the loop marker ahead is looked for here, after a command; a song left to wrap
+            // round by itself past its last loop marker passes the first until the next command.
+            // Follow the playhead from the host's frame if that shows.
+            let (loop_range, mut staged) = (self.looped(pos), Some(basis.stage(project.clone())));
+            let installed = self.with_renderer(|r| {
+                let staged = staged.take_if(|staged| r.current(staged))?;
+                r.metronome = metronome;
+                r.set_monitor(monitor);
+                r.lead_in = lead_in;
+                r.set_loop(loop_range);
+                r.mode = mode;
+                r.perform(performing.0, performing.1);
+                Some((r.stretched(), r.impulses(), (r.hosts(), r.sample_rate()), (r.install(staged), r.set_bank(bank.clone()))))
+            });
+            if let Some(installed) = installed {
+                break installed;
+            }
+            // (The stale staging goes here, off the renderer's lock.)
+            drop(staged);
+        };
         if !stretched.fits(&project, &bank) || !impulses.fits(&project, &bank) || !hosts.fits(&project, rate) {
             stretch::restretch(&self.restretch, &self.renderer, project, bank);
         }

@@ -61,7 +61,7 @@ fn what_is_played_together_sounds_together_whatever_looks_ahead_on_its_way() {
     // The two clicks land on one sample: four beats, a few samples each, and nothing between.
     let lit = |out: &AudioBuffer| out.channels[0].iter().filter(|s| s.abs() > top * 0.05).count();
     assert!(top > 0.5 && lit(&reference) <= 16, "{top} {}", lit(&reference));
-    assert_eq!((latency(&plain), pdc::Plan::of(&plain, RATE as f32) == pdc::Plan::default()), (0, true));
+    assert_eq!((latency(&plain), pdc::Plan::of(&plain, RATE as f32, &Hosts::default()) == pdc::Plan::default()), (0, true));
 
     type Edit = fn(&mut Project);
     let cases: [(&str, usize, Edit); 5] = [

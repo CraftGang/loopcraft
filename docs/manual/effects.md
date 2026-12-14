@@ -114,6 +114,13 @@ hear again when the controller is switched off or unlinked. Each link follows th
 target when effects or mixer tracks are moved, and goes when its target is deleted; the other links
 stay.
 
+A copy of the track (**Copy state to**) and a saved track state (`.loopmix`) keep the links: the
+copy, or the state wherever you load it, drives the same controls, each named by its mixer track and
+slot or its channel. A link that drove one of the effects a copy or a state replaces goes with that
+effect. When a state is loaded into a project that has no such control (another project with fewer
+tracks or channels), that link is dropped, the controller's other links stay, and the hint bar says
+so.
+
 ### Envelope Controller
 
 The Envelope Controller changes nothing about the sound of its track either. Each note that
@@ -248,6 +255,14 @@ you change it.
 
 ![The Tuner window reading D3, in tune](images/effect-tuner.png)
 
+## Installed effects
+
+CLAP and VST3 effects installed on your computer load into mixer slots like the built-in ones. Each
+is told the song's tempo, time signature and position and whether it is playing, so a synced delay,
+an LFO or a volume ducker keeps time with the song: change the tempo, or let a tempo automation clip
+change it, and its beat follows. While the transport is stopped or counting in, it is told the song
+stands still.
+
 ## Known limits
 
 - A Peak or Envelope Controller drives up to 64 controls, all with the same Base and Amount, and not
@@ -259,8 +274,10 @@ you change it.
   its notes, so switched back on it drives its targets from where its envelope has got to in the
   meantime.
 - An Envelope Controller is not triggered by audio clips.
-- A saved mixer track state (`.loopmix`) and a copy of a track to another do not keep a Peak or
-  Envelope Controller's links.
+- A Peak or Envelope Controller's links in a saved track state name their targets as the project it
+  was saved from knows them (a mixer track and slot, or a channel), so loaded into another project
+  they drive whatever those name there; a link to something that project lacks is dropped, with a
+  warning, and the controller's other links stay.
 - A project in which a controller drives several controls is saved in a newer file format, which a
   LoopCraft from before then does not open (it says the file is not a project it can read), so it
   cannot save the project with links left out. A project in which each controller drives one
@@ -268,7 +285,8 @@ you change it.
 - Automating a Maximizer's look-ahead or its on/off switch moves its track out of time with the
   others while the automation plays. A Maximizer with look-ahead placed before a sidechained
   Compressor on the same track makes the compressor react early by the look-ahead.
-- No third-party effects.
+- An installed effect is not told the loop region, and applied to a selection in the audio editor
+  it is told the song stands still at the start.
 - An impulse response file is cut at the Decay setting, so the reverb plays at most its first
   4 seconds.
 - The Stutter was given its automation clip for this manual but not played under it, and the

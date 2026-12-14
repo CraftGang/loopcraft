@@ -463,8 +463,9 @@ fn remove_insert(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Gives `dst` the sound of `src`: its name, colour, level, pan and effects. `dst` keeps its own
-/// routing, mute and solo. `src` may come from a file: its numbers are brought into range, and
-/// what a Peak Controller in it drove is left behind (it named things by their place in a mixer).
+/// routing, mute and solo. `src` may come from a file: its numbers are brought into range. What a
+/// Peak or Envelope Controller in it drove comes along, as the place in the mixer or the channel
+/// it named; only a controller has a link ([`unlink_unknown`] drops what a project lacks).
 fn adopt(dst: &mut Insert, src: Insert) {
     let within = |v: f32, min: f32, max: f32, or: f32| if v.is_finite() { v.clamp(min, max) } else { or };
     dst.name = src.name.chars().take(64).collect();
@@ -476,7 +477,14 @@ fn adopt(dst: &mut Insert, src: Insert) {
         .into_iter()
         .take(MAX_EFFECTS)
         .map(|fx| {
-            let mut fx = EffectSlot { mix: within(fx.mix, 0.0, 1.0, 1.0), links: Vec::new(), ..fx };
+            // Each target once, and no more than a controller drives.
+            let mut links: Vec<Target> = Vec::new();
+            for target in fx.links.iter().filter(|_| fx.plugin.kind.controller().is_some()) {
+                if links.len() < MAX_DRIVEN && !links.contains(target) {
+                    links.push(target.clone());
+                }
+            }
+            let mut fx = EffectSlot { mix: within(fx.mix, 0.0, 1.0, 1.0), links, ..fx };
             fx.renew();
             fx
         })
@@ -522,11 +530,36 @@ fn load_state(s: &mut Session, p: &Value) -> Result<Value> {
     let state: Insert = serde_json::from_value(json).map_err(|e| not_a_state(e.to_string()))?;
     let effects = state.effects.len().min(MAX_EFFECTS);
     let at = index(p, "insert", s.insert)?;
-    adopt(insert_mut(s, p)?, state);
+    // What named the effects the track had goes with them; the links of the effects it gets name
+    // places in the mixer as they are once it has them.
     reslot(s, at, |_| None);
+    adopt(insert_mut(s, p)?, state);
+    let mut warnings = unlink_unknown(s, at);
     // The files its effects play (a reverb's impulse response) are read, or reported.
     let given: Vec<_> = s.project.mixer.get(at).map_or(Vec::new(), |insert| insert.effects.iter().map(|slot| slot.plugin.clone()).collect());
-    Ok(json!({"effects": effects, "warnings": s.load_impulses(&given)}))
+    warnings.extend(s.load_impulses(&given));
+    Ok(json!({"effects": effects, "warnings": warnings}))
+}
+
+/// Removes each link of a controller on insert `at` whose target this project cannot drive (a
+/// state saved from another project may name a channel or mixer track it lacks), with a warning
+/// for each; its other links stay.
+fn unlink_unknown(s: &mut Session, at: usize) -> Vec<String> {
+    let Some(insert) = s.project.mixer.get(at) else { return Vec::new() };
+    let lost: Vec<(usize, Target)> = insert
+        .effects
+        .iter()
+        .enumerate()
+        .flat_map(|(n, fx)| fx.links.iter().filter(|target| !s.project.can_link(target)).map(move |target| (n, target.clone())))
+        .collect();
+    let mut warnings = Vec::new();
+    for (n, target) in lost {
+        let Some(fx) = s.edit().mixer.get_mut(at).and_then(|insert| insert.effects.get_mut(n)) else { continue };
+        fx.links.retain(|linked| *linked != target);
+        let named = serde_json::to_string(&target).unwrap_or_default();
+        warnings.push(format!("the {} in slot {n} drove {named}, which this project does not have: it is loaded unlinked from it", fx.plugin.kind.label()));
+    }
+    warnings
 }
 
 fn layout(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1167,9 +1200,16 @@ mod tests {
         assert_eq!(link(&s), Some(((7, 0), vec![volume.clone(), Target::InsertVolume { insert: 4 }])));
         run(&mut s, "mixer.removeInsert", json!({"insert": 4}));
         assert_eq!(link(&s), Some(((6, 0), vec![volume.clone()])));
-        // A saved track state leaves the links behind: they named things by their place in this mixer.
+        // A copy of its track drives the same controls.
         run(&mut s, "mixer.duplicate", json!({"insert": 6, "to": 9}));
-        assert_eq!(s.project.mixer[9].effects.first().map(|fx| (fx.plugin.kind.id(), fx.links.clone())), Some(("peak-controller", vec![])));
+        assert_eq!(s.project.mixer[9].effects.first().map(|fx| (fx.plugin.kind.id(), fx.links.clone())), Some(("peak-controller", vec![volume.clone()])));
+        assert_eq!(s.project.mixer[6].effects[0].links, vec![volume.clone()], "the original keeps its own");
+        // What drove an effect of the track copied over goes, in the copy as anywhere else; the other links stay.
+        run(&mut s, "mixer.addEffect", json!({"insert": 9, "kind": "chorus"}));
+        run(&mut s, "mixer.linkEffect", json!({"insert": 6, "slot": 0, "target": {"type": "effect-param", "insert": 9, "slot": 1, "param": 1}}));
+        assert_eq!(s.project.mixer[6].effects[0].links.len(), 2);
+        run(&mut s, "mixer.duplicate", json!({"insert": 6, "to": 9}));
+        assert_eq!((s.project.mixer[6].effects[0].links.clone(), s.project.mixer[9].effects[0].links.clone()), (vec![volume.clone()], vec![volume.clone()]));
     }
 
     #[test]
@@ -1195,6 +1235,80 @@ mod tests {
         assert_eq!((s.controllers.linking, s.project.mixer[last].volume, s.project.mixer[1].effects[0].links.len()), (None, 0.5, MAX_DRIVEN));
         // A fader moved with nothing waiting warns of nothing.
         assert_eq!(run(&mut s, "mixer.set", json!({"insert": last, "volume": 0.6})), Value::Null);
+    }
+
+    #[test]
+    fn a_saved_track_state_keeps_its_controllers_link_and_drives_the_target_where_it_is_loaded() {
+        use loopcraft_audio::{PlayMode, render_offline};
+        use loopcraft_dsp::AudioBuffer;
+        use loopcraft_project::{Channel, Note, PluginKind, STEP, Target, peak_controller as pk};
+        let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+        // A kick on every beat into track 1, whose Peak Controller mutes it and ducks the held pad on track 2.
+        let mut s = Session::default();
+        let project = s.edit();
+        project.tempo = 120.0;
+        let beats = (0..4).map(|beat| Note { start: beat * 4 * STEP, ..Note::default() }).collect();
+        let kick = project.channels[0].id;
+        project.channels[0].insert = 1;
+        project.patterns[0].notes.insert(kick, beats);
+        let pad = project.add_channel(Channel { plugin: loopcraft_project::Plugin::new(PluginKind::TripleOsc), insert: 2, ..Channel::default() }).unwrap();
+        let pad_id = project.channels[pad].id;
+        project.patterns[0].notes.insert(pad_id, vec![Note { len: 16 * STEP, ..Note::default() }]);
+        run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "peak-controller"}));
+        for (param, value) in [(pk::ATTACK, 1.0), (pk::RELEASE, 60.0), (pk::BASE, 0.8), (pk::AMOUNT, -1.0), (pk::MUTE, 1.0)] {
+            s.edit().mixer[1].effects[0].plugin.set(param, value);
+        }
+        run(&mut s, "mixer.linkEffect", json!({"insert": 1, "slot": 0, "target": {"type": "insert-volume", "insert": 2}}));
+
+        let dir = std::env::temp_dir().join(format!("loopcraft-mixer-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = run(&mut s, "mixer.saveState", json!({"insert": 1, "path": dir.join("kick").to_str().unwrap()}))["path"].as_str().unwrap().to_string();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("insert-volume"), "the file holds the link: {saved}");
+
+        // The track is cleared and the kick goes to track 3, where the state is loaded.
+        run(&mut s, "mixer.reset", json!({"insert": 1}));
+        s.edit().channels[0].insert = 3;
+        let energy =
+            |out: &AudioBuffer, from: f64, to: f64| out.channels[0][(from * 44100.0) as usize..(to * 44100.0) as usize].iter().map(|x| x * x).sum::<f32>();
+        let play = |s: &Session| render_offline(s.project.clone(), s.bank(), 44100, PlayMode::Pattern(0), 0.25);
+        assert_eq!(run(&mut s, "mixer.loadState", json!({"insert": 3, "path": path})), json!({"effects": 1, "warnings": []}));
+        assert_eq!(s.project.mixer[3].effects[0].links, [Target::InsertVolume { insert: 2 }]);
+        let ducked = play(&s);
+        // The same, but unlinked: the kick is muted all the same, and the pad plays untouched.
+        run(&mut s, "mixer.linkEffect", json!({"insert": 3, "slot": 0, "clear": true}));
+        let alone = play(&s);
+        run(&mut s, "edit.undo", json!({}));
+        assert!(energy(&alone, 0.02, 0.07) > 0.1, "the pad is heard");
+        for beat in 0..4 {
+            let t = f64::from(beat) * 0.5;
+            assert!(energy(&ducked, t + 0.02, t + 0.07) * 4.0 < energy(&alone, t + 0.02, t + 0.07), "ducked on beat {beat}");
+            assert!(energy(&ducked, t + 0.44, t + 0.49) > energy(&alone, t + 0.44, t + 0.49) * 0.7, "back up before beat {}", beat + 1);
+        }
+
+        // In a project without the track it drove, it loads unlinked and says so.
+        let mut other = Session::default();
+        other.edit().mixer.truncate(2);
+        let loaded = run(&mut other, "mixer.loadState", json!({"insert": 1, "path": path}));
+        assert_eq!((loaded["effects"].as_u64(), other.project.mixer[1].effects[0].links.clone()), (Some(1), Vec::<Target>::new()));
+        let warnings = loaded["warnings"].as_array().cloned().unwrap_or_default();
+        assert!(warnings.len() == 1 && warnings[0].as_str().is_some_and(|w| w.contains("Peak Controller") && w.contains("unlinked")), "{warnings:?}");
+
+        // A state that drove a channel the project lacks loads the same way; of a controller that
+        // drove several targets, only those the project lacks go.
+        let channel = dir.join("channel.loopmix");
+        let lacking = json!({"type": "channel-volume", "channel": 999});
+        let state = json!({"effects": [
+            {"plugin": {"kind": "peak-controller"}, "link": lacking},
+            {"plugin": {"kind": "reverb"}, "link": {"type": "insert-volume", "insert": 2}},
+            {"plugin": {"kind": "peak-controller"}, "link": [lacking, {"type": "insert-volume", "insert": 2}]}
+        ]});
+        std::fs::write(&channel, state.to_string()).unwrap();
+        let loaded = run(&mut s, "mixer.loadState", json!({"insert": 4, "path": channel.to_str().unwrap()}));
+        assert_eq!(loaded["warnings"].as_array().map(Vec::len), Some(2), "{loaded}");
+        let links: Vec<_> = s.project.mixer[4].effects.iter().map(|fx| fx.links.clone()).collect();
+        assert_eq!(links, [vec![], vec![], vec![Target::InsertVolume { insert: 2 }]], "only a controller has links");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -17,13 +17,13 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use loopcraft_audio::hosted::{Note, Plugin as Played, Touch};
+use loopcraft_audio::hosted::{Note, Plugin as Played, Saver, Touch, Transport};
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, Event, Event_, Event__type0, IAudioProcessor, IAudioProcessorTrait, IComponent,
-    IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IEventList,
-    IEventListTrait, IHostApplication, IHostApplicationTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, MediaTypes_,
-    NoteOffEvent, NoteOnEvent, ParamID, ParamValue, PolyPressureEvent, ProcessData, ProcessModes_, ProcessSetup, SpeakerArr, SpeakerArrangement, String128,
-    SymbolicSampleSizes_, ViewType,
+    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, Chord, Event, Event_, Event__type0, FrameRate, IAudioProcessor, IAudioProcessorTrait,
+    IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait,
+    IEventList, IEventListTrait, IHostApplication, IHostApplicationTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait,
+    MediaTypes_, NoteOffEvent, NoteOnEvent, ParamID, ParamValue, PolyPressureEvent, ProcessContext, ProcessContext_, ProcessData, ProcessModes_, ProcessSetup,
+    SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_, ViewType,
 };
 use vst3::Steinberg::{
     FUnknown, IBStream, IBStream_, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
@@ -970,6 +970,8 @@ pub struct Vst3 {
     handle: u64,
     instrument: bool,
     processing: bool,
+    /// The rate it plays at.
+    rate: f64,
     events: ComWrapper<Events>,
     changes: ComWrapper<Changes>,
     /// The parameter changes it reports in a block.
@@ -992,12 +994,12 @@ pub fn load(path: &Path, id: &str, state: &[u8], rate: f32, max_block: usize) ->
         let module = Module::open(&path)?;
         let instrument = module.plugins.iter().find(|d| d.id == id).is_some_and(|d| d.instrument);
         let instance = Instance::new(&module, &id, &state, rate, max_block, instrument)?;
-        Ok(Box::new(Vst3::new(instance, instrument, max_block)) as Box<dyn Played>)
+        Ok(Box::new(Vst3::new(instance, instrument, rate, max_block)) as Box<dyn Played>)
     })?
 }
 
 impl Vst3 {
-    fn new(instance: Instance, instrument: bool, max_block: usize) -> Vst3 {
+    fn new(instance: Instance, instrument: bool, rate: f32, max_block: usize) -> Vst3 {
         let ins = instance.ins.first().copied().unwrap_or(0).max(0) as usize;
         let outs = instance.outs.first().copied().unwrap_or(0).max(0) as usize;
         let handle = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -1009,6 +1011,7 @@ impl Vst3 {
             handle,
             instrument,
             processing: false,
+            rate: f64::from(rate),
             events: ComWrapper::new(Events { list: RefCell::new(Vec::with_capacity(512)) }),
             changes: Changes::new(),
             reported: Changes::new(),
@@ -1020,8 +1023,38 @@ impl Vst3 {
     }
 }
 
+/// Where the song is, as VST3 tells a plugin playing at `rate`: its tempo, signature, play state
+/// and position in samples and in quarter notes. No loop, and no clock but the song's, is told.
+fn context_of(t: &Transport, rate: f64) -> ProcessContext {
+    use ProcessContext_::StatesAndFlags_ as flag;
+    let music = |quarters: f64| if quarters.is_finite() { quarters } else { 0.0 };
+    #[allow(clippy::unnecessary_cast)] // C enum is u32 on Unix, i32 on Windows MSVC.
+    let known = (flag::kTempoValid | flag::kTimeSigValid | flag::kProjectTimeMusicValid | flag::kBarPositionValid) as u32;
+    #[allow(clippy::unnecessary_cast)]
+    let playing = if t.playing { flag::kPlaying as u32 } else { 0 };
+    ProcessContext {
+        state: known | playing,
+        sampleRate: rate,
+        // The render's own count of frames: one played is one more, however the seconds round.
+        projectTimeSamples: t.samples.max(0),
+        systemTime: 0,
+        continousTimeSamples: 0,
+        projectTimeMusic: music(t.quarters),
+        barPositionMusic: music(t.bar_start),
+        cycleStartMusic: 0.0,
+        cycleEndMusic: 0.0,
+        tempo: if t.tempo.is_finite() && t.tempo > 0.0 { t.tempo } else { 120.0 },
+        timeSigNumerator: i32::try_from(t.beats.max(1)).unwrap_or(i32::MAX),
+        timeSigDenominator: i32::try_from(t.unit.max(1)).unwrap_or(i32::MAX),
+        chord: Chord { keyNote: 0, rootNote: 0, chordMask: 0 },
+        smpteOffsetSubframes: 0,
+        frameRate: FrameRate { framesPerSecond: 0, flags: 0 },
+        samplesToNextClock: 0,
+    }
+}
+
 impl Played for Vst3 {
-    fn process(&mut self, notes: &[Note], l: &mut [f32], r: &mut [f32]) {
+    fn process(&mut self, notes: &[Note], transport: &Transport, l: &mut [f32], r: &mut [f32]) {
         let Some(instance) = self.instance.as_ref().filter(|i| i.crash().is_none()) else {
             if self.instrument {
                 l.fill(0.0);
@@ -1115,6 +1148,7 @@ impl Played for Vst3 {
         }
         let (events, changes, reported) =
             (self.events.as_com_ref::<IEventList>(), self.changes.as_com_ref::<IParameterChanges>(), self.reported.as_com_ref::<IParameterChanges>());
+        let mut context = context_of(transport, self.rate);
         let mut data = ProcessData {
             processMode: ProcessModes_::kRealtime as i32,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
@@ -1127,7 +1161,7 @@ impl Played for Vst3 {
             outputParameterChanges: reported.map_or(ptr::null_mut(), |c| c.as_ptr()),
             inputEvents: events.map_or(ptr::null_mut(), |e| e.as_ptr()),
             outputEvents: ptr::null_mut(),
-            processContext: ptr::null_mut(),
+            processContext: &mut context,
         };
         if self.instrument || declared == 0 {
             l[..frames].fill(0.0);
@@ -1163,8 +1197,12 @@ impl Played for Vst3 {
     }
 
     fn save(&mut self) -> Option<Vec<u8>> {
+        self.saver().and_then(|read| read())
+    }
+
+    fn saver(&self) -> Option<Saver> {
         let instance = self.instance.clone()?;
-        main_thread::run(move || instance.save()).ok().flatten()
+        Some(Box::new(move || main_thread::run(move || instance.save()).ok().flatten()))
     }
 
     fn handle(&self) -> u64 {

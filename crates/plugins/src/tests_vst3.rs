@@ -10,11 +10,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use loopcraft_audio::hosted::{Note, Plugin as Played, Touch};
+use loopcraft_audio::hosted::{Note, Plugin as Played, Touch, Transport};
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, BusDirection, BusDirections_, BusInfo, Event, Event_, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait, IComponentVtbl,
-    IEventListTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, IoMode, MediaType, MediaTypes_, ParamID, ProcessData,
-    ProcessSetup, RoutingInfo, SpeakerArr, SpeakerArrangement,
+    AudioBusBuffers, BusDirection, BusDirections, BusDirections_, BusInfo, Event, Event_, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait,
+    IComponentVtbl, IEventListTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, IoMode, MediaType, MediaTypes,
+    MediaTypes_, ParamID, ProcessContext, ProcessContext_, ProcessData, ProcessSetup, RoutingInfo, SpeakerArr, SpeakerArrangement,
 };
 use vst3::Steinberg::{
     FIDString, FUnknown, FUnknownVtbl, IBStream, IBStreamTrait, IPluginBase, IPluginBaseTrait, IPluginBaseVtbl, IPluginFactory, IPluginFactoryTrait,
@@ -28,6 +28,11 @@ const SYNTH: TUID = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 const HALF: TUID = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 const SPLIT: TUID = [9; 16];
 const LATE: u32 = 64;
+
+thread_local! {
+    /// The process context the last block played on this thread was handed, `None` for none.
+    static TOLD: Cell<Option<ProcessContext>> = const { Cell::new(None) };
+}
 
 struct Stand {
     instrument: bool,
@@ -72,14 +77,17 @@ impl IComponentTrait for Stand {
         kResultOk
     }
     unsafe fn getBusCount(&self, kind: MediaType, dir: BusDirection) -> int32 {
-        // The constants are `i32` on Windows and `u32` elsewhere: compared as `i64` on both.
-        let (audio, events) = (MediaTypes_::kAudio as i64, MediaTypes_::kEvent as i64);
-        let (input, output) = (BusDirections_::kInput as i64, BusDirections_::kOutput as i64);
-        match (i64::from(kind), i64::from(dir)) {
-            (k, d) if k == audio && d == output => 1,
-            (k, d) if k == audio && d == input => i32::from(!self.instrument),
-            (k, d) if k == events && d == input => i32::from(self.instrument),
-            _ => 0,
+        // The C enums are u32 on Unix and i32 on Windows MSVC: widened to i64, both sides compare
+        // alike everywhere, with no cast that one platform needs and the other finds redundant.
+        let is = |media: MediaTypes, direction: BusDirections| i64::from(kind) == i64::from(media) && i64::from(dir) == i64::from(direction);
+        if is(MediaTypes_::kAudio, BusDirections_::kOutput) {
+            1
+        } else if is(MediaTypes_::kAudio, BusDirections_::kInput) {
+            i32::from(!self.instrument)
+        } else if is(MediaTypes_::kEvent, BusDirections_::kInput) {
+            i32::from(self.instrument)
+        } else {
+            0
         }
     }
     unsafe fn getBusInfo(&self, kind: MediaType, dir: BusDirection, _index: int32, bus: *mut BusInfo) -> tresult {
@@ -140,6 +148,7 @@ impl IAudioProcessorTrait for Stand {
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         unsafe {
             let data = &*data;
+            TOLD.with(|told| told.set(data.processContext.as_ref().copied()));
             let frames = data.numSamples as usize;
             let out: &AudioBusBuffers = &*data.outputs;
             let (l, r) = (*out.__field0.channelBuffers32, *out.__field0.channelBuffers32.add(1));
@@ -410,7 +419,7 @@ fn a_copy_that_goes_lets_its_processor_go_before_its_component() {
     RELEASED.lock().unwrap().clear();
     let mut split = copy(&SPLIT, &[]);
     let (mut l, mut r) = (vec![0.5f32; 32], vec![0.5f32; 32]);
-    split.process(&[], &mut l, &mut r);
+    split.process(&[], &Transport::default(), &mut l, &mut r);
     assert!(l.iter().chain(&r).all(|x| (*x - 0.25).abs() < 1e-6));
     assert!(RELEASED.lock().unwrap().is_empty());
     drop(split);
@@ -431,7 +440,8 @@ fn an_instrument_plays_its_notes_at_their_frames_and_keeps_its_state() {
     gain.extend(0.25f32.to_le_bytes());
     let mut synth = copy(&SYNTH, &gain);
     let (mut l, mut r) = (vec![1.0; 64], vec![1.0; 64]);
-    synth.process(&[Note { at: 10, key: 60, vel: 1.0, touch: Touch::Key }, Note { at: 30, key: 60, vel: 0.0, touch: Touch::Key }], &mut l, &mut r);
+    let notes = [Note { at: 10, key: 60, vel: 1.0, touch: Touch::Key }, Note { at: 30, key: 60, vel: 0.0, touch: Touch::Key }];
+    synth.process(&notes, &Transport::default(), &mut l, &mut r);
     assert_eq!((l[9], l[10], l[29], l[30]), (0.0, 0.25, 0.25, 0.0));
     assert_eq!(l, r);
     assert_eq!(synth.save(), Some(gain));
@@ -445,8 +455,33 @@ fn an_effect_works_on_what_it_is_handed_and_says_how_late_it_is() {
     // Twice: each block hands it the changes it reports anew, empty.
     for _ in 0..2 {
         let (mut l, mut r) = (vec![0.8f32; 32], vec![-0.4f32; 32]);
-        half.process(&[], &mut l, &mut r);
+        half.process(&[], &Transport::default(), &mut l, &mut r);
         assert!(l.iter().all(|x| (*x - 0.4).abs() < 1e-6) && r.iter().all(|x| (*x + 0.2).abs() < 1e-6));
     }
     assert_eq!(half.latency(), LATE as usize);
+}
+
+#[test]
+#[allow(clippy::unnecessary_cast)] // C enum is u32 on Unix, i32 on Windows MSVC.
+fn a_plugin_is_told_where_the_song_is() {
+    use ProcessContext_::StatesAndFlags_ as flag;
+    let _module = module();
+    let mut half = copy(&HALF, &[]);
+    let (mut l, mut r) = (vec![0.0f32; 32], vec![0.0f32; 32]);
+    // Playing at 90 BPM in 3/4, a quarter note into the fourth bar (its first beat at 9 quarters).
+    let at = Transport { playing: true, tempo: 90.0, beats: 3, unit: 4, quarters: 10.0, bar_start: 9.0, bar: 3, seconds: 10.0 * 60.0 / 90.0, samples: 320_000 };
+    half.process(&[], &at, &mut l, &mut r);
+    let Some(told) = TOLD.with(Cell::get) else { panic!("a process context is handed over") };
+    let known = (flag::kTempoValid | flag::kTimeSigValid | flag::kProjectTimeMusicValid | flag::kBarPositionValid) as u32;
+    assert_eq!(told.state, known | flag::kPlaying as u32);
+    assert_eq!((told.sampleRate, told.tempo, told.timeSigNumerator, told.timeSigDenominator), (48000.0, 90.0, 3, 4));
+    assert_eq!((told.projectTimeMusic, told.barPositionMusic, told.projectTimeSamples), (10.0, 9.0, 320_000));
+    assert_eq!(told.state & flag::kContTimeValid as u32, 0, "no clock but the song's is told");
+
+    // Stopped, and with what makes no sense in it: told as standing still, never as a nonsense time.
+    let broken = Transport { tempo: f64::NAN, quarters: f64::INFINITY, seconds: f64::NAN, samples: -5, beats: 0, unit: 0, ..Transport::default() };
+    half.process(&[], &broken, &mut l, &mut r);
+    let Some(told) = TOLD.with(Cell::get) else { panic!("a process context is handed over") };
+    assert_eq!(told.state, known, "not playing");
+    assert_eq!((told.tempo, told.projectTimeMusic, told.projectTimeSamples, told.timeSigNumerator, told.timeSigDenominator), (120.0, 0.0, 0, 1, 1));
 }
