@@ -761,6 +761,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     let mut report: Option<PianoRollOutput> = None;
     let mut fired: Vec<Pick> = Vec::new();
+    let mut unhandled: Vec<craft::ui::runtime::commands::Fired> = Vec::new();
     let View { view, top_key, cursor, anchor, .. } = &mut app.piano;
     let body = crate::widgets::built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(<PianoCommand as CommandSet>::SCOPE)).show(ui, |ui, cx| {
         #[cfg(test)]
@@ -774,11 +775,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         while let Some((command, _)) = cx.take_command::<PianoCommand>() {
             fired.push(command.pick(step, bar, grid));
         }
-        while let Some((command, _)) = cx.take_command::<EditCommands>() {
+        while let Some((command, taken)) = cx.take_command::<EditCommands>() {
             match command {
                 EditCommands::SelectAll => fired.push(Pick::SelectAll),
                 EditCommands::Delete => fired.push(Pick::Erase),
-                _ => {}
+                // Undo, Redo and the rest are the app's.
+                _ => unhandled.push(taken),
             }
         }
         let timeline = TimelineView::new("Piano roll", Bind::bound(&mut *view), grid::format(), end)
@@ -852,6 +854,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     for pick in fired {
         run(app, pick);
+    }
+    for taken in &unhandled {
+        app.run_fired(taken);
     }
     if let Some((command, params)) = dropped {
         app.exec(command, params);

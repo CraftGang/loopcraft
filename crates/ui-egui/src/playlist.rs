@@ -123,10 +123,12 @@ impl PlaylistCommand {
 const EDITS: [EditCommands; 5] = [EditCommands::Cut, EditCommands::Copy, EditCommands::Paste, EditCommands::SelectAll, EditCommands::Delete];
 
 /// A command the panel's scope took this pass.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Fired {
     Edit(EditCommands),
     Own(PlaylistCommand),
+    /// An edit command the panel does not handle (Undo, Redo): the app's, as fired.
+    App(craft::ui::runtime::commands::Fired),
 }
 
 /// The track menu while it is open: the track, where it hangs, and whether it opened from the
@@ -500,10 +502,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 while let Some((command, _)) = cx.take_command::<PlaylistCommand>() {
                     fired.push(Fired::Own(command));
                 }
-                while let Some((command, _)) = cx.take_command::<EditCommands>() {
-                    if EDITS.contains(&command) {
-                        fired.push(Fired::Edit(command));
-                    }
+                while let Some((command, taken)) = cx.take_command::<EditCommands>() {
+                    fired.push(if EDITS.contains(&command) { Fired::Edit(command) } else { Fired::App(taken) });
                 }
             });
         },
@@ -654,6 +654,7 @@ fn run(app: &mut LoopcraftApp, project: &Project, command: Fired, hovered: Optio
             app.clip_command("playlist.pasteClips", json!({"at": app.transport.tick, "track": track}));
         }
         Fired::Edit(_) => {}
+        Fired::App(taken) => app.run_fired(&taken),
         // The copies follow the span the selection covers, and take the selection.
         Fired::Own(PlaylistCommand::DuplicateSelected) if !group.is_empty() => drop(app.clip_command("playlist.duplicateClips", json!({"clips": group}))),
         Fired::Own(PlaylistCommand::CrossfadeSelected) if !group.is_empty() => drop(app.clip_command("playlist.crossfade", crossing(&group))),

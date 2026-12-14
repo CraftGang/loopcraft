@@ -382,8 +382,6 @@ pub struct LoopcraftApp {
     pub(crate) desk: dock::Desk,
     /// The browser panel's state.
     pub(crate) browser: browser::Browser,
-    /// The pattern selector's list is down.
-    pub(crate) patterns_open: bool,
     /// The keyboard's line in each column of the welcome window.
     pub(crate) welcome_leads: [Option<usize>; 3],
     /// The File settings window's state.
@@ -472,7 +470,6 @@ impl LoopcraftApp {
             pad_copied: None,
             desk,
             browser: Default::default(),
-            patterns_open: false,
             welcome_leads: welcome::LEADS_ON_OPEN,
             file_settings: Default::default(),
             script_prompt: Default::default(),
@@ -528,25 +525,8 @@ impl LoopcraftApp {
     pub fn before_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let platform = craft::keymap::egui::platform(ctx);
         embed::before_input(ctx, |output| {
-            #[cfg(test)]
-            {
-                let thread = std::thread::current();
-                let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_string();
-                if test.starts_with("journey_") {
-                    for fired in output.fired.iter() {
-                        let id = fired.command.id.as_str();
-                        if id.starts_with("edit.") || id.starts_with("window.") || id.starts_with("view.") {
-                            eprintln!("DIAG {test}: fired {id} phase {:?}", fired.phase);
-                        }
-                    }
-                }
-            }
-            // A shortcut or a menu row of an engine command: menu-style, so a path is asked for.
-            for fired in output.fired.iter().filter(|fired| matches!(fired.phase, FirePhase::Press | FirePhase::Repeat)) {
-                if let Some(command) = COMMANDS.iter().find(|c| c.id == fired.command.id) {
-                    let params = if fired.command.params.is_object() { fired.command.params.clone() } else { json!({}) };
-                    self.invoke_with(command.id, params);
-                }
+            for fired in output.fired.iter() {
+                self.run_fired(fired);
             }
             if let Some((_, error)) = output.open_failures.last() {
                 self.status = error.clone();
@@ -859,6 +839,20 @@ impl LoopcraftApp {
     /// Menu-style invocation: commands that need a path ask the host's file dialog first.
     pub fn invoke(&mut self, id: &str) {
         self.invoke_with(id, json!({}));
+    }
+
+    /// A shortcut or a menu row of an engine command, as the frame fired it: run menu-style, so a
+    /// path is asked for. The panels that take the framework's edit set (`take_command`) take
+    /// every app command of it, Undo and Redo among them, so what a panel does not handle itself
+    /// comes here too and reaches the project's history.
+    pub(crate) fn run_fired(&mut self, fired: &craft::ui::runtime::commands::Fired) {
+        if !matches!(fired.phase, FirePhase::Press | FirePhase::Repeat) {
+            return;
+        }
+        if let Some(command) = COMMANDS.iter().find(|c| c.id == fired.command.id) {
+            let params = if fired.command.params.is_object() { fired.command.params.clone() } else { json!({}) };
+            self.invoke_with(command.id, params);
+        }
     }
 
     /// [`Self::invoke`] with parameters (an object) that are known already: a path among them is
