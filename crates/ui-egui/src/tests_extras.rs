@@ -1,4 +1,4 @@
-//! The playlist's track heights by Alt+wheel, its marker lane and overview; the browser's
+//! The playlist's track heights by Alt+wheel, its right-button sweep, marker lane and overview; the browser's
 //! favourites, tags, Back and Collapse all; and the shared menu row.
 
 use egui::{Rect, pos2, vec2};
@@ -52,6 +52,35 @@ fn alt_wheel_sets_a_tracks_height_one_undo_step_a_turn_and_a_short_track_keeps_o
     rig.click("playlist.track1.menu.height");
     rig.click("playlist.track1.menu.large");
     assert_eq!(heights(&rig)[1], 80.0);
+}
+
+#[test]
+fn a_right_button_drag_deletes_every_clip_it_crosses_in_one_undo_step() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    for (track, start) in [(0, 0), (0, 384), (0, 768), (1, 0)] {
+        rig.run("playlist.addClip", json!({"track": track, "start": start}));
+    }
+    let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start)).collect::<Vec<_>>();
+    let history = |rig: &Rig| rig.app().session.history().0.len();
+    let right_drag = |rig: &mut Rig, from: egui::Pos2, to: egui::Pos2| {
+        rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [to.x, to.y], "steps": 16, "button": "secondary"}));
+    };
+    let (first, last) = (rig.rect("playlist.clip0"), rig.rect("playlist.clip2"));
+    // Over empty space it neither deletes nor draws, whatever the tool in hand (the pencil, here).
+    let empty = pos2(last.right() + 20.0, rig.rect("playlist.track2.name").center().y);
+    let before = history(&rig);
+    right_drag(&mut rig, empty, empty + vec2(200.0, 0.0));
+    assert_eq!((clips(&rig).len(), history(&rig)), (4, before));
+    assert!(rig.app().session.project.markers.is_empty());
+    // Along the first track: its three clips go, the one on the second track stays.
+    right_drag(&mut rig, first.left_center() + vec2(4.0, 0.0), last.right_center() - vec2(4.0, 0.0));
+    assert_eq!(clips(&rig), [(1, 0)], "{}", rig.app().status);
+    assert_eq!(history(&rig), before + 1, "the whole drag is one undo step");
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig).len(), 4);
+    // A right-click on a clip still deletes it alone.
+    rig.click_at(rig.rect("playlist.clip3").center(), json!({"button": "secondary"}));
+    assert_eq!(clips(&rig).len(), 3);
 }
 
 #[test]

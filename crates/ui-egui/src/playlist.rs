@@ -1097,6 +1097,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     // A click that closes the menu does nothing else.
     let menu_open = resp.context_menu_opened();
+    // A right-button drag deletes, whatever the tool (Alt+right-click is the clip menu's).
+    let erasing = !alt && !ctrl && resp.dragged_by(PointerButton::Secondary);
     let key = app.drag_key("clip");
     let pressed_at = ui.input(|i| i.pointer.press_origin()).filter(|_| !menu_open && resp.drag_started_by(PointerButton::Primary));
     if let Some(origin) = pressed_at {
@@ -1231,9 +1233,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if resp.drag_stopped() {
         app.playlist.drag = None;
     }
-    // The delete tool takes every clip the pointer crosses.
-    let swept =
-        resp.interact_pointer_pos().filter(|_| tool == Tool::Delete && !ctrl && !menu_open && (resp.clicked() || resp.dragged_by(PointerButton::Primary)));
+    // The delete tool takes every clip the pointer crosses, and so does a right-button drag with any tool.
+    let deleting = tool == Tool::Delete && (resp.clicked() || resp.dragged_by(PointerButton::Primary));
+    let swept = resp.interact_pointer_pos().filter(|_| !ctrl && !menu_open && (deleting || erasing));
     if let Some((i, ..)) = swept.and_then(clip_at) {
         let mut params = json!({"clips": [i]});
         if !resp.clicked() {
@@ -1588,8 +1590,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some(to) = widgets::scrollbar(app, ui, &p, "playlist.scroll.y", down, scroll_y, grid.height(), rows_h, "Scroll through the tracks") {
         app.playlist.scroll_y = to;
     }
-    // The pointer shows what a press would do: take hold of a clip, or use the tool in hand.
-    if let Some(pos) = resp.hover_pos() {
+    // The pointer shows what a press would do: take hold of a clip, or use the tool in hand. A
+    // right-button drag holds the delete tool for as long as it lasts.
+    if let Some(pos) = resp.interact_pointer_pos().filter(|_| erasing) {
+        widgets::tool_cursor(ui, pos, Tool::Delete);
+    } else if let Some(pos) = resp.hover_pos() {
         match clip_at(pos).filter(|_| matches!(tool, Tool::Draw | Tool::Select)) {
             Some((_, cr, _)) => {
                 ui.ctx().set_cursor_icon(if edge_at(pos.x, cr).is_some() { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab })

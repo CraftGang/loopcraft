@@ -1052,8 +1052,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let ghost_at = |pos: Pos2| ghosts.iter().rev().find(|(_, n)| !set.ghost_lock && note_at(pos).is_none() && note_rect(n).contains(pos)).map(|(i, _)| *i);
     let stamping = tool == Tool::Draw && !set.stamp.is_empty();
     let run_scale = highlighted.map_or("major", |(name, _)| name);
-    // The pointer is the tool in hand.
-    if let Some(pos) = resp.hover_pos() {
+    // A right-button drag deletes every note it crosses, whatever the tool.
+    let erasing = !ctrl && resp.dragged_by(PointerButton::Secondary);
+    // The pointer is the tool in hand; the delete tool while a right-button drag lasts.
+    if let Some(pos) = resp.interact_pointer_pos().filter(|_| erasing) {
+        widgets::tool_cursor(ui, pos, Tool::Delete);
+    } else if let Some(pos) = resp.hover_pos() {
         if ghost_at(pos).is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         } else if tool == Tool::Select {
@@ -1152,11 +1156,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
         }
     }
-    let dragged_to = resp.interact_pointer_pos().filter(|_| resp.dragged_by(PointerButton::Primary));
-    if tool == Tool::Delete
-        && !ctrl
-        && let Some((i, _)) = pressed_at.or(dragged_to.filter(|_| !menu_open)).and_then(note_at)
-    {
+    let deleting = tool == Tool::Delete && !ctrl;
+    let swept = resp.interact_pointer_pos().filter(|_| !menu_open && (erasing || deleting && resp.dragged_by(PointerButton::Primary)));
+    if let Some((i, _)) = pressed_at.filter(|_| deleting).or(swept).and_then(note_at) {
         app.piano.selected.clear();
         let mut params = json!({"channel": channel, "index": i});
         if !resp.clicked() {
@@ -1498,6 +1500,47 @@ mod tests {
         h.state_mut().exec("note.add", json!({"start": 960, "key": 72}));
         h.run_steps(1);
         assert!(notes(&h).len() == 3 && h.state().piano.selected.is_empty());
+    }
+
+    /// A drag with `button` from `from` to `to`, a frame for each of its steps.
+    fn drag(h: &mut Harness<'_, LoopcraftApp>, from: Pos2, to: Pos2, button: PointerButton) {
+        let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        h.event(egui::Event::PointerMoved(from));
+        h.event(button(from, true));
+        h.run_steps(1);
+        for i in 1..=12 {
+            h.event(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 12.0)));
+            h.run_steps(1);
+        }
+        h.event(button(to, false));
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn a_right_button_drag_deletes_every_note_it_crosses_in_one_undo_step() {
+        let mut h = harness();
+        for (start, key) in [(0, 60), (96, 60), (192, 60), (384, 62)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 48}));
+        }
+        h.run_steps(2);
+        let before = h.state().session.history().0.len();
+        // Over nothing, it neither deletes nor draws, whatever the tool in hand.
+        let (from, to) = (cell(&h, 10.0, 70), cell(&h, 300.0, 70));
+        drag(&mut h, from, to, PointerButton::Secondary);
+        assert_eq!((notes(&h).len(), h.state().session.history().0.len()), (4, before));
+        // Along C5: the three notes there go, the one on D5 stays.
+        let (from, to) = (cell(&h, 10.0, 60), cell(&h, 300.0, 60));
+        drag(&mut h, from, to, PointerButton::Secondary);
+        assert_eq!(notes(&h), [(384, 48, 62)]);
+        assert_eq!(h.state().session.history().0.len(), before + 1, "the whole drag is one undo step");
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h).len(), 4);
+        // The delete tool's own drag, with the left button, still takes what it crosses.
+        h.state_mut().session.view.piano.tool = Tool::Delete;
+        h.run_steps(1);
+        let (from, to) = (cell(&h, 10.0, 60), cell(&h, 300.0, 60));
+        drag(&mut h, from, to, PointerButton::Primary);
+        assert_eq!(notes(&h), [(384, 48, 62)]);
     }
 
     #[test]

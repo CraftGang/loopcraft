@@ -25,7 +25,7 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 
 | Tool | What it does |
 |---|---|
-| Draw | Click to add a note. Drag a note to move it, drag its right edge to resize it. Right-click a note to delete it |
+| Draw | Click to add a note. Drag a note to move it, drag its right edge to resize it. Right-click a note to delete it; with any tool, drag with the right button to delete every note you pass over |
 | Paint | Drag to lay down a run of notes on the snap grid |
 | Delete | Click or drag over notes to remove them |
 | Mute | Click a note to silence it or bring it back |
