@@ -439,6 +439,8 @@ fn number(app: &mut LoopcraftApp, ui: &mut Ui, (id, caption): (&str, &str), rect
     (look.inactive.weak_bg_fill, look.inactive.bg_stroke) = (egui::Color32::TRANSPARENT, egui::Stroke::NONE);
     let field = inside.add(egui::DragValue::new(&mut typed).range(min..=max).speed(step / 4.0).max_decimals(if step >= 1.0 { 0 } else { 2 }));
     app.register(id, field.rect);
+    // Assistive technology names the field by its caption, not by its number alone.
+    widgets::access(app, &inside, field.id, |node| node.set_label(caption));
     if field.hovered() {
         app.hint = "Drag to change, click to type a value".into();
     }

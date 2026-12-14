@@ -4,7 +4,7 @@
 use std::f32::consts::TAU;
 
 use egui::{pos2, vec2};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use loopcraft_project::{ClipSource, PluginKind, Project, drum_pads as dp};
 use serde_json::json;
 
@@ -1425,6 +1425,10 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
     };
     open(&mut rig);
     assert!(project(&rig) == before);
+    // Assistive technology knows the two fields by their captions, with their values.
+    for (name, value) in [("Density", 0.4), ("Seed", param(&rig, "seed"))] {
+        assert_eq!(rig.h.get_by_label(name).accesskit_node().numeric_value(), Some(value), "{name}");
+    }
 
     // Cancel, with the settings changed, leaves the row as it was.
     set(&mut rig, 1.0, 3.0);
@@ -1471,14 +1475,18 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
     chord(&mut rig, "ctrl", "Z");
     assert!(project(&rig) == before);
 
-    // The dialog keeps to the pattern it was opened for: another pattern picked meanwhile,
-    // Apply still fills the row of the first one.
+    // The dialog keeps to the row and pattern it was opened for, and to its settings: another
+    // pattern and another row picked meanwhile, Apply still fills that row of the first pattern.
     rig.run("pattern.add", json!({}));
     rig.run("pattern.select", json!({"pattern": 0}));
     let two = project(&rig);
     open(&mut rig);
     set(&mut rig, 1.0, 42.0);
     rig.run("pattern.select", json!({"pattern": 1}));
+    rig.click("rack.0.select");
+    assert_eq!(rig.app().session.channel, 0);
+    assert!(dialog(&rig).is_some_and(|d| d.params["channel"] == 2), "{}", rig.app().status);
+    assert_eq!((param(&rig, "density"), param(&rig, "seed")), (1.0, 42.0));
     rig.click("piano.dialog.go");
     assert!(dialog(&rig).is_none(), "{}", rig.app().status);
     assert_eq!(steps(&rig, 0, 2), (0..16).collect::<Vec<u32>>());

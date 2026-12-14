@@ -590,6 +590,40 @@ enum Bound {
     Script(String),
 }
 
+/// The commands that delete, add or move patterns or channels, or put another project or
+/// another point of its history in place: what may leave a row or pattern somebody holds on to
+/// by its place (the rack's Randomize dialog) holding something else.
+pub(crate) const RELISTS: &[&str] = &[
+    "channel.add",
+    "channel.clone",
+    "channel.move",
+    "channel.moveDown",
+    "channel.moveUp",
+    "channel.remove",
+    "pads.fromChannels",
+    "pads.toChannels",
+    "pattern.add",
+    "pattern.clone",
+    "pattern.insert",
+    "pattern.move",
+    "pattern.moveDown",
+    "pattern.moveUp",
+    "pattern.remove",
+    "pattern.removeUnused",
+    "pattern.renderAndReplace",
+    "pattern.splitByChannel",
+    "edit.history",
+    "edit.redo",
+    "edit.undo",
+    "file.importMidi",
+    "file.new",
+    "file.open",
+    "file.openZip",
+    "file.recover",
+    "file.restoreBackup",
+    "file.revert",
+];
+
 pub struct LoopcraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     updates: updates::Updates,
@@ -629,9 +663,10 @@ pub struct LoopcraftApp {
     /// Something to tell that is no error (what a controller is waited for, what was last
     /// tweaked): shown in the hint bar as plain lettering, until the next command.
     pub(crate) notice: String,
-    /// How many commands ran that may have deleted, added or moved patterns or channels: every
-    /// one but selecting, the transport and views. Such a command can leave the project as it
-    /// was (an empty pattern deleted and made again), so the revision does not tell.
+    /// How many commands ran, and did not fail, that delete, add or move patterns or channels,
+    /// or put another project or another point of its history in place ([`RELISTS`]). Such a
+    /// command can leave the project as it was (an empty pattern deleted and made again), so the
+    /// revision does not tell.
     pub(crate) relists: u64,
     pub(crate) transport: Transport,
     /// Smoothed mixer meters.
@@ -1044,11 +1079,9 @@ impl LoopcraftApp {
         }
     }
 
-    /// Counts the command `id` in [`Self::relists`] unless it only selects, drives the transport
-    /// or shows a view.
+    /// Counts the command `id`, which ran, in [`Self::relists`] if it is one of [`RELISTS`].
     pub(crate) fn count_relist(&mut self, id: &str) {
-        let keeps = matches!(id, "pattern.select" | "channel.select") || id.starts_with("transport.") || id.starts_with("view.");
-        if !keeps {
+        if RELISTS.contains(&id) {
             self.relists += 1;
         }
     }
@@ -1056,9 +1089,9 @@ impl LoopcraftApp {
     /// Runs a command; an error lands in the hint bar instead of interrupting the user.
     pub(crate) fn exec(&mut self, id: &str, params: Value) -> Option<Value> {
         self.notice.clear();
-        self.count_relist(id);
         match self.session.execute(id, &params) {
             Ok(v) => {
+                self.count_relist(id);
                 // What the command did but warns about (a file it could not read or play) is shown
                 // as an error would be: the command still did what it could.
                 let warned: Vec<&str> = v["warnings"].as_array().map_or(Vec::new(), |w| w.iter().filter_map(Value::as_str).collect());
@@ -3009,6 +3042,16 @@ mod tests {
     use super::*;
 
     const BEAT: u32 = loopcraft_project::PPQ;
+
+    #[test]
+    fn the_commands_that_relist_are_commands_and_selecting_is_not_one() {
+        for id in RELISTS {
+            assert!(COMMANDS.iter().any(|c| c.id == *id), "{id} is no command");
+        }
+        for id in ["channel.select", "channel.selectMany", "pattern.select", "mixer.select", "channel.step"] {
+            assert!(!RELISTS.contains(&id), "{id}");
+        }
+    }
 
     /// An input that "hears" a short ramp at this level, or cannot be opened; the take it writes.
     struct Input(bool, std::rc::Rc<std::cell::Cell<f32>>, Option<TakeFile>);
