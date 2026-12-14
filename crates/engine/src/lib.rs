@@ -640,9 +640,11 @@ impl Session {
     /// Runs a command by id. A failed command leaves the project untouched. Pass `"drag": "<key>"`
     /// in `params` to merge a continuous gesture (a knob drag) into one undo step.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
-        let result = self.run(id, params);
-        if result.is_ok() {
-            controllers::tweaked(self, id, params);
+        let mut result = self.run(id, params);
+        if let Ok(value) = &mut result
+            && let Some(failed) = controllers::tweaked(self, id, params)
+        {
+            controllers::warn(value, failed);
         }
         views::record(&mut self.log, id, params, result.as_ref().err());
         scripts::capture(self, id, params, result.is_ok());

@@ -15,7 +15,8 @@ use std::sync::Arc;
 use egui::{Align2, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use loopcraft_dsp::{AudioBuffer, gain_to_db};
 use loopcraft_project::{
-    ChannelSettings, Hosted, ParamDesc, Plugin, PluginKind, Project, analyser, envelope_controller, loudness, parametric_eq as peq, sampler, soundfont, tuner,
+    ChannelSettings, Hosted, ParamDesc, Plugin, PluginKind, Project, Target, analyser, envelope_controller, loudness, parametric_eq as peq, sampler, soundfont,
+    tuner,
 };
 use serde_json::{Value, json};
 
@@ -421,7 +422,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
         let resp = widgets::hit(app, ui, &id, row, Sense::click(), hint);
         widgets::button_face(&p, row, &resp, t::BUTTON(), false);
         p.text(row.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, "LINK TO…", t::display(10.5), t::TEXT_DIM());
-        let names: Vec<String> = driven.iter().map(|target| loopcraft_engine::controllers::target_name(&app.session, target)).collect();
+        let names = link_names(&app.session, driven);
         let (what, color) = match names.as_slice() {
             _ if waiting => ("Move a knob or fader".to_string(), t::ACCENT()),
             [] => ("Nothing yet".to_string(), t::TEXT_DIM()),
@@ -1050,9 +1051,60 @@ impl LoopcraftApp {
     }
 }
 
+/// What a controller drives, each named so that it is told from the others: an effect's knob with
+/// its mixer track and slot (two filters' cutoffs are not one), and a channel's control that is
+/// named as another is with its row in the rack.
+fn link_names(session: &loopcraft_engine::Session, targets: &[Target]) -> Vec<String> {
+    let project = &session.project;
+    let named = |target: &Target| {
+        let name = loopcraft_engine::controllers::target_name(session, target);
+        match *target {
+            Target::EffectMix { insert, slot } | Target::EffectEnabled { insert, slot } | Target::EffectParam { insert, slot, .. } => {
+                format!("{name} ({}, slot {})", mixer::insert_name(session, insert), slot + 1)
+            }
+            _ => name,
+        }
+    };
+    let names: Vec<String> = targets.iter().map(named).collect();
+    let row = |target: &Target| match *target {
+        Target::ChannelVolume { channel }
+        | Target::ChannelPan { channel }
+        | Target::ChannelPitch { channel }
+        | Target::ChannelParam { channel, .. }
+        | Target::ChannelSetting { channel, .. } => project.channels.iter().position(|ch| ch.id == channel),
+        _ => None,
+    };
+    names
+        .iter()
+        .zip(targets)
+        .map(|(name, target)| match row(target) {
+            Some(row) if names.iter().filter(|other| *other == name).count() > 1 => format!("{name} (row {})", row + 1),
+            _ => name.clone(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_link_of_a_controller_is_named_apart_from_the_others() {
+        let mut s = loopcraft_engine::Session::default();
+        for (insert, kind) in [(1, "peak-controller"), (2, "filter"), (3, "filter")] {
+            s.execute("mixer.addEffect", &json!({"insert": insert, "kind": kind})).unwrap();
+        }
+        let cutoff = |insert| Target::EffectParam { insert, slot: 0, param: 0 };
+        let names = link_names(&s, &[cutoff(2), cutoff(3), Target::InsertVolume { insert: 2 }]);
+        assert!(names[0] != names[1] && names[0].contains("Insert 2, slot 1") && names[1].contains("Insert 3, slot 1"), "{names:?}");
+        assert_eq!(names[2], "Insert 2 volume");
+        // Two channels of one name: each by its row.
+        let first = s.project.channels[0].name.clone();
+        std::sync::Arc::make_mut(&mut s.project).channels[1].name = first;
+        let (a, b) = (s.project.channels[0].id, s.project.channels[1].id);
+        let names = link_names(&s, &[Target::ChannelVolume { channel: a }, Target::ChannelVolume { channel: b }]);
+        assert!(names[0].ends_with("(row 1)") && names[1].ends_with("(row 2)"), "{names:?}");
+    }
 
     #[test]
     fn an_envelope_controllers_channel_is_picked_from_the_rack_by_name() {

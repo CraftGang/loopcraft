@@ -13,8 +13,9 @@ use crate::{
 };
 
 /// The file format this build writes. A file from a later one loads with a warning: what this
-/// build does not know of it is left out.
-pub const VERSION: u32 = 3;
+/// build does not know of it is left out. Format 4 writes what a controller drives as a list
+/// (`links`), where format 3 wrote one target (`link`).
+pub const VERSION: u32 = 4;
 /// The last tick anything lies at or lasts for: half the range, so a start plus a length never overflows.
 pub const MAX_TICK: Tick = u32::MAX / 2;
 /// Arrangements a project holds at most.
@@ -325,21 +326,30 @@ impl Project {
         r.keep(&mut self.controllers, "a controller link to nothing the project has was dropped", |_| kept.next() == Some(&true));
         r.cap(&mut self.controllers, MAX_LINKS, "a controller link past the most a project holds was dropped");
         // A link is a controller's, and to something the project has; each target once, so many at most.
-        let linked = |slot: &crate::EffectSlot| -> Vec<bool> {
-            let controller = slot.plugin.kind.controller().is_some();
-            slot.links.iter().map(|target| controller && self.can_link(target)).collect()
-        };
-        let alive: Vec<Vec<bool>> = self.mixer.iter().flat_map(|insert| &insert.effects).map(linked).collect();
-        for (slot, alive) in self.mixer.iter_mut().flat_map(|insert| &mut insert.effects).zip(alive) {
-            let mut alive = alive.into_iter();
-            r.keep(&mut slot.links, "a controller's link to nothing the project has was cleared", |_| alive.next() == Some(true));
-            let mut seen = Vec::with_capacity(slot.links.len());
-            r.keep(&mut slot.links, "a controller's second link to the same target was dropped", |target| {
-                let first = !seen.contains(target);
-                seen.push(target.clone());
-                first
-            });
-            r.cap(&mut slot.links, MAX_DRIVEN, "a controller's link past the most it drives was dropped");
+        // What is kept never holds more than the most a controller drives, and is all that each link is compared with.
+        let slots: Vec<(usize, usize)> = self.mixer.iter().enumerate().flat_map(|(i, insert)| (0..insert.effects.len()).map(move |n| (i, n))).collect();
+        for (i, n) in slots {
+            let Some(slot) = self.slot_mut(i, n) else { continue };
+            let (links, controller) = (std::mem::take(&mut slot.links), slot.plugin.kind.controller().is_some());
+            let mut kept: Vec<Target> = Vec::with_capacity(links.len().min(MAX_DRIVEN));
+            let (mut dead, mut twice, mut over) = (0, 0, 0);
+            for target in links {
+                if !controller || !self.can_link(&target) {
+                    dead += 1;
+                } else if kept.contains(&target) {
+                    twice += 1;
+                } else if kept.len() >= MAX_DRIVEN {
+                    over += 1;
+                } else {
+                    kept.push(target);
+                }
+            }
+            r.say("a controller's link to nothing the project has was cleared", dead);
+            r.say("a controller's second link to the same target was dropped", twice);
+            r.say("a controller's link past the most it drives was dropped", over);
+            if let Some(slot) = self.slot_mut(i, n) {
+                slot.links = kept;
+            }
         }
 
         r.arrangements(self);
@@ -543,6 +553,19 @@ mod tests {
         let many: Vec<Target> = (0..MAX_DRIVEN).flat_map(|insert| [volume(insert), Target::InsertPan { insert }]).collect();
         p.mixer[3].effects[0].links = many.clone();
         assert_eq!(p.sanitise(), [format!("a controller's link past the most it drives was dropped ({MAX_DRIVEN} times)")]);
+        assert_eq!(p.mixer[3].effects[0].links, many[..MAX_DRIVEN]);
+        // A file of a great many links keeps the first that count, and is quick about it.
+        p.mixer[3].effects[0].links = many.iter().cycle().take(200_000).cloned().collect();
+        // (Of each round of the 128, the first 64 are kept already and the other 64 are past the most.)
+        let each = 64 * (200_000 / 128);
+        let said = p.sanitise();
+        assert_eq!(
+            said,
+            [
+                format!("a controller's link past the most it drives was dropped ({each} times)"),
+                format!("a controller's second link to the same target was dropped ({each} times)")
+            ]
+        );
         assert_eq!(p.mixer[3].effects[0].links, many[..MAX_DRIVEN]);
     }
 

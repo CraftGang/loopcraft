@@ -674,6 +674,17 @@ fn journey_14_mixing_in_depth() {
     let row = rig.rect(&format!("{window}.link")).center();
     rig.pick(row, &format!("{window}.link.menu"), "unlink1");
     assert_eq!(mixer(&rig, 1).effects[0].links, [Target::InsertVolume { insert: 3 }], "{}", rig.app().status);
+    // From the other end: a fader's own menu links it to the controller loaded on the kick's track, two faders in turn.
+    for insert in [4, 5] {
+        let fader = rig.rect(&format!("mixer.{insert}.volume")).center();
+        rig.pick(fader, &format!("mixer.{insert}.volume.menu"), "internal.1-0");
+    }
+    let volume = |insert| Target::InsertVolume { insert };
+    assert_eq!(mixer(&rig, 1).effects[0].links, [volume(3), volume(4), volume(5)], "{}", rig.app().status);
+    for _ in 0..2 {
+        rig.pick(row, &format!("{window}.link.menu"), "unlink1");
+    }
+    assert_eq!(mixer(&rig, 1).effects[0].links, [volume(3)], "{}", rig.app().status);
     let (near, far) = bar(&mut rig);
     assert!(near < far * 0.6, "the hat is ducked after the kick: {near} against {far}");
 

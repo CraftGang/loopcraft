@@ -7,7 +7,7 @@ use std::f32::consts::FRAC_PI_2;
 
 use egui::{Align2, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 use loopcraft_engine::{MixerLayout, Session, presets, userpresets};
-use loopcraft_project::EffectSlot;
+use loopcraft_project::{EffectSlot, Target};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -121,10 +121,47 @@ pub(crate) fn menu<const N: usize>(
         let menu = format!("{id}.menu");
         for (label, command, params) in items() {
             if widgets::menu_item(app, ui, &menu, &widgets::menu_id(label), label, true) {
-                picked = Some((command, params));
+                picked = Some((command, params.clone()));
+            }
+            // Beside the hardware controller, the controllers loaded in the mixer.
+            if command == "controller.learn"
+                && let Some(link) = internal_controllers(app, ui, &menu, &params["target"])
+            {
+                picked = Some(link);
             }
         }
     });
+    picked
+}
+
+/// A submenu of the Peak and Envelope Controllers in the mixer that can drive `target`, each
+/// picked to link it besides what it drives already (`<menu>.internal.<insert>-<slot>`). Nothing
+/// where the mixer has none, or the target is none a controller drives.
+fn internal_controllers(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, target: &Value) -> Option<(&'static str, Value)> {
+    let project = &app.session.project;
+    let target_is = serde_json::from_value::<Target>(target.clone()).ok().filter(|target| project.can_link(target))?;
+    // Not a knob of its own.
+    let own = |at: (usize, usize)| matches!(target_is, Target::EffectMix { insert, slot } | Target::EffectParam { insert, slot, .. } | Target::EffectEnabled { insert, slot } if (insert, slot) == at);
+    let slots = project.mixer.iter().enumerate().flat_map(|(i, insert)| insert.effects.iter().enumerate().map(move |(n, fx)| ((i, n), fx)));
+    let controllers: Vec<((usize, usize), String, bool)> = slots
+        .filter(|(at, fx)| fx.plugin.kind.controller().is_some() && !own(*at))
+        .map(|((i, n), fx)| {
+            ((i, n), format!("{}: {}", insert_name(&app.session, i), crate::workspace::kind_label(fx.plugin.kind)), fx.links.contains(&target_is))
+        })
+        .collect();
+    if controllers.is_empty() {
+        return None;
+    }
+    let mut picked = None;
+    let entry = widgets::sub_menu(ui, "Link to internal controller", |ui| {
+        for ((insert, slot), name, linked) in &controllers {
+            // One it drives already is greyed out.
+            if widgets::menu_item(app, ui, menu, &format!("internal.{insert}-{slot}"), name, !linked) {
+                picked = Some(("mixer.linkEffect", json!({"insert": insert, "slot": slot, "target": target})));
+            }
+        }
+    });
+    widgets::submenu(app, ui, &format!("{menu}.internal"), "Link to internal controller", &entry);
     picked
 }
 

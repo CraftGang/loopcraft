@@ -400,7 +400,8 @@ fn link_effect(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.controllers.linking = None;
     if flag(p, "clear") == Some(true) {
-        let which = if p.get("link").is_some_and(|link| !link.is_null()) { Some(need(p, "link")? as usize) } else { None };
+        // A place is a whole number of zero or more: anything else is an error, and no link goes.
+        let which = if p.get("link").is_some_and(|link| !link.is_null()) { Some(index(p, "link", 0)?) } else { None };
         let links = &mut slot_mut(s, p)?.links;
         match which {
             None => links.clear(),
@@ -1150,7 +1151,10 @@ mod tests {
         let again = run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0, "target": {"type": "insert-volume", "insert": 3}}));
         assert_eq!((again["link"].clone(), link(&s)), (json!(0), Some(((7, 0), vec![volume.clone(), pan.clone()]))));
         // Each link goes on its own, by its place; one that is not there is an error and changes nothing.
-        assert!(s.execute("mixer.linkEffect", &json!({"insert": 7, "slot": 0, "clear": true, "link": 2})).is_err());
+        for bad in [json!(2), json!(-1), json!(0.5), json!(1.5), json!("0")] {
+            assert!(s.execute("mixer.linkEffect", &json!({"insert": 7, "slot": 0, "clear": true, "link": bad})).is_err(), "{bad}");
+            assert_eq!(link(&s), Some(((7, 0), vec![volume.clone(), pan.clone()])), "{bad}");
+        }
         assert_eq!(run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0, "clear": true, "link": 0})), json!({"linked": false, "links": 1}));
         assert_eq!(link(&s), Some(((7, 0), vec![pan.clone()])));
         run(&mut s, "edit.undo", json!({}));
@@ -1166,6 +1170,31 @@ mod tests {
         // A saved track state leaves the links behind: they named things by their place in this mixer.
         run(&mut s, "mixer.duplicate", json!({"insert": 6, "to": 9}));
         assert_eq!(s.project.mixer[9].effects.first().map(|fx| (fx.plugin.kind.id(), fx.links.clone())), Some(("peak-controller", vec![])));
+    }
+
+    #[test]
+    fn a_controller_that_drives_the_most_it_can_says_so_and_links_no_more() {
+        let mut s = Session::default();
+        let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+        run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "peak-controller"}));
+        while s.project.mixer.len() < MAX_DRIVEN / 2 + 4 {
+            run(&mut s, "mixer.addInsert", json!({}));
+        }
+        for n in 0..MAX_DRIVEN {
+            let (insert, kind) = (2 + n / 2, if n % 2 == 0 { "insert-volume" } else { "insert-pan" });
+            run(&mut s, "mixer.linkEffect", json!({"insert": 1, "slot": 0, "target": {"type": kind, "insert": insert}}));
+        }
+        assert_eq!(s.project.mixer[1].effects[0].links.len(), MAX_DRIVEN);
+        let last = s.project.mixer.len() - 1;
+        assert!(s.execute("mixer.linkEffect", &json!({"insert": 1, "slot": 0, "target": {"type": "insert-volume", "insert": last}})).is_err());
+        // Waiting, the next fader moved is set, and the command that moved it warns that it was not linked.
+        run(&mut s, "mixer.linkEffect", json!({"insert": 1, "slot": 0, "learn": true}));
+        let moved = run(&mut s, "mixer.set", json!({"insert": last, "volume": 0.5}));
+        let warned = moved["warnings"][0].as_str().unwrap_or_default();
+        assert!(warned.contains("not linked") && warned.contains(&format!("at most {MAX_DRIVEN}")), "{moved}");
+        assert_eq!((s.controllers.linking, s.project.mixer[last].volume, s.project.mixer[1].effects[0].links.len()), (None, 0.5, MAX_DRIVEN));
+        // A fader moved with nothing waiting warns of nothing.
+        assert_eq!(run(&mut s, "mixer.set", json!({"insert": last, "volume": 0.6})), Value::Null);
     }
 
     #[test]

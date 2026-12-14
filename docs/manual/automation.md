@@ -116,7 +116,8 @@ Links are saved with the project. Controller moves are not undo steps.
 - A tempo curve moves the song and its export. An audio clip of a sampler stretched to tempo follows
   the curve; notes that play a stretched sampler, and a looping or reversed one, keep the stored tempo.
 - A [Peak Controller](effects.md#peak-controller) and an [Envelope Controller](effects.md#envelope-controller)
-  are effects: each drives one control, from the level of its mixer track or from an envelope its
-  notes start.
+  are effects: each drives up to 64 controls, from the level of its mixer track or from an envelope
+  its notes start. Link one to a control with **Link to internal controller** in the control's
+  right-click menu.
 - Recording automation was checked with a standing playhead only; controller links were checked
   with simulated controller messages, not hardware.

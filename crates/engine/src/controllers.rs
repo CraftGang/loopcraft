@@ -227,20 +227,37 @@ pub(crate) fn target_of(s: &Session, id: &str, p: &Value) -> Option<Target> {
 }
 
 /// Follows the command that just ran: a parameter it set is the last tweaked one, and with
-/// multilink on it waits for a controller.
-pub(crate) fn tweaked(s: &mut Session, id: &str, p: &Value) {
-    let Some(target) = target_of(s, id, p) else { return };
-    let Ok((label, _)) = describe_target(&s.project, &target) else { return };
+/// multilink on it waits for a controller. Returns why a controller that waited for it could not
+/// be linked to it (it drives the most it can), for the command to warn of.
+pub(crate) fn tweaked(s: &mut Session, id: &str, p: &Value) -> Option<String> {
+    let target = target_of(s, id, p)?;
+    let (label, _) = describe_target(&s.project, &target).ok()?;
     if s.controllers.multilink {
         s.controllers.wait_for(target.clone());
     }
-    s.controllers.last_tweaked = Some(Tweak { target: target.clone(), label });
+    s.controllers.last_tweaked = Some(Tweak { target: target.clone(), label: label.clone() });
     // A Peak Controller that waits takes it, unless it is a knob of its own or nothing it can drive.
     let own = |at: (usize, usize)| matches!(target, Target::EffectMix { insert, slot } | Target::EffectParam { insert, slot, .. } if (insert, slot) == at);
     if let Some((insert, slot)) = s.controllers.linking.filter(|at| !own(*at) && s.project.can_link(&target)) {
         s.controllers.linking = None;
-        // Its own command: an undo step, and at the renderer. What waited may be gone by now: then nothing is linked.
-        let _gone = s.execute("mixer.linkEffect", &json!({"insert": insert, "slot": slot, "target": target}));
+        // Its own command: an undo step, and at the renderer. What waited may be gone by now, or
+        // drive the most it can: then nothing is linked, and the command that tweaked says why.
+        if let Err(failed) = s.execute("mixer.linkEffect", &json!({"insert": insert, "slot": slot, "target": target})) {
+            return Some(format!("{label} was not linked: {failed}"));
+        }
+    }
+    None
+}
+
+/// Adds `warning` to what a command returned (`warnings`, which the app shows as it shows an error).
+pub(crate) fn warn(value: &mut Value, warning: String) {
+    if value.is_null() {
+        *value = json!({});
+    }
+    let Some(object) = value.as_object_mut() else { return };
+    let warnings = object.entry("warnings").or_insert_with(|| json!([]));
+    if let Some(list) = warnings.as_array_mut() {
+        list.push(Value::String(warning));
     }
 }
 
