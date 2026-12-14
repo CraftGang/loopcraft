@@ -71,10 +71,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let title = format!("{title}: {}", auto.name);
         let mut open = true;
         // The editor is a fixed well, as it always was: its curve fills what the window gives it.
-        let _ = tool_window(key, &title, &mut open).show(ui, |ui, cx| match key {
+        let shown = tool_window(key, &title, &mut open).show(ui, |ui, cx| match key {
             "autoedit" => ui.allocate_ui(EDITOR_SIZE, |ui| body(app, ui, cx, &project, clip, auto)).inner,
             _ => body(app, ui, cx, &project, clip, auto),
         });
+        open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
             if key == "autoedit" {
                 app.curves.point = None;

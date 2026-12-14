@@ -122,10 +122,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     let pending = app.session.editor_pending();
     let (mut state, mut open) = (shown.clone(), true);
-    let asked = crate::widgets::tool_window("audioedit", "Audio editor", &mut open)
-        .show(ui, |ui, _| body(app, ui, &mut state, &project, (index, channel), &buf, pending))
-        .inner
-        .flatten();
+    let shown = crate::widgets::tool_window("audioedit", "Audio editor", &mut open).show(ui, |ui, _| body(app, ui, &mut state, &project, (index, channel), &buf, pending));
+    open &= !app.escaped(ui.ctx(), shown.output.response.id);
+    let asked = shown.inner.flatten();
     if state != shown {
         app.session.view.audio_editor = state;
     }

@@ -890,9 +890,16 @@ mod tests {
         // A click on a strip's head selects the track.
         eprintln!(
             "DIAG strips_hold_peaks_solo_alone_scroll_beside_the_master_and_change_width: keys {:?} has {} found {}",
-            rig.keys("mixer.2"),
+            rig.keys("mixer").iter().filter(|key| key.matches('.').count() <= 2 && !key.contains("slot")).collect::<Vec<_>>(),
             rig.has("mixer.2.select"),
             rig.tree().find_key("mixer.2.select").len()
+        );
+        eprintln!(
+            "DIAG strips_hold_peaks_solo_alone_scroll_beside_the_master_and_change_width: scroll {:?} peak1 {:?} mixer {:?} insert {}",
+            rig.keys("mixer.scroll").first().map(|key| rig.rect(key)),
+            rig.keys("mixer.1.peak").first().map(|key| rig.rect(key)),
+            rig.keys("mixer.0.select").first().map(|key| rig.rect(key)),
+            rig.app().session.insert
         );
         rig.click("mixer.2.select");
         assert_eq!(rig.app().session.insert, 2);

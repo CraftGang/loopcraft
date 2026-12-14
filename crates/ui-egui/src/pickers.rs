@@ -110,7 +110,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let window = widgets::tool_window(&format!("tool.{}", tool.id()), tool.title(), &mut open).first_place(at, Align2::LEFT_TOP);
         // The script prompt takes the focus as the window opens; the other bodies ask for none.
         let window = if tool == Tool::Scripts { window.initial_focus(Initial::Field) } else { window };
-        let _ = window.show(ui, |ui, _| body(app, ui, tool));
+        let shown = window.show(ui, |ui, _| body(app, ui, tool));
+        open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
             *tool.open(&mut app.session.view.tools) = false;
         }
