@@ -250,7 +250,9 @@ unsafe fn stand<'a, T>(this: *mut T) -> &'a Stand {
     // itself. The host calls through it only while it holds a reference, so the `Box` is alive and
     // stays so for the call; the callbacks below use the borrow only within their own call and
     // never release, so it ends before any release can free the component. It is a shared borrow,
-    // and `Stand` changes only through its `Cell`s.
+    // and `Stand` changes only through its `Cell` and `RefCell`, which need one caller at a time:
+    // the host makes component calls (setup, state, teardown) one after another on its main
+    // thread, and audio runs through the processor `query` hands out, a separate `Stand`.
     unsafe { &(*this.cast::<Component>()).stand }
 }
 
@@ -309,7 +311,7 @@ unsafe extern "system" fn release(this: *mut FUnknown) -> uint32 {
 
 unsafe extern "system" fn initialize(this: *mut IPluginBase, context: *mut FUnknown) -> tresult {
     // SAFETY: the host calls through a component it holds a reference to (see `stand`), and the
-    // borrow lasts only for this call; the stand-in's own calls check the pointers they are given.
+    // borrow lasts only for this call. `context` is only passed on, never read.
     unsafe { stand(this).initialize(context) }
 }
 unsafe extern "system" fn terminate(this: *mut IPluginBase) -> tresult {
@@ -329,7 +331,9 @@ unsafe extern "system" fn bus_count(this: *mut IComponent, kind: MediaType, dir:
     unsafe { stand(this).getBusCount(kind, dir) }
 }
 unsafe extern "system" fn bus_info(this: *mut IComponent, kind: MediaType, dir: BusDirection, index: int32, bus: *mut BusInfo) -> tresult {
-    // SAFETY: as in `initialize`.
+    // SAFETY: `this` as in `initialize`. The stand-in only checks `bus` for null before writing
+    // through it; it is the host that passes a `BusInfo` of its own, valid and lent to this call
+    // alone until it returns.
     unsafe { stand(this).getBusInfo(kind, dir, index, bus) }
 }
 unsafe extern "system" fn routing_info(this: *mut IComponent, input: *mut RoutingInfo, output: *mut RoutingInfo) -> tresult {
@@ -345,11 +349,13 @@ unsafe extern "system" fn set_active(this: *mut IComponent, on: TBool) -> tresul
     unsafe { stand(this).setActive(on) }
 }
 unsafe extern "system" fn set_state(this: *mut IComponent, state: *mut IBStream) -> tresult {
-    // SAFETY: as in `initialize`.
+    // SAFETY: `this` as in `initialize`. The stand-in only checks `state` for null before reading
+    // from it; it is the host that passes a live stream it keeps open until the call returns.
     unsafe { stand(this).setState(state) }
 }
 unsafe extern "system" fn get_state(this: *mut IComponent, state: *mut IBStream) -> tresult {
-    // SAFETY: as in `initialize`.
+    // SAFETY: `this` as in `initialize`. The stand-in only checks `state` for null before writing
+    // to it; it is the host that passes a live stream it keeps open until the call returns.
     unsafe { stand(this).getState(state) }
 }
 
