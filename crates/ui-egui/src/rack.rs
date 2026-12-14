@@ -452,6 +452,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
             .step(1.0)
             .floor_text("—")
             .face(NumberFace::Readout)
+            .scrub_axis(craft::behavior::Axis::Y)
             .automation_key(id("insert"))
             .tooltip("Target mixer track: drag up or down, or turn the wheel; — is the master")
             .show(ui);
