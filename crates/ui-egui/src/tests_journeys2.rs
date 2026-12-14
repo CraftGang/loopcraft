@@ -671,19 +671,22 @@ fn a_controller_that_drives_the_most_it_can_lists_every_link_and_says_why_one_mo
     let left = links(&rig);
     assert_eq!((left.len(), left.last()), (MAX_DRIVEN - 1, Some(&Target::InsertVolume { insert: 3 + MAX_DRIVEN / 2 })), "{}", rig.app().status);
 
-    // By the keyboard: Shift+F10 opens the menu on its first link; End goes to the last link,
-    // which the list scrolls into sight, and Enter unlinks that one.
+    // By the keyboard: Shift+F10 opens the menu on its first link, End goes to Unlink all (the last,
+    // under the links, wherever the list is scrolled), and Up to the last link, out of sight above
+    // it; Enter pressed at once unlinks that one.
     let row = format!("{window}.link");
     rig.h.ctx.memory_mut(|m| m.request_focus(egui::Id::new(row.as_str())));
     rig.frames(2);
     chord(&mut rig, "shift", "F10");
+    rig.frames(3);
     assert_eq!(on(&rig), format!("{row}.menu.unlink0"));
     rig.key("End");
-    rig.frames(10);
+    assert_eq!(on(&rig), format!("{row}.menu.unlinkAll"));
     let last = format!("{row}.menu.unlink{}", MAX_DRIVEN - 2);
-    assert_eq!(on(&rig), last);
-    assert!(in_sight(&rig, &last), "{last} is in sight: {:?}", rig.rect(&last));
-    rig.key("Enter");
+    assert!(!in_sight(&rig, &last), "the last link is out of sight: {:?}", rig.rect(&last));
+    press_now(&mut rig, egui::Key::ArrowUp);
+    press_now(&mut rig, egui::Key::Enter);
+    rig.frames(3);
     let left = links(&rig);
     assert_eq!((left.len(), left.last()), (MAX_DRIVEN - 2, Some(&Target::InsertPan { insert: 2 + MAX_DRIVEN / 2 })), "{}", rig.app().status);
 }
@@ -693,8 +696,16 @@ fn in_sight(rig: &Rig, id: &str) -> bool {
     rig.has(id) && rig.app().last_clipped.iter().filter_map(|n| rig.app().last_widgets.get(*n)).all(|(clipped, _)| clipped != id)
 }
 
+/// `key` pressed and let go within a single frame, with no frames waited for after it.
+fn press_now(rig: &mut Rig, key: egui::Key) {
+    for pressed in [true, false] {
+        rig.h.event(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+    }
+    rig.frames(1);
+}
+
 #[test]
-fn the_keyboard_brings_the_last_of_a_long_list_of_controllers_into_sight() {
+fn the_keyboard_goes_down_a_long_list_of_controllers_past_what_is_in_sight_and_picks_the_one_it_is_on() {
     // Two controllers on each of twelve tracks: more than the list of them shows.
     let (mut rig, _) = start("controllerkeys", |s| {
         while s.project.mixer.len() < 13 {
@@ -720,13 +731,24 @@ fn the_keyboard_brings_the_last_of_a_long_list_of_controllers_into_sight() {
     assert_eq!(on(&rig), format!("{fader}.menu.internal"));
     rig.key("ArrowRight");
     assert_eq!(on(&rig), format!("{fader}.menu.internal.1-0"));
+    // End: the last, scrolled into sight; Home: the first again.
     rig.key("End");
-    rig.frames(10);
     let last = format!("{fader}.menu.internal.12-1");
     assert_eq!(on(&rig), last);
     assert!(in_sight(&rig, &last), "the last controller is in sight: {:?}", rig.rect(&last));
-    rig.key("Enter");
-    assert_eq!(rig.app().session.project.mixer[12].effects[1].links, [loopcraft_project::Target::InsertVolume { insert: 0 }], "{}", rig.app().status);
+    rig.key("Home");
+    assert_eq!(on(&rig), format!("{fader}.menu.internal.1-0"));
+    // Down twenty times a frame apiece, past the rows in sight, and Enter at once: the twenty-first is linked.
+    let twentieth = format!("{fader}.menu.internal.11-0");
+    assert!(!in_sight(&rig, &twentieth), "out of sight to begin with: {:?}", rig.rect(&twentieth));
+    for _ in 0..20 {
+        press_now(&mut rig, egui::Key::ArrowDown);
+    }
+    press_now(&mut rig, egui::Key::Enter);
+    rig.frames(3);
+    let linked: Vec<(usize, usize)> =
+        (1..13).flat_map(|i| (0..2).map(move |n| (i, n))).filter(|(i, n)| !project(&rig).mixer[*i].effects[*n].links.is_empty()).collect();
+    assert_eq!(linked, [(11, 0)], "{}", rig.app().status);
 }
 
 #[test]

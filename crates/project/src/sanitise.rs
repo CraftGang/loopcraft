@@ -39,6 +39,10 @@ pub const MAX_POINTS: usize = 1 << 14;
 pub const MAX_LINKS: usize = 256;
 /// The most targets one controller (Peak or Envelope) drives ([`crate::EffectSlot::links`]).
 pub const MAX_DRIVEN: usize = 64;
+/// The most targets a file lists for one controller: past the most it drives, so that those the
+/// project has are kept (the others dropped first, then what is past [`MAX_DRIVEN`]); a file that
+/// lists more is refused as it is read.
+pub const MAX_DRIVEN_READ: usize = 4 * MAX_DRIVEN;
 /// The longest path of a pad's file, in bytes: longer than a file system takes.
 pub const MAX_PATH: usize = 4096;
 /// The range of an audio clip's own gain, in decibels.
@@ -641,19 +645,35 @@ mod tests {
     }
 
     #[test]
-    fn a_file_whose_controller_lists_more_targets_than_it_drives_does_not_open() {
-        let file = |count: usize| {
-            let mut file = serde_json::to_value(Project::default()).unwrap();
-            let links: Vec<_> = (0..count).map(|insert| serde_json::json!({"type": "insert-volume", "insert": insert})).collect();
-            file["mixer"][1]["effects"] = serde_json::json!([{"plugin": {"kind": "peak-controller"}, "link": links}]);
+    fn a_file_keeps_the_targets_of_a_controller_the_project_has_and_one_that_lists_too_many_does_not_open() {
+        let file = |targets: Vec<Target>| {
+            let mut file = serde_json::to_value(Project { mixer: vec![Insert::default(); MAX_INSERTS], ..Project::default() }).unwrap();
+            file["mixer"][1]["effects"] = serde_json::json!([{"plugin": {"kind": "peak-controller"}, "link": targets}]);
             serde_json::to_string(&file).unwrap()
         };
-        let p: Project = serde_json::from_str(&file(MAX_DRIVEN)).unwrap();
-        assert_eq!(p.mixer[1].effects[0].links.len(), MAX_DRIVEN);
-        let refused = serde_json::from_str::<Project>(&file(MAX_DRIVEN + 1)).unwrap_err().to_string();
-        assert!(refused.contains(&format!("a controller drives {MAX_DRIVEN} targets at most")), "{refused}");
+        let volume = |insert| Target::InsertVolume { insert };
+        // Ten tracks the project lacks first, then one more than a controller drives of those it has:
+        // the ten go, and of the rest only the last, past the most it drives.
+        let lacking: Vec<Target> = (0..10).map(|n| volume(1000 + n)).collect();
+        let has: Vec<Target> = (0..=MAX_DRIVEN).map(volume).collect();
+        let mut p: Project = serde_json::from_str(&file([lacking, has.clone()].concat())).unwrap();
+        assert_eq!(p.mixer[1].effects[0].links.len(), 10 + MAX_DRIVEN + 1);
+        let said = p.sanitise();
+        assert_eq!(
+            said,
+            ["a controller's link past the most it drives was dropped", "a controller's link to nothing the project has was cleared (10 times)"],
+            "{said:?}"
+        );
+        assert_eq!(p.mixer[1].effects[0].links, has[..MAX_DRIVEN]);
+        // As many as a file lists at most load; one more does not.
+        let most = (0..MAX_DRIVEN_READ).map(|n| volume(n % MAX_INSERTS)).collect();
+        assert!(serde_json::from_str::<Project>(&file(most)).is_ok());
+        let more = (0..=MAX_DRIVEN_READ).map(|n| volume(n % MAX_INSERTS)).collect();
+        let refused = serde_json::from_str::<Project>(&file(more)).unwrap_err().to_string();
+        assert!(refused.contains(&format!("a controller lists {MAX_DRIVEN_READ} targets at most")), "{refused}");
         // A list far longer is refused as it is read, the same.
-        assert!(serde_json::from_str::<Project>(&file(100_000)).is_err());
+        let far = (0..100_000).map(|n| volume(n % MAX_INSERTS)).collect();
+        assert!(serde_json::from_str::<Project>(&file(far)).is_err());
         // A list of something else is no target.
         let mut odd = serde_json::to_value(Project::default()).unwrap();
         odd["mixer"][1]["effects"] = serde_json::json!([{"plugin": {"kind": "peak-controller"}, "link": [1, 2]}]);

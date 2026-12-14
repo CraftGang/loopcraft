@@ -524,12 +524,23 @@ fn load_state(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
     let not_a_state = |why: String| Error::Io(format!("{path} is not a mixer track state: {why}"));
     let bytes = crate::read_file(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    let json: Value = serde_json::from_slice(&bytes).map_err(|e| not_a_state(e.to_string()))?;
     // Every field has a default, so any JSON object would load: a state is known by its effects.
-    if !json.get("effects").is_some_and(Value::is_array) {
-        return Err(not_a_state("it lists no effects".into()));
+    // (They are looked for without being kept, and the file is then read once into a track: what
+    // it holds is never held twice, and a list too long is refused as it is read.)
+    #[derive(Deserialize)]
+    struct Listed {
+        #[allow(dead_code)]
+        effects: Vec<serde::de::IgnoredAny>,
     }
-    let state: Insert = serde_json::from_value(json).map_err(|e| not_a_state(e.to_string()))?;
+    // (An object: serde reads a struct from a list as well.)
+    let object = bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
+    if !object || serde_json::from_slice::<Listed>(&bytes).is_err() {
+        return Err(not_a_state(match serde_json::from_slice::<serde::de::IgnoredAny>(&bytes) {
+            Ok(_) => "it lists no effects".into(),
+            Err(e) => e.to_string(),
+        }));
+    }
+    let state: Insert = serde_json::from_slice(&bytes).map_err(|e| not_a_state(e.to_string()))?;
     let effects = state.effects.len().min(MAX_EFFECTS);
     let at = index(p, "insert", s.insert)?;
     // What named the effects the track had goes with them; the links of the effects it gets name
@@ -1327,29 +1338,46 @@ mod tests {
 
     #[test]
     fn a_track_state_keeps_the_links_it_can_drive_before_the_most_a_controller_drives() {
-        use super::{MAX_DRIVEN, adopt, unlink_unknown};
-        use loopcraft_project::{EffectSlot, Insert, Plugin, PluginKind, Target};
+        use super::MAX_DRIVEN;
+        use loopcraft_project::{Insert, MAX_DRIVEN_READ, Target};
+        use serde_json::json;
         let mut s = crate::Session::default();
         s.edit().mixer.resize(MAX_DRIVEN, Insert::default());
         let can: Vec<Target> = (2..MAX_DRIVEN).flat_map(|insert| [Target::InsertVolume { insert }, Target::InsertPan { insert }]).collect();
         let lacking: Vec<Target> = (0..10).map(|n| Target::InsertVolume { insert: 1000 + n }).collect();
-        let state = |links: Vec<Target>| Insert {
-            effects: vec![EffectSlot { plugin: Plugin::new(PluginKind::PeakController), links, ..EffectSlot::default() }],
-            ..Insert::default()
+        let dir = std::env::temp_dir().join(format!("loopcraft-state-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.loopmix");
+        let load = |s: &mut crate::Session, links: Vec<Target>| {
+            std::fs::write(&path, json!({"effects": [{"plugin": {"kind": "peak-controller"}, "link": links}]}).to_string()).unwrap();
+            s.execute("mixer.loadState", &json!({"insert": 1, "path": path.to_str().unwrap()}))
         };
-        // Ten it cannot drive ahead of as many as it drives: those go, and none it can drive is lost for them.
-        adopt(&mut s.edit().mixer[1], state([lacking.clone(), can[..MAX_DRIVEN].to_vec()].concat()));
-        let warned = unlink_unknown(&mut s, 1);
-        assert_eq!(warned.len(), 10, "{warned:?}");
-        assert!(warned.iter().all(|w| w.contains("does not have")), "{warned:?}");
+        let warnings = |loaded: &serde_json::Value| loaded["warnings"].as_array().cloned().unwrap_or_default();
+        // As many as it drives that the project has, and one it lacks: that one goes, and all the others stay.
+        let loaded = load(&mut s, [&can[..MAX_DRIVEN], &lacking[..1]].concat()).unwrap();
+        assert!(matches!(&warnings(&loaded)[..], [one] if one.as_str().is_some_and(|w| w.contains("does not have"))), "{loaded}");
         assert_eq!(s.project.mixer[1].effects[0].links, can[..MAX_DRIVEN]);
-        // More it can drive than it drives: the first are kept, and the rest go with a warning.
-        adopt(&mut s.edit().mixer[1], state([lacking, can.clone()].concat()));
-        let warned = unlink_unknown(&mut s, 1);
+        // Ten it lacks ahead of more it can drive than it drives: the ten go, then the first it can drive are kept and the rest go.
+        let loaded = load(&mut s, [lacking.clone(), can.clone()].concat()).unwrap();
+        let warned = warnings(&loaded);
         let over = can.len() - MAX_DRIVEN;
-        assert_eq!(warned.len(), 11, "{warned:?}");
-        assert!(warned[10].contains(&format!("{MAX_DRIVEN} targets at most")) && warned[10].contains(&format!("the last {over}")), "{warned:?}");
+        assert_eq!(warned.len(), 11, "{loaded}");
+        assert!(warned[..10].iter().all(|w| w.as_str().is_some_and(|w| w.contains("does not have"))), "{loaded}");
+        let full = warned[10].as_str().unwrap_or_default();
+        assert!(full.contains(&format!("{MAX_DRIVEN} targets at most")) && full.contains(&format!("the last {over}")), "{loaded}");
         assert_eq!(s.project.mixer[1].effects[0].links, can[..MAX_DRIVEN]);
+        // A file that lists more than any controller is read with is no state, and the track keeps what it had.
+        let many = can.iter().cycle().take(MAX_DRIVEN_READ + 1).cloned().collect();
+        let refused = load(&mut s, many).unwrap_err().to_string();
+        assert!(refused.contains("is not a mixer track state") && refused.contains(&format!("{MAX_DRIVEN_READ} targets at most")), "{refused}");
+        assert_eq!(s.project.mixer[1].effects[0].links, can[..MAX_DRIVEN]);
+        // And one that is no object, or lists no effects, says so.
+        for (text, said) in [("[[]]", "lists no effects"), ("{\"effects\": 3}", "lists no effects"), ("{", "EOF")] {
+            std::fs::write(&path, text).unwrap();
+            let refused = s.execute("mixer.loadState", &json!({"insert": 1, "path": path.to_str().unwrap()})).unwrap_err().to_string();
+            assert!(refused.contains(said), "{text}: {refused}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

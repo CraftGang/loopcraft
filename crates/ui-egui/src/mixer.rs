@@ -162,34 +162,110 @@ pub(crate) fn internal_controllers(app: &mut LoopcraftApp, ui: &mut Ui, menu: &s
     }
     let mut picked = None;
     let entry = widgets::sub_menu(ui, "Link to internal controller", |ui| {
-        // A mixer full of controllers scrolls.
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for ((insert, slot), name, linked) in &controllers {
-                // One it drives already is greyed out.
-                if widgets::menu_item(app, ui, menu, &format!("internal.{insert}-{slot}"), name, !linked) {
-                    picked = Some(("mixer.linkEffect", json!({"insert": insert, "slot": slot, "target": target})));
-                }
-            }
-            focus_in_sight(ui);
-        });
+        // A mixer full of controllers scrolls; one it drives already is greyed out.
+        let rows: Vec<(String, String, bool)> =
+            controllers.iter().map(|((insert, slot), name, linked)| (format!("internal.{insert}-{slot}"), name.clone(), !linked)).collect();
+        if let Some(((insert, slot), ..)) = keyed_list(app, ui, menu, &rows, None).and_then(|n| controllers.get(n)) {
+            picked = Some(("mixer.linkEffect", json!({"insert": insert, "slot": slot, "target": target})));
+        }
     });
     widgets::submenu(app, ui, &format!("{menu}.internal"), "Link to internal controller", &entry);
     picked
 }
 
-/// At the end of what a scrolling menu lays out: the keyboard has gone onto one of its rows that
-/// the scroll hides, and it is scrolled into sight, so that the row Enter picks is one that is
-/// seen. Once for each row it goes to: the wheel still scrolls away from it.
-pub(crate) fn focus_in_sight(ui: &Ui) {
-    let Some(on) = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id)) else { return };
-    let shown = egui::Id::new((ui.id(), "focus in sight"));
-    if ui.is_sizing_pass() || on.layer_id != ui.layer_id() || !ui.min_rect().contains_rect(on.rect) || ui.data(|d| d.get_temp(shown)) == Some(on.id) {
-        return;
+/// The rows of a long list in an open menu, `(item, label, enabled)` each, in a scroll area as tall
+/// as a mixer menu at most, and `tail` (a row for all of them) under it, always in sight. Each is
+/// a [`widgets::list_item`] of `menu`, so the list keeps its keyboard itself, as the Envelope
+/// Controller's channel list does: Up, Down, Home and End go along the rows that are enabled in
+/// their order, `tail` last. A row out of sight is scrolled to, and takes the keyboard once it is
+/// in sight; Enter or Space pressed on the way picks it as it gets there, and none picks a row
+/// while it is out of sight. Returns the row picked, by a click or by the keyboard (`tail` is
+/// `rows.len()`).
+pub(crate) fn keyed_list(
+    app: &mut LoopcraftApp,
+    ui: &mut Ui,
+    menu: &str,
+    rows: &[(String, String, bool)],
+    tail: Option<(String, String, bool)>,
+) -> Option<usize> {
+    use egui::{Key, Modifiers};
+    // The rows laid out last frame, the row the keyboard is going to, and whether it is to be picked
+    // there; of the menu as it was open the frame before, not as it was the last time it was open.
+    let (kept, pass) = (egui::Id::new((menu, "keyboard")), ui.ctx().cumulative_pass_nr());
+    let (laid, mut going, mut press) = ui
+        .data(|d| d.get_temp::<(u64, Vec<(egui::Id, usize)>, Option<usize>, bool)>(kept))
+        .filter(|(then, ..)| then + 1 == pass)
+        .map(|(_, laid, going, press)| (laid, going, press))
+        .unwrap_or_default();
+    let on = ui.memory(|m| m.focused()).and_then(|at| laid.iter().find(|(row, _)| *row == at)).map(|(_, n)| *n);
+    let enabled: Vec<usize> = rows.iter().chain(&tail).enumerate().filter(|(_, (_, _, enabled))| *enabled).map(|(n, _)| n).collect();
+    if let Some(on) = on {
+        let keys = [Key::ArrowDown, Key::ArrowUp, Key::Home, Key::End];
+        if let Some(key) = ui.input_mut(|i| keys.into_iter().find(|key| i.consume_key(Modifiers::NONE, *key))) {
+            // On from the row it is going to, if it is not there yet: no key pressed on the way is lost.
+            let from = going.unwrap_or(on);
+            let to = match key {
+                Key::ArrowDown => enabled.iter().find(|n| **n > from),
+                Key::ArrowUp => enabled.iter().rev().find(|n| **n < from),
+                Key::Home => enabled.first(),
+                _ => enabled.last(),
+            };
+            if let Some(to) = to {
+                (going, press) = (Some(*to).filter(|to| *to != on), false);
+            }
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
     }
-    if !ui.clip_rect().contains_rect(on.rect) {
-        ui.scroll_to_rect(on.rect, None);
+    let spacing = ui.spacing().item_spacing.y;
+    let (mut picked, mut laid) = (None, Vec::with_capacity(rows.len() + 1));
+    let mut arrive = |ui: &Ui, n: usize, row: &Response, going: &mut Option<usize>, press: &mut bool| {
+        if row.clicked() {
+            picked = Some(n);
+        }
+        let clip = ui.clip_rect();
+        if *going == Some(n) && row.rect.top() >= clip.top() && row.rect.bottom() <= clip.bottom() {
+            row.request_focus();
+            if std::mem::take(press) {
+                picked = Some(n);
+                ui.close();
+            }
+            *going = None;
+        }
+        laid.push((row.id, n));
+    };
+    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        let top = ui.cursor().top();
+        let place =
+            |n: usize| Rect::from_min_size(pos2(ui.max_rect().left(), top + n as f32 * (widgets::MENU_ROW_H + spacing)), vec2(1.0, widgets::MENU_ROW_H));
+        let clip = ui.clip_rect();
+        // On a row out of sight (a letter takes the keyboard to the next that begins with it): it is
+        // brought into sight first.
+        if let Some(on) = on.filter(|on| *on < rows.len() && going.is_none() && !clip.contains_rect(place(*on))) {
+            going = Some(on);
+        }
+        // Enter and Space on the way are for the row it is going to, not the one it is on.
+        if going.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter) | i.consume_key(Modifiers::NONE, Key::Space)) {
+            press = true;
+        }
+        if let Some(to) = going.filter(|to| *to < rows.len()) {
+            ui.scroll_to_rect_animation(place(to), None, egui::style::ScrollAnimation::none());
+            ui.ctx().request_repaint();
+        }
+        for (n, (item, label, enabled)) in rows.iter().enumerate() {
+            let row = ui.push_id(n, |ui| ui.add_enabled_ui(*enabled, |ui| widgets::list_item(app, ui, menu, item, label)).inner).inner;
+            arrive(ui, n, &row, &mut going, &mut press);
+        }
+    });
+    if let Some((item, label, enabled)) = &tail {
+        let row = ui.add_enabled_ui(*enabled, |ui| widgets::list_item(app, ui, menu, item, label)).inner;
+        arrive(ui, rows.len(), &row, &mut going, &mut press);
     }
-    ui.data_mut(|d| d.insert_temp(shown, on.id));
+    // A row that cannot be picked now is gone to no more.
+    if going.is_none_or(|to| !enabled.contains(&to)) {
+        (going, press) = (None, false);
+    }
+    ui.data_mut(|d| d.insert_temp(kept, (pass, laid, going, press)));
+    picked
 }
 
 /// The Peak and Envelope Controllers of the mixer that can drive `target` (none when it is nothing

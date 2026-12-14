@@ -24,8 +24,8 @@ pub use plugins::{
     soundfont, strings, stutter, tone_gen, tuner, vocoder, wavetable,
 };
 pub use sanitise::{
-    CLIP_GAIN_DB, MAX_ARRANGEMENTS, MAX_CHANNELS, MAX_DRIVEN, MAX_EFFECTS, MAX_INSERTS, MAX_LINKS, MAX_PATH, MAX_POINTS, MAX_TICK, MAX_TRACKS, VERSION,
-    VERSION_ONE_LINK,
+    CLIP_GAIN_DB, MAX_ARRANGEMENTS, MAX_CHANNELS, MAX_DRIVEN, MAX_DRIVEN_READ, MAX_EFFECTS, MAX_INSERTS, MAX_LINKS, MAX_PATH, MAX_POINTS, MAX_TICK, MAX_TRACKS,
+    VERSION, VERSION_ONE_LINK,
 };
 pub use settings::{ARPS, ChannelSettings, DIVISIONS, Setting, division};
 
@@ -693,9 +693,10 @@ fn write_links<S: serde::Serializer>(links: &[Target], ser: S) -> Result<S::Ok, 
     }
 }
 
-/// A target alone, a list of them, or nothing ([`SlotFile`]). A list is read a target at a time, and
-/// one longer than a controller drives ([`MAX_DRIVEN`]) is no file a build writes: it is refused
-/// as it is read, before it takes the memory of all it holds.
+/// A target alone, a list of them, or nothing ([`SlotFile`]). A list is read a target at a time:
+/// one of more than [`MAX_DRIVEN_READ`] is refused as it is read, before it takes the memory of all
+/// it holds. (What is past the most a controller drives is dropped once it is known which of the
+/// targets the project has: [`Project::sanitise`], or where a mixer track's state is loaded.)
 fn read_links<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Target>, D::Error> {
     struct Links;
     impl<'de> serde::de::Visitor<'de> for Links {
@@ -718,8 +719,8 @@ fn read_links<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Target>, D:
         fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut links = Vec::new();
             while let Some(target) = seq.next_element::<Target>()? {
-                if links.len() >= MAX_DRIVEN {
-                    return Err(serde::de::Error::custom(format_args!("a controller drives {MAX_DRIVEN} targets at most")));
+                if links.len() >= MAX_DRIVEN_READ {
+                    return Err(serde::de::Error::custom(format_args!("a controller lists {MAX_DRIVEN_READ} targets at most")));
                 }
                 links.push(target);
             }

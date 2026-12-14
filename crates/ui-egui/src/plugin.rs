@@ -438,17 +438,12 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
         let mut unlink = None;
         resp.context_menu(|ui| {
             let menu = format!("{id}.menu");
-            // As many as a controller drives scroll, and Unlink all stays in sight under them.
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                for (n, name) in names.iter().enumerate() {
-                    if widgets::menu_item(app, ui, &menu, &format!("unlink{n}"), &format!("Unlink {name}"), true) {
-                        unlink = Some(json!(n));
-                    }
-                }
-                mixer::focus_in_sight(ui);
-            });
-            if widgets::menu_item(app, ui, &menu, "unlinkAll", "Unlink all", !names.is_empty()) {
-                unlink = Some(Value::Null);
+            // As many as a controller drives scroll, and Unlink all stays in sight under them, the
+            // last the keyboard goes to.
+            let rows: Vec<(String, String, bool)> = names.iter().enumerate().map(|(n, name)| (format!("unlink{n}"), format!("Unlink {name}"), true)).collect();
+            let all = ("unlinkAll".to_string(), "Unlink all".to_string(), !names.is_empty());
+            if let Some(n) = mixer::keyed_list(app, ui, &menu, &rows, Some(all)) {
+                unlink = Some(if n < rows.len() { json!(n) } else { Value::Null });
             }
         });
         if let Some(link) = unlink {
