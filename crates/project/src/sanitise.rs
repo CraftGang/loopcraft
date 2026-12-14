@@ -13,8 +13,13 @@ use crate::{
 };
 
 /// The file format this build writes. A file from a later one loads with a warning: what this
-/// build does not know of it is left out.
-pub const VERSION: u32 = 3;
+/// build does not know of it is left out. Format 4 is a project in which a controller drives more
+/// than one target ([`crate::EffectSlot::links`]): a build of format 3 would keep only the first of
+/// them, and warns that it leaves something out. Any other project is written as format 3
+/// ([`VERSION_ONE_LINK`], [`Project::format`]), which such a build reads whole.
+pub const VERSION: u32 = 4;
+/// The format of a project in which no controller drives more than one target.
+pub const VERSION_ONE_LINK: u32 = 3;
 /// The last tick anything lies at or lasts for: half the range, so a start plus a length never overflows.
 pub const MAX_TICK: Tick = u32::MAX / 2;
 /// Arrangements a project holds at most.
@@ -256,6 +261,14 @@ fn reaches(mixer: &[Insert], from: usize, goal: usize) -> bool {
 }
 
 impl Project {
+    /// The file format the project is written in, as it is: [`VERSION`] where a controller drives
+    /// more than one target, [`VERSION_ONE_LINK`] otherwise. Kept in [`Project::version`] by
+    /// [`Project::sanitise`], and by whatever edits the links after it.
+    pub fn format(&self) -> u32 {
+        let several = self.mixer.iter().flat_map(|insert| &insert.effects).any(|slot| slot.links.len() > 1);
+        if several { VERSION } else { VERSION_ONE_LINK }
+    }
+
     /// Brings a loaded project into the state every command expects and keeps: numbers inside
     /// their ranges (no number at all becomes the default), lists inside their limits, nothing
     /// that names a channel, pattern, track, mixer track, effect or automation clip the project
@@ -277,7 +290,6 @@ impl Project {
             let moved = self.automation.iter_mut().map(|clip| &mut clip.target).chain(self.controllers.iter_mut().map(|link| &mut link.target)).map(by_place);
             r.say("what drove a send by its place among the sends now names the track the send goes to", moved.sum());
         }
-        self.version = VERSION;
         r.float(&mut self.tempo, TEMPO_RANGE, 130.0, "the tempo was out of its range and was brought into it");
         r.float(&mut self.swing, (0.0, 1.0), 0.0, "the swing was out of its range and was brought into it");
         r.float(&mut self.master_pitch, (-MASTER_PITCH, MASTER_PITCH), 0.0, "the master pitch was out of its range and was brought into it");
@@ -350,6 +362,8 @@ impl Project {
                 slot.links = kept;
             }
         }
+        // Read in whatever format, the project is the format its links make it now.
+        self.version = self.format();
 
         r.arrangements(self);
         // Every arrangement's playlist is held to the same, each in turn where the current one's is.
@@ -422,9 +436,9 @@ mod tests {
         let before = p.clone();
         assert!(p.sanitise().is_empty() && p == before);
         let mut old: Project = serde_json::from_str(r#"{"tempo": 90, "channels": [{"name": "X"}]}"#).unwrap();
-        assert_eq!((old.version, old.sanitise(), old.version), (0, Vec::new(), VERSION));
+        assert_eq!((old.version, old.sanitise(), old.version), (0, Vec::new(), VERSION_ONE_LINK));
         let mut newer = Project { version: VERSION + 1, ..Project::default() };
-        assert!(newer.sanitise()[0].contains("newer LoopCraft") && newer.version == VERSION);
+        assert!(newer.sanitise()[0].contains("newer LoopCraft") && newer.version == VERSION_ONE_LINK);
     }
 
     #[test]
@@ -516,7 +530,7 @@ mod tests {
         // The send to nowhere goes, and with it what drove it and what drove no send at all: the rest keep their own.
         let send = |to| Target::SendLevel { insert: 1, to };
         assert_eq!(p.automation.iter().map(|clip| clip.target.clone()).collect::<Vec<_>>(), [send(3), send(2)], "{said:?}");
-        assert_eq!((p.controllers[0].target.clone(), p.version), (send(2), VERSION));
+        assert_eq!((p.controllers[0].target.clone(), p.version), (send(2), VERSION_ONE_LINK));
         assert!(said.iter().any(|what| what.contains("names the track the send goes to")), "{said:?}");
         // Written in this format it is read as it is: nothing moves twice.
         let saved = serde_json::to_string(&p).unwrap();
@@ -549,13 +563,21 @@ mod tests {
         let written = (saved.matches(r#""link":"#).count(), saved.matches(r#""more_links":"#).count());
         assert_eq!((written, serde_json::from_str::<Project>(&saved).unwrap() == p), ((2, 1), true));
         // The first is where a file had a controller's one link, so a build from before reads that
-        // one as it did; the format stays as it was.
-        let slot = &serde_json::to_value(&p).unwrap()["mixer"][3]["effects"][0];
+        // one as it did; and a project in which one drives several is of a newer format, so such a
+        // build warns that it leaves the others out.
+        let file = serde_json::to_value(&p).unwrap();
+        let slot = &file["mixer"][3]["effects"][0];
         assert_eq!(
             (&slot["link"], &slot["more_links"]),
             (&serde_json::json!({"type": "insert-volume", "insert": 4}), &serde_json::json!([{"type": "insert-volume", "insert": 5}]))
         );
-        assert_eq!(p.version, 3);
+        assert_eq!((p.version, &file["version"]), (VERSION, &serde_json::json!(VERSION)));
+        let mut older = p.clone();
+        older.version = VERSION_ONE_LINK;
+        older.mixer[3].effects[0].links.truncate(1);
+        assert!(older.sanitise().is_empty() && older.version == VERSION_ONE_LINK);
+        older.mixer[3].effects[0].links.push(volume(5));
+        assert!(older.sanitise().is_empty() && older.version == VERSION);
         // A controller drives so many targets at most.
         p.mixer.resize(MAX_DRIVEN, Insert::default());
         let many: Vec<Target> = (0..MAX_DRIVEN).flat_map(|insert| [volume(insert), Target::InsertPan { insert }]).collect();
@@ -593,6 +615,8 @@ mod tests {
         // Saved again it is written as it was read, and reads back the same.
         let saved = serde_json::to_string(&p).unwrap();
         assert!(saved.contains(r#""link":{"type":"insert-volume","insert":1}"#) && !saved.contains("more_links"), "{saved}");
+        // One link a controller is the format such a file was written in: a build from then reads it whole, and is not warned.
+        assert_eq!(p.version, VERSION_ONE_LINK);
         assert_eq!(serde_json::from_str::<Project>(&saved).unwrap(), p);
     }
 }

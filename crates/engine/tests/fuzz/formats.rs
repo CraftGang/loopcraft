@@ -405,7 +405,7 @@ fn hostile_project_files_are_errors_or_load_repaired() {
                 assert_eq!(words.is_empty(), warnings == "[]", "{name}: {warnings}");
                 let unsaid: Vec<&&str> = words.iter().filter(|word| !warnings.contains(**word)).collect();
                 assert!(unsaid.is_empty(), "{name}: the warnings do not say {unsaid:?}: {warnings}");
-                assert_eq!(s.project.version, loopcraft_project::VERSION, "{name}: saved again, the file is one of this version");
+                assert_eq!(s.project.version, s.project.format(), "{name}: saved again, the file is one of the format it is");
                 sound(&s).and_then(|()| sound_render(&s, &mut rng)).unwrap_or_else(|what| panic!("{name}: {what}"));
             }
             (opened, expected) => panic!("{name}: expected {expected:?}, got {opened:?}"),

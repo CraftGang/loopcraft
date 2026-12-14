@@ -260,8 +260,10 @@ you change it.
 - An Envelope Controller is not triggered by audio clips.
 - A saved mixer track state (`.loopmix`) and a copy of a track to another do not keep a Peak or
   Envelope Controller's links.
-- A project opened in a LoopCraft from before a controller drove several controls keeps only the
-  first control each controller drives.
+- A project in which a controller drives several controls is saved in a newer file format. A
+  LoopCraft from before then warns, when it opens such a project, that it leaves something out: it
+  keeps only the first control each controller drives. A project in which each controller drives
+  one control at most opens there whole.
 - Automating a Maximizer's look-ahead or its on/off switch moves its track out of time with the
   others while the automation plays. A Maximizer with look-ahead placed before a sidechained
   Compressor on the same track makes the compressor react early by the look-ahead.

@@ -421,14 +421,16 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
         let id = format!("{tag}.link");
         let resp = widgets::hit(app, ui, &id, row, Sense::click(), hint);
         widgets::button_face(&p, row, &resp, t::BUTTON(), false);
-        p.text(row.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, "LINK TO…", t::display(10.5), t::TEXT_DIM());
+        let label = p.text(row.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, "LINK TO…", t::display(10.5), t::TEXT_DIM());
         let names = link_names(&app.session, driven);
         let (what, color) = match names.as_slice() {
             _ if waiting => ("Move a knob or fader".to_string(), t::ACCENT()),
             [] => ("Nothing yet".to_string(), t::TEXT_DIM()),
-            names => (names.join(", "), t::TEXT()),
+            names => (link_summary(names), t::TEXT()),
         };
-        p.with_clip_rect(row).text(row.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, what, font(10.5), color);
+        // What it drives keeps clear of the label: a long name is cut short at its left.
+        let room = Rect::from_min_max(pos2(label.right() + 12.0, row.top()), row.max).intersect(row);
+        p.with_clip_rect(room).text(row.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, what, font(10.5), color);
         if resp.clicked() {
             app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "learn": !waiting}));
         }
@@ -1054,6 +1056,15 @@ impl LoopcraftApp {
     }
 }
 
+/// What the Link to… row says a controller drives ([`link_names`], one at least): the one, or how
+/// many; the row's menu names each.
+fn link_summary(names: &[String]) -> String {
+    match names {
+        [one] => one.clone(),
+        many => format!("{} controls", many.len()),
+    }
+}
+
 /// What a controller drives, each named so that it is told from the others: an effect's knob with
 /// its mixer track and slot (two filters' cutoffs are not one); and one that is named as another
 /// is with the number of its mixer track, or its row in the rack (tracks and channels may share a
@@ -1076,9 +1087,10 @@ fn link_names(session: &loopcraft_engine::Session, targets: &[Target]) -> Vec<St
         | Target::ChannelPitch { channel }
         | Target::ChannelParam { channel, .. }
         | Target::ChannelSetting { channel, .. } => project.channels.iter().position(|ch| ch.id == channel).map(|row| format!("row {}", row + 1)),
+        // A send by both its ends: two from one track may go to tracks of one name.
+        Target::SendLevel { insert, to } => Some(format!("track {insert} to track {to}")),
         Target::InsertVolume { insert }
         | Target::InsertPan { insert }
-        | Target::SendLevel { insert, .. }
         | Target::EffectMix { insert, .. }
         | Target::EffectEnabled { insert, .. }
         | Target::EffectParam { insert, .. } => Some(format!("track {insert}")),
@@ -1123,6 +1135,15 @@ mod tests {
         assert_eq!(names[2..], ["Bass volume (track 2)", "Bass volume (track 3)"]);
         let unique: std::collections::BTreeSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "{names:?}");
+        // Two sends of one track to tracks of one name: each by both its ends.
+        for to in [2, 3] {
+            s.execute("mixer.send", &json!({"insert": 4, "to": to, "level": 0.5})).unwrap();
+        }
+        let names = link_names(&s, &[Target::SendLevel { insert: 4, to: 2 }, Target::SendLevel { insert: 4, to: 3 }]);
+        assert_eq!(names, ["Insert 4 send to Bass (track 4 to track 2)", "Insert 4 send to Bass (track 4 to track 3)"]);
+        // The row says the one it drives, or how many; never a list that runs into its label.
+        assert_eq!(link_summary(&names[..1]), names[0]);
+        assert_eq!(link_summary(&names), "2 controls");
     }
 
     #[test]

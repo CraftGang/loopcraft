@@ -156,13 +156,30 @@ fn a_saved_project_is_one_this_version_wrote_and_opens_without_a_word() {
     let path = root().join("out/versioned.loopproj");
     run(&mut s, "file.save", json!({"path": path.to_string_lossy()}));
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], loopcraft_project::VERSION);
+    assert_eq!(saved["version"], loopcraft_project::VERSION_ONE_LINK);
     assert_eq!(run(&mut s, "file.open", json!({"path": path.to_string_lossy()}))["warnings"], json!([]));
+    // A controller that drives several targets makes it the newer format, which a build of the
+    // older warns of; one link a controller again, the older.
+    let saved_version = |s: &mut Session| {
+        run(s, "file.save", json!({"path": path.to_string_lossy()}));
+        serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["version"].clone()
+    };
+    run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "peak-controller"}));
+    for insert in [2, 3] {
+        run(&mut s, "mixer.linkEffect", json!({"insert": 1, "slot": 0, "target": {"type": "insert-volume", "insert": insert}}));
+    }
+    assert_eq!(saved_version(&mut s), loopcraft_project::VERSION);
+    assert_eq!(run(&mut s, "file.open", json!({"path": path.to_string_lossy()}))["warnings"], json!([]));
+    assert_eq!(s.project.mixer[1].effects[0].links.len(), 2);
+    run(&mut s, "mixer.linkEffect", json!({"insert": 1, "slot": 0, "clear": true, "link": 1}));
+    assert_eq!(saved_version(&mut s), loopcraft_project::VERSION_ONE_LINK);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(saved_version(&mut s), loopcraft_project::VERSION);
     // The recovery copy and a template are held to the same: what they needed repaired is said.
     let hostile = r#"{"version": 7, "tempo": 1e39, "channels": [{"id": 1, "insert": 900}]}"#;
     std::fs::create_dir_all(root().join("data/templates")).unwrap();
     std::fs::write(root().join("data/templates/Hostile.loopproj"), hostile).unwrap();
     run(&mut s, "file.newFromTemplate", json!({"template": "Hostile"}));
-    assert_eq!((s.project.tempo, s.project.channels[0].insert, s.project.version), (130.0, 0, loopcraft_project::VERSION));
+    assert_eq!((s.project.tempo, s.project.channels[0].insert, s.project.version), (130.0, 0, loopcraft_project::VERSION_ONE_LINK));
     sound(&s).unwrap();
 }

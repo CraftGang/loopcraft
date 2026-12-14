@@ -25,6 +25,7 @@ pub use plugins::{
 };
 pub use sanitise::{
     CLIP_GAIN_DB, MAX_ARRANGEMENTS, MAX_CHANNELS, MAX_DRIVEN, MAX_EFFECTS, MAX_INSERTS, MAX_LINKS, MAX_PATH, MAX_POINTS, MAX_TICK, MAX_TRACKS, VERSION,
+    VERSION_ONE_LINK,
 };
 pub use settings::{ARPS, ChannelSettings, DIVISIONS, Setting, division};
 
@@ -814,7 +815,8 @@ impl Arrangement {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Project {
-    /// The file format the project was written in ([`VERSION`]); 0 for a file from before it was kept.
+    /// The file format the project was written in ([`VERSION`]); 0 for a file from before it was
+    /// kept. Once loaded, the format it is written in ([`Project::format`]).
     #[serde(default)]
     pub version: u32,
     pub title: String,
@@ -862,7 +864,7 @@ impl Default for Project {
     /// The new-project template: a four-piece drum rack, one empty pattern.
     fn default() -> Self {
         let mut p = Project {
-            version: VERSION,
+            version: VERSION_ONE_LINK,
             title: String::new(),
             tempo: 130.0,
             swing: 0.0,
