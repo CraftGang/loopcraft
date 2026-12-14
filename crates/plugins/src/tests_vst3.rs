@@ -8,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use loopcraft_audio::hosted::{Note, Plugin as Played, Touch};
@@ -41,10 +41,14 @@ const BEND: ParamID = 100;
 const PRESSURE: ParamID = 101;
 
 thread_local! {
-    /// The parameter changes the mapped instrument was handed in its last block, queue by queue:
+    /// The parameter changes an instrument was handed in its last block, queue by queue:
     /// (parameter, its points). Each test plays on its own thread, so each sees its own.
     static HEARD: RefCell<Vec<(ParamID, Vec<(int32, f64)>)>> = const { RefCell::new(Vec::new()) };
 }
+
+/// The component and processor of the instrument with the broken controller were let go: its
+/// code was called again, outside the guard, after it crashed.
+static BROKEN_RELEASED: AtomicBool = AtomicBool::new(false);
 
 struct Stand {
     instrument: bool,
@@ -52,8 +56,7 @@ struct Stand {
     gain: Cell<f32>,
     /// It notes in [`RELEASED`] when it goes: the split stand-in's processor.
     noted: bool,
-    /// The controller class it names ([`MAPPING`] or [`BROKEN_MAPPING`]), if any; with one it
-    /// notes the changes it is handed in [`HEARD`].
+    /// The controller class it names ([`MAPPING`] or [`BROKEN_MAPPING`]), if any.
     mapped: Option<TUID>,
 }
 
@@ -67,6 +70,9 @@ impl Drop for Stand {
     fn drop(&mut self) {
         if self.noted {
             RELEASED.lock().unwrap().push("processor");
+        }
+        if self.mapped == Some(BROKEN_MAPPING) {
+            BROKEN_RELEASED.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -182,9 +188,7 @@ impl IAudioProcessorTrait for Stand {
                 }
                 return kResultOk;
             }
-            if self.mapped.is_some() {
-                HEARD.with(|heard| *heard.borrow_mut() = handed(data.inputParameterChanges));
-            }
+            HEARD.with(|heard| *heard.borrow_mut() = handed(data.inputParameterChanges));
             let events = ComRef::from_raw(data.inputEvents);
             let count = events.as_ref().map_or(0, |e| e.getEventCount());
             let mut next = 0;
@@ -565,6 +569,8 @@ fn an_instrument_whose_midi_mapping_crashes_does_not_load() {
     let made = load(Path::new("stand.vst3"), &hex(&BROKEN.map(|b| b as std::ffi::c_char)), &[], 48000.0, 512);
     let error = made.err().unwrap();
     assert!(error.contains("was stopped after"), "{error}");
+    // The crashed copy is left as it is: nothing lets go of what it holds outside the guard.
+    assert!(!BROKEN_RELEASED.load(Ordering::SeqCst));
 }
 
 #[test]
@@ -605,8 +611,11 @@ fn an_instrument_without_a_midi_mapping_plays_its_notes_and_is_not_handed_the_wh
         Note { at: 20, key: 0, vel: 0.8, touch: Touch::ChannelPressure },
         Note { at: 30, key: 60, vel: 0.0, touch: Touch::Key },
     ];
+    // Something to be replaced, so that an empty list is what the block handed it.
+    HEARD.with(|h| *h.borrow_mut() = vec![(0, Vec::new())]);
     synth.process(&notes, &mut l, &mut r);
     assert_eq!((l[9], l[10], l[29], l[30]), (0.0, 0.5, 0.5, 0.0));
+    assert_eq!(HEARD.with(|h| h.borrow().clone()), []);
 }
 
 #[test]

@@ -737,7 +737,15 @@ impl Instance {
             made.sync_controller();
         }
         made.set_up(rate, max_block, instrument)?;
-        (made.bend, made.pressure) = made.midi_mapping()?;
+        match made.midi_mapping() {
+            Ok(mapped) => (made.bend, made.pressure) = mapped,
+            Err(error) => {
+                // It crashed: letting go of what it holds would call its code again, outside the
+                // guard. It is left as it is, its bundle loaded, as a crashed copy is.
+                std::mem::forget(made);
+                return Err(error);
+            }
+        }
         Ok(made)
     }
 
