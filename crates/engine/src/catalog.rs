@@ -136,7 +136,6 @@ pub const CATALOG: &[(&str, &str)] = &[
 /// registry `loopcraft-cli` and the MCP server load. A [`LINKS`] entry is live for the menu but opens
 /// a web page, so it is not `yes`. An unmarked id is `unknown`; [`headless_errors`] rejects stale marks.
 pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
-    ("tools.stems", "no", "engine-gap", "stem separation could be an engine command"),
     ("help.index", "no", "os", "opens a web page in the browser"),
     ("help.tutorials", "no", "os", "opens a web page in the browser"),
     ("help.whatsNew", "no", "os", "opens a web page in the browser"),
@@ -229,7 +228,7 @@ mod tests {
     use super::*;
 
     /// The floor only ever rises: raise it whenever commands land.
-    const FLOOR: usize = 115;
+    const FLOOR: usize = 117;
 
     #[test]
     fn parity_never_drops() {

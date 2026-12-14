@@ -51,6 +51,8 @@ pub enum Stage {
     Writing,
     /// Working through files one by one.
     Processing,
+    /// Splitting audio into stems.
+    Separating,
 }
 
 impl fmt::Display for Stage {
@@ -60,6 +62,7 @@ impl fmt::Display for Stage {
             Stage::Encoding(format) => write!(f, "Encoding {}", json!(format).as_str().unwrap_or_default().to_uppercase()),
             Stage::Writing => f.write_str("Writing"),
             Stage::Processing => f.write_str("Processing"),
+            Stage::Separating => f.write_str("Separating"),
         }
     }
 }
@@ -102,11 +105,20 @@ impl Progress {
 }
 
 /// What a finished job hands back: the result of its command, and for a render that is not
-/// written by the job itself (a bounce, which the session places) the audio.
+/// written by the job itself (a bounce, which the session places) the audio, or for a stem
+/// separation the audio of each stem.
 #[derive(Debug, Default)]
 pub struct Output {
     pub value: Value,
     pub audio: Option<AudioBuffer>,
+    pub stems: Vec<AudioBuffer>,
+}
+
+impl Output {
+    /// Whether it holds audio for a command to place.
+    fn placeable(&self) -> bool {
+        self.audio.is_some() || !self.stems.is_empty()
+    }
 }
 
 /// One render of a job: the file it becomes and, for a stem, the channels that sound in it.
@@ -351,8 +363,8 @@ pub struct Jobs {
     pub finished: Vec<Finished>,
     /// How many have ended in all: a host that tells of each keeps count against it.
     pub ended: u64,
-    /// The audio of the job whose command is being run to place it.
-    ready: Option<(u64, AudioBuffer)>,
+    /// What the job whose command is being run to place its audio handed back.
+    ready: Option<(u64, Output)>,
     /// Jobs are advanced by [`Session::poll_jobs`] alone, a slice a call, also where there are
     /// threads: what a test or a scripted run wants, where a frame is the only clock.
     pub sliced: bool,
@@ -391,8 +403,8 @@ pub(crate) fn run<J: Job + 'static>(
     job: impl FnOnce(&Session) -> Result<J>,
 ) -> Result<Output> {
     if let Some(id) = p.get("job").and_then(Value::as_u64) {
-        let audio = s.jobs.ready.take_if(|(ready, _)| *ready == id).map(|(_, audio)| audio);
-        return Ok(Output { value: Value::Null, audio: Some(audio.ok_or_else(|| Error::BadParam(format!("job {id} has no audio waiting to be placed")))?) });
+        let out = s.jobs.ready.take_if(|(ready, _)| *ready == id).map(|(_, out)| out);
+        return out.ok_or_else(|| Error::BadParam(format!("job {id} has no audio waiting to be placed")));
     }
     let background = flag(p, "background") == Some(true);
     if background && s.jobs.running.len() >= MAX_JOBS {
@@ -422,7 +434,7 @@ pub(crate) fn run<J: Job + 'static>(
     let mut params = p.clone();
     params["job"] = json!(id);
     s.jobs.running.push(Running { id, label: label.clone(), then: then.map(|command| (command, params)), shared, local, thread });
-    Ok(Output { value: json!({"job": id, "label": label}), audio: None })
+    Ok(Output { value: json!({"job": id, "label": label}), ..Output::default() })
 }
 
 impl Session {
@@ -458,8 +470,8 @@ impl Session {
             let Some(at) = self.jobs.running.iter().position(|job| job.id == id) else { continue };
             let job = self.jobs.running.remove(at);
             let result = match (result, job.then) {
-                (Ok(Output { audio: Some(audio), .. }), Some((command, params))) => {
-                    self.jobs.ready = Some((id, audio));
+                (Ok(out), Some((command, params))) if out.placeable() => {
+                    self.jobs.ready = Some((id, out));
                     let placed = self.execute(command, &params);
                     self.jobs.ready = None;
                     placed

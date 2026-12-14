@@ -47,6 +47,7 @@ pub mod scope;
 pub mod scripts;
 mod slicer;
 pub mod songs;
+pub mod stems;
 pub mod steps;
 mod stretch;
 pub mod templates;
@@ -83,6 +84,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         steps::COMMANDS,
         prefs::COMMANDS,
         stretch::COMMANDS,
+        stems::COMMANDS,
         hosting::COMMANDS,
         slicer::COMMANDS,
         pads::COMMANDS,
@@ -381,6 +383,8 @@ pub struct Session {
     pub(crate) editing: audiochain::Editing,
     /// Performance mode: on or off, the launch quantisation, the clips' launch modes, the take.
     pub perform: perform::State,
+    /// What splits an audio clip into stems (`tools.stems`); `None` until a host installs one.
+    pub separator: Option<Arc<dyn stems::Separator>>,
 }
 
 impl Default for Session {
@@ -432,6 +436,7 @@ impl Session {
             jobs: jobs::Jobs::default(),
             editing: audiochain::Editing::default(),
             perform: perform::State::default(),
+            separator: None,
         };
         s.load_samples();
         s.sync();
