@@ -604,6 +604,15 @@ pub(crate) fn keeps_places(id: &str) -> bool {
     id.contains(".select") || ["transport.", "view.", "controller."].iter().any(|kind| id.starts_with(kind)) || PLAYED.contains(&id)
 }
 
+/// Whether the command `id`, which ran and answered `result`, may have relisted the rack or
+/// the patterns: every one but those that [`keeps_places`], and of those, cancelling a take that
+/// took something back. It steps the project back through its history to where the take began,
+/// which may put back another rack or pattern list (its answer says whether it did, whatever
+/// else happened in the same request, a render placed meanwhile included).
+pub(crate) fn relists(id: &str, result: &Value) -> bool {
+    !keeps_places(id) || (id == "transport.cancelRecording" && result["notes"] == true)
+}
+
 pub struct LoopcraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     updates: updates::Updates,
@@ -1059,18 +1068,10 @@ impl LoopcraftApp {
         }
     }
 
-    /// How many steps there are to redo: more after a command only when it stepped the project
-    /// back through its history.
-    pub(crate) fn redos(&self) -> usize {
-        self.session.history().1.len()
-    }
-
-    /// Counts the command `id`, which ran, in [`Self::relists`] unless it [`keeps_places`] and
-    /// took nothing back: one that steps the project back through its history (cancelling a take
-    /// does, to where the take began) may put back another rack or pattern list, whatever kind
-    /// it is. `redos` is [`Self::redos`] from before it ran.
-    pub(crate) fn count_relist(&mut self, id: &str, redos: usize) {
-        if !keeps_places(id) || self.redos() > redos {
+    /// Counts the command `id`, which ran and answered `result`, in [`Self::relists`] if it
+    /// [`relists`].
+    pub(crate) fn count_relist(&mut self, id: &str, result: &Value) {
+        if relists(id, result) {
             self.relists += 1;
         }
     }
@@ -1078,10 +1079,9 @@ impl LoopcraftApp {
     /// Runs a command; an error lands in the hint bar instead of interrupting the user.
     pub(crate) fn exec(&mut self, id: &str, params: Value) -> Option<Value> {
         self.notice.clear();
-        let redos = self.redos();
         match self.session.execute(id, &params) {
             Ok(v) => {
-                self.count_relist(id, redos);
+                self.count_relist(id, &v);
                 // What the command did but warns about (a file it could not read or play) is shown
                 // as an error would be: the command still did what it could.
                 let warned: Vec<&str> = v["warnings"].as_array().map_or(Vec::new(), |w| w.iter().filter_map(Value::as_str).collect());
@@ -3054,6 +3054,34 @@ mod tests {
         for id in ["file.recent", "file.open", "file.new", "pattern.remove", "channel.add", "channel.moveUp", "edit.undo", "channel.step", "record.import"] {
             assert!(!keeps_places(id), "{id}");
         }
+        // Cancelling a take relists only when it took the take back, by its own answer.
+        assert!(relists("transport.cancelRecording", &serde_json::json!({"notes": true})));
+        assert!(!relists("transport.cancelRecording", &serde_json::json!({"notes": false})));
+        assert!(!relists("transport.play", &serde_json::json!({"notes": true})));
+        assert!(relists("pattern.remove", &Value::Null));
+    }
+
+    /// Cancelling a take over the control channel closes the rack's Randomize dialog by what the
+    /// cancellation answers, though other history moved in the same request (here a step to
+    /// redo that a render placed meanwhile would have cleared): nothing is read of the history.
+    #[test]
+    fn a_take_cancelled_over_the_control_channel_counts_as_a_relist() {
+        let mut session = Session::default();
+        session.execute("channel.step", &serde_json::json!({"channel": 0, "step": 4})).unwrap();
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        session.execute("transport.record", &serde_json::json!({"on": true})).unwrap();
+        session.execute("transport.play", &serde_json::json!({})).unwrap();
+        for event in [serde_json::json!({"from": 0, "drag": "take"}), serde_json::json!({"key": 64, "start": 0, "drag": "take"})] {
+            session.execute("record.pass", &event).unwrap();
+        }
+        let mut app = LoopcraftApp::new(session);
+        let before = app.relists;
+        let answer = app.handle("engine.execute", &serde_json::json!({"command": "transport.cancelRecording"}));
+        assert_eq!(answer.map(|a| a["notes"].clone()), Ok(serde_json::json!(true)));
+        assert_eq!(app.relists, before + 1);
+        // Nothing left to take back: no relist.
+        let _ = app.handle("engine.execute", &serde_json::json!({"command": "transport.cancelRecording"}));
+        assert_eq!(app.relists, before + 1);
     }
 
     /// An input that "hears" a short ramp at this level, or cannot be opened; the take it writes.
