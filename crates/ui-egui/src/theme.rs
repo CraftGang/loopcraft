@@ -198,7 +198,11 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 /// Applies the active theme to egui's own widgets (menus, windows, scroll bars).
 pub fn install(ctx: &egui::Context) {
-    let mut v = if current() == Theme::Light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    // egui keeps a style for each of its light and dark themes and by default follows the
+    // system's: pin it to ours, or a system in the other mode shows egui's stock style instead.
+    let light = current() == Theme::Light;
+    ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
+    let mut v = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
     // The keyboard's place in a text field is ringed in the focus colour; on egui's other widgets
     // (menu entries) `focus` draws the ring, as around ours. A widget pressed with the mouse is
     // outlined as one under the pointer is: the focus colour is the keyboard's alone.
@@ -337,6 +341,33 @@ mod tests {
         assert_eq!((TEXT(), motion(0.1)), (Color32::WHITE, 0.0));
         set_sight(false, false);
         assert_eq!((TEXT(), motion(0.1)), (Color32::from_rgb(228, 233, 241), 0.1));
+    }
+
+    #[test]
+    fn menus_keep_the_theme_whatever_the_system_is_set_to() {
+        // egui keeps a dark and a light style and, unless told otherwise, picks the one the
+        // system is in: with the system in light mode and the theme dark, menus came up in egui's
+        // own light style, with dark lettering on the dark menu bar and the theme's light
+        // lettering on a light popup.
+        for theme in [Theme::Charcoal, Theme::Dark, Theme::Light] {
+            for system in [egui::Theme::Dark, egui::Theme::Light] {
+                set(theme);
+                let ctx = egui::Context::default();
+                install(&ctx);
+                let input = egui::RawInput { system_theme: Some(system), ..Default::default() };
+                let mut seen = None;
+                ctx.run_ui(input, |ui| seen = Some(ui.visuals().clone())).textures_delta.clear();
+                let Some(v) = seen else { panic!("no pass ran") };
+                let lettering = v.override_text_color.unwrap_or_else(|| v.text_color());
+                let pair = |c: Color32| (c.r(), c.g(), c.b());
+                for (on, ground) in [("menus", v.window_fill), ("the menu bar", v.panel_fill)] {
+                    let got = contrast(pair(lettering), pair(ground));
+                    assert!(got >= 7.0, "{theme:?} with the system {system:?}: lettering on {on} has a contrast of {got:.1}");
+                }
+                assert_eq!((v.window_fill, lettering), (WINDOW_TITLE(), TEXT()), "{theme:?} with the system {system:?}");
+            }
+        }
+        set(Theme::Charcoal);
     }
 
     #[test]
