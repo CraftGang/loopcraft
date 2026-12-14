@@ -39,8 +39,10 @@ recording was checked against a scripted clock; what needs a device was not.
   - The pedal and the wheel can be [linked to a parameter](automation.md#midi-controller-links)
     instead: while **Remote control** is on, a linked one moves its parameter and no longer holds or
     bends the notes. Taking over, it lets go of the keys the pedal held and of the bend.
-  - **Aftertouch**: channel and key pressure go to a plugin instrument (CLAP; key pressure only for
-    VST3). The built-in instruments do not answer to it.
+  - **Aftertouch**: channel and key pressure go to a plugin instrument. The built-in instruments do
+    not answer to it.
+  - A VST3 instrument is handed the wheel and channel pressure as the parameters it names for them
+    (its MIDI mapping); one that names none is not handed them, and plays its notes as before.
 
 ## Step entry
 
@@ -192,5 +194,6 @@ It listens on the MIDI inputs switched on in the settings.
 - MIDI notes, the pedal, the wheel and pressure are taken once a screen frame, so they can sound up
   to a frame late. Controller knobs, and a linked pedal or wheel, are handled by
   [controller links](automation.md#midi-controller-links).
-- A VST3 instrument is not handed channel pressure or the pitch wheel.
+- A VST3 instrument without a MIDI mapping for them is not handed channel pressure or the pitch
+  wheel. A block hands a parameter at most 16 points; past that the last one takes the newest value.
 - MIDI output is timed by the screen frame, not the sample.
