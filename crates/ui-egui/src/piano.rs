@@ -1058,19 +1058,29 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // A drag of the delete tool, or of the right button with any tool, deletes every note the
     // pointer's path crosses until the button is let go: one undo step.
     let deleting = tool == Tool::Delete && !ctrl;
-    let button = if widgets::Sweep::pressed_on(ui, &resp, PointerButton::Secondary) {
-        Some(PointerButton::Secondary)
-    } else {
-        (deleting && widgets::Sweep::pressed_on(ui, &resp, PointerButton::Primary)).then_some(PointerButton::Primary)
-    };
-    if let Some(button) = button.filter(|_| !ctrl && !resp.context_menu_opened()) {
+    let pressed = |button| widgets::Sweep::pressed_on(ui, &resp, button).map(|at| (button, at));
+    let button = pressed(PointerButton::Secondary).or_else(|| pressed(PointerButton::Primary).filter(|_| deleting));
+    if let Some((button, at)) = button.filter(|_| !ctrl && !resp.context_menu_opened()) {
         // A gesture of its own from the press on, before any drag is seen.
         app.gesture += 1;
         let key = app.drag_key("erase");
-        app.piano.sweep.press(ui, button, key);
+        app.piano.sweep.press(ui, button, at, key);
     }
+    // The sweep takes the notes its path crossed this frame where the grid shows them, before any
+    // click is acted on: a click its release makes was the sweep, and does nothing more.
+    let mut swept_off = false;
+    if let Some(swept) = app.piano.sweep.take(ui) {
+        swept_off = swept.done;
+        let crossed = |n: &Note| swept.path.iter().any(|stretch| widgets::crosses(*stretch, note_rect(n).intersect(grid)));
+        let gone: Vec<usize> = notes.iter().enumerate().filter(|(_, n)| crossed(n)).map(|(i, _)| i).collect();
+        if !gone.is_empty() {
+            app.piano.selected.clear();
+            app.exec("note.removeMany", json!({"channel": channel, "indexes": gone, "drag": swept.key}));
+        }
+    }
+    let (clicked, right_clicked) = (resp.clicked() && !swept_off, resp.secondary_clicked() && !swept_off);
     // The pointer is the tool in hand; the delete tool while a sweep lasts.
-    if let Some(pos) = ui.input(|i| i.pointer.latest_pos()).filter(|_| app.piano.sweep.at().is_some()) {
+    if let Some(pos) = app.piano.sweep.at() {
         widgets::tool_cursor(ui, pos, Tool::Delete);
     } else if let Some(pos) = resp.hover_pos() {
         if ghost_at(pos).is_some() {
@@ -1091,7 +1101,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     // A click that closes the menu does nothing else.
     let menu_open = resp.context_menu_opened();
-    let primary_press = !menu_open && (resp.drag_started_by(PointerButton::Primary) || resp.clicked());
+    let primary_press = !menu_open && (resp.drag_started_by(PointerButton::Primary) || clicked);
     let pressed_at = origin.or(resp.interact_pointer_pos()).filter(|_| primary_press);
     let key = app.drag_key("note");
     if let Some(origin) = pressed_at {
@@ -1100,7 +1110,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // click of a double-click on empty space drew the note the second lands on: that one is not
         // asked about.
         let twice = std::mem::replace(&mut app.piano.on_note, on_note.is_some()) && resp.double_clicked();
-        let asked = !ctrl && !shift && (twice || alt && resp.clicked());
+        let asked = !ctrl && !shift && (twice || alt && clicked);
         match (tool, on_note) {
             _ if ctrl => {
                 if resp.drag_started() {
@@ -1171,18 +1181,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
         }
     }
-    if let Some((i, _)) = pressed_at.filter(|_| deleting && resp.clicked()).and_then(note_at) {
+    if let Some((i, _)) = pressed_at.filter(|_| deleting && clicked).and_then(note_at) {
         app.piano.selected.clear();
         app.exec("note.remove", json!({"channel": channel, "index": i}));
-    }
-    // The sweep takes the notes its path crossed this frame where the grid shows them.
-    if let Some((path, key)) = app.piano.sweep.take(ui) {
-        let crossed = |n: &Note| path.iter().any(|stretch| widgets::crosses(*stretch, note_rect(n).intersect(grid)));
-        let gone: Vec<usize> = notes.iter().enumerate().filter(|(_, n)| crossed(n)).map(|(i, _)| i).collect();
-        if !gone.is_empty() {
-            app.piano.selected.clear();
-            app.exec("note.removeMany", json!({"channel": channel, "indexes": gone, "drag": key}));
-        }
     }
     // The note that sounds while the pointer is held, and how hard: a note's own velocity.
     let mut held_note = None;
@@ -1256,7 +1257,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if resp.drag_stopped() {
         app.piano.drag = None;
     }
-    let on_note = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked()).and_then(note_at).map(|(i, _)| i);
+    let on_note = resp.interact_pointer_pos().filter(|_| right_clicked).and_then(note_at).map(|(i, _)| i);
     if let Some(i) = on_note {
         // Right-clicking one of several selected notes deletes them all.
         let group = app.piano.group(i);
@@ -1265,9 +1266,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     // Note tools: a right-click on empty space opens them too.
-    let open = if resp.secondary_clicked() {
+    let open = if right_clicked {
         Some(egui::SetOpenCommand::Bool(on_note.is_none()))
-    } else if resp.clicked() {
+    } else if clicked || swept_off {
         Some(egui::SetOpenCommand::Bool(false))
     } else {
         None
@@ -1616,6 +1617,31 @@ mod tests {
         h.run_steps(2);
         assert_eq!(notes(&h), [(115, 20, 62)]);
         h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h).len(), 3);
+
+        // Pressed, moved and let go all in one frame: a sweep all the same.
+        frame(&mut h, vec![egui::Event::PointerMoved(start), right(start, true), at(260.0, 60), egui::Event::PointerMoved(end), right(end, false)]);
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(115, 20, 62)]);
+        h.state_mut().exec("edit.undo", json!({}));
+
+        // Let go on a note, further than a click may go and with no move before: that is the
+        // sweep's, not a right-click on the note as well (which would take a note that moved into
+        // the deleted ones' places).
+        for (start, key) in [(600, 66), (700, 66)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 48}));
+        }
+        h.run_steps(2);
+        let on_short = cell(&h, 355.0, 60);
+        press(&mut h);
+        frame(&mut h, vec![right(on_short, false)]);
+        h.run_steps(2);
+        let mut left = notes(&h);
+        left.sort_unstable();
+        assert_eq!(left, [(115, 20, 62), (600, 48, 66), (700, 48, 66)]);
+        for _ in 0..3 {
+            h.state_mut().exec("edit.undo", json!({}));
+        }
         assert_eq!(notes(&h).len(), 3);
 
         // Escape calls the sweep off: what the pointer crosses after it, with the button still held, stays.

@@ -144,6 +144,30 @@ fn a_right_button_drag_deletes_every_clip_it_crosses_in_one_undo_step() {
     rig.frames(3);
     assert_eq!((clips(&rig).len(), history(&rig)), (6, before), "{}", rig.app().status);
 
+    // Pressed, moved and let go all in one frame: a sweep all the same.
+    let all_but_lone = [(0, 0), (0, 384), (0, 768), (2, 0), (3, 192)];
+    rig.h.input_mut().events.extend([
+        egui::Event::PointerMoved(from),
+        right(from, true),
+        egui::Event::PointerMoved(lone.center()),
+        egui::Event::PointerMoved(to),
+        right(to, false),
+    ]);
+    rig.frames(3);
+    assert_eq!(clips(&rig), all_but_lone, "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+
+    // Let go on the clip, further than a click may go and with no move before: that is the
+    // sweep's, not a right-click on the clip as well (which would take the clip that moved into
+    // its place).
+    rig.h.input_mut().events.extend([egui::Event::PointerMoved(from), right(from, true)]);
+    rig.h.step();
+    rig.h.input_mut().events.push(right(lone.center(), false));
+    rig.frames(3);
+    assert_eq!(clips(&rig), all_but_lone, "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig).len(), 6);
+
     // A right-click on a clip still deletes it alone.
     rig.click_at(rig.rect("playlist.clip3").center(), json!({"button": "secondary"}));
     assert_eq!(clips(&rig).len(), 5);

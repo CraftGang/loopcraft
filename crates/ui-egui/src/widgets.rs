@@ -695,19 +695,37 @@ enum Outcome {
     CalledOff,
 }
 
+/// What a sweep crossed in a frame: [`Sweep::take`].
+pub struct Swept {
+    /// The stretches of the pointer's path, in order.
+    pub path: Vec<(Pos2, Pos2)>,
+    /// The undo key of the whole gesture.
+    pub key: String,
+    /// The button was let go this frame: what egui may call a click of it was this sweep.
+    pub done: bool,
+}
+
 impl Sweep {
-    /// Whether `button` went down on the control of `resp` this frame.
-    pub fn pressed_on(ui: &Ui, resp: &Response, button: egui::PointerButton) -> bool {
-        resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.button_pressed(button))
+    /// Where `button` went down this frame on the control of `resp`: the control has the press, or
+    /// (pressed and let go within the frame, when egui has forgotten the press by the frame's end)
+    /// the press was inside it with nothing of another layer over it.
+    pub fn pressed_on(ui: &Ui, resp: &Response, button: egui::PointerButton) -> Option<Pos2> {
+        let (at, down) = ui.input(|i| {
+            let at = i.raw.events.iter().find_map(|e| match e {
+                egui::Event::PointerButton { pos, button: which, pressed: true, .. } if *which == button => Some(*pos),
+                _ => None,
+            });
+            (at, i.pointer.button_down(button))
+        });
+        let at = at?;
+        let inside = || resp.interact_rect.contains(at) && ui.ctx().layer_id_at(at) == Some(resp.layer_id);
+        (resp.is_pointer_button_down_on() || !down && inside()).then_some(at)
     }
 
-    /// Takes hold of this frame's press of `button`; everything it sweeps is undone as one under `key`.
-    pub fn press(&mut self, ui: &Ui, button: egui::PointerButton, key: String) {
-        let pressed = |e: &egui::Event| matches!(e, egui::Event::PointerButton { button: which, pressed: true, .. } if *which == button);
-        let at = ui.input(|i| Some((i.pointer.press_origin()?, i.pointer.press_start_time()?, i.raw.events.iter().any(pressed))));
-        if let Some((origin, since, before_press)) = at {
-            self.held = Some(Held { button, key, origin, since, at: origin, path: Vec::new(), drag: false, before_press });
-        }
+    /// Takes hold of this frame's press of `button` at `origin`; everything it sweeps is undone as one under `key`.
+    pub fn press(&mut self, ui: &Ui, button: egui::PointerButton, origin: Pos2, key: String) {
+        let since = ui.input(|i| i.pointer.press_start_time().unwrap_or(i.time));
+        self.held = Some(Held { button, key, origin, since, at: origin, path: Vec::new(), drag: false, before_press: true });
     }
 
     /// Where the pointer is, while the press held is a drag.
@@ -716,9 +734,10 @@ impl Sweep {
     }
 
     /// The stretches of the pointer's path not yet handed out, in order through every sample up to
-    /// where the button was let go, once the press is a drag (from the press on), and the
-    /// gesture's undo key. Letting go or Escape ends the sweep. `None` while nothing is to be swept.
-    pub fn take(&mut self, ui: &Ui) -> Option<(Vec<(Pos2, Pos2)>, String)> {
+    /// where the button was let go, once the press is a drag (from the press on). Letting go or
+    /// Escape ends the sweep. `None` while nothing is to be swept. Call once a frame, before the
+    /// clicks of the controls the sweep began on are acted on (see [`Swept::done`]).
+    pub fn take(&mut self, ui: &Ui) -> Option<Swept> {
         let mut held = self.held.take()?;
         let (reach, wait) = ui.ctx().options(|o| (o.input_options.max_click_dist, o.input_options.max_click_duration));
         let step = |held: &mut Held, to: Pos2| {
@@ -745,7 +764,8 @@ impl Sweep {
             // Let go where no event said so (the pointer left the window, say).
             if i.pointer.button_down(held.button) { Outcome::Held } else { Outcome::LetGo }
         });
-        let swept = (held.drag && !held.path.is_empty()).then(|| (std::mem::take(&mut held.path), held.key.clone()));
+        let done = matches!(outcome, Outcome::LetGo);
+        let swept = (held.drag && !held.path.is_empty()).then(|| Swept { path: std::mem::take(&mut held.path), key: held.key.clone(), done });
         if matches!(outcome, Outcome::Held) {
             self.held = Some(held);
         }
