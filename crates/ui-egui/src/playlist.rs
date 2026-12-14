@@ -1085,19 +1085,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         g.rect_stroke(at, 2.0, Stroke::new(2.0, t::FOCUS()), StrokeKind::Inside);
         widgets::access(app, ui, resp.id, |node| node.set_value(format!("track {}, {}", track + 1, focus::beat_place(tick, project.beat_ticks(), bar))));
     }
-    let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| shown(c) && clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
-    // An automation clip is drawn in, not moved about: under the pencil the hint says how.
-    if tool == Tool::Draw && resp.hover_pos().and_then(clip_at).is_some_and(|(.., clip)| matches!(clip.source, ClipSource::Automation { .. })) {
-        app.hint = "Automation clip: click to add a point, drag a point, drag the middle of a stretch to bend it. Right-click a point for its menu; double-click opens the curve's editor".into();
-    }
-    // Picking a clip picks the group it is in.
-    let with_group = |clips: Vec<usize>| loopcraft_engine::workspace::grouped(&project, clips);
-    // What of an automation curve is under a position: (clip, automation clip, the point or handle).
-    let point_at = |pos: Pos2| {
-        let (i, cr, c) = clip_at(pos)?;
-        let ClipSource::Automation { index } = c.source else { return None };
-        Some((i, index, autocurve::hit(&curve_of(c, cr), project.automation.get(index)?, pos)?))
-    };
     // A click that closes the menu does nothing else.
     let menu_open = resp.context_menu_opened();
     // The delete tool's drag, and a right-button drag with any tool (Alt+right-click is the clip
@@ -1117,19 +1104,41 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let key = app.drag_key("erase");
         app.playlist.sweep.press(ui, button, at, key);
     }
-    let mut swept_off = false;
+    let (mut swept_off, mut took) = (Vec::new(), false);
     for swept in app.playlist.sweep.take(ui) {
-        swept_off |= swept.done;
+        if swept.done {
+            swept_off.push(swept.button);
+        }
         // Only where the grid shows a clip: not behind the track headers, nor under a window over
-        // the playlist, nor under a later clip drawn over it.
-        let rects: Vec<Rect> = project.clips.iter().map(|c| if shown(c) { clip_rect(c).intersect(grid) } else { Rect::NOTHING }).collect();
+        // the playlist, nor under a later clip drawn over it. Each sweep goes by the clips as the
+        // one before it in the frame left them.
+        let now = app.session.project.clone();
+        let rects: Vec<Rect> = now.clips.iter().map(|c| if shown(c) { clip_rect(c).intersect(grid) } else { Rect::NOTHING }).collect();
         let gone = widgets::swept_over(ui.ctx(), resp.layer_id, &swept.path, &rects);
         if !gone.is_empty() {
+            took = true;
             app.playlist.selected.clear();
             app.exec("playlist.removeClips", json!({"clips": gone, "drag": swept.key}));
         }
     }
-    let (clicked, right_clicked) = (resp.clicked() && !swept_off, resp.secondary_clicked() && !swept_off);
+    let clicked = resp.clicked() && !swept_off.contains(&PointerButton::Primary);
+    let right_clicked = resp.secondary_clicked() && !swept_off.contains(&PointerButton::Secondary);
+    let swept_off = !swept_off.is_empty();
+    // A click after a sweep in the same frame goes by the clips the sweep left.
+    let project = if took { app.session.project.clone() } else { project.clone() };
+    let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| shown(c) && clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
+    // An automation clip is drawn in, not moved about: under the pencil the hint says how.
+    if tool == Tool::Draw && resp.hover_pos().and_then(clip_at).is_some_and(|(.., clip)| matches!(clip.source, ClipSource::Automation { .. })) {
+        app.hint = "Automation clip: click to add a point, drag a point, drag the middle of a stretch to bend it. Right-click a point for its menu; double-click opens the curve's editor".into();
+    }
+    // Picking a clip picks the group it is in.
+    let with_group = |clips: Vec<usize>| loopcraft_engine::workspace::grouped(&project, clips);
+    // What of an automation curve is under a position: (clip, automation clip, the point or handle).
+    let point_at = |pos: Pos2| {
+        let (i, cr, c) = clip_at(pos)?;
+        let ClipSource::Automation { index } = c.source else { return None };
+        Some((i, index, autocurve::hit(&curve_of(c, cr), project.automation.get(index)?, pos)?))
+    };
     let key = app.drag_key("clip");
     let pressed_at = ui.input(|i| i.pointer.press_origin()).filter(|_| !menu_open && resp.drag_started_by(PointerButton::Primary));
     if let Some(origin) = pressed_at {

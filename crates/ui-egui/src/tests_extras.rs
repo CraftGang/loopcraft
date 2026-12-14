@@ -231,6 +231,50 @@ fn a_right_button_drag_takes_the_clip_on_top_and_escape_leaves_the_release_no_cl
     }
     rig.frames(3);
     assert_eq!(clips(&rig).len(), 2, "{}", rig.app().status);
+    rig.h.state_mut().playlist.selected.clear();
+
+    // Three clips along the second track.
+    for start in [768, 1536, 2304] {
+        rig.run("playlist.addClip", json!({"track": 1, "start": start}));
+    }
+    let all = [(0, 0), (0, 64), (1, 768), (1, 1536), (1, 2304)];
+    let (a, b, c) = (rig.rect("playlist.clip2"), rig.rect("playlist.clip3"), rig.rect("playlist.clip4"));
+    let frames = |rig: &mut Rig, frames: Vec<Vec<egui::Event>>| {
+        for events in frames {
+            rig.h.input_mut().events.extend(events);
+            rig.h.step();
+        }
+        rig.frames(3);
+    };
+    let moved = egui::Event::PointerMoved;
+    let history = |rig: &Rig| rig.app().session.history().0.len();
+    // One sweep let go and the next pressed and moved in the same frame: each takes the clip it
+    // crosses (not the one the second's place passes to), an undo step each.
+    let before = history(&rig);
+    let (start, next) = (a.left_center() - vec2(20.0, 0.0), b.left_center() - vec2(20.0, 0.0));
+    frames(
+        &mut rig,
+        vec![
+            vec![moved(start), right(start, true)],
+            vec![moved(a.center()), right(a.center(), false), moved(next), right(next, true), moved(b.center())],
+            vec![right(b.center(), false)],
+        ],
+    );
+    assert_eq!((clips(&rig), history(&rig)), (vec![(0, 0), (0, 64), (1, 2304)], before + 2), "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig), [(0, 0), (0, 64), (1, 1536), (1, 2304)]);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig), all);
+
+    // A sweep let go and a right-click on another clip in the same frame: both take their clip.
+    frames(
+        &mut rig,
+        vec![
+            vec![moved(start), right(start, true)],
+            vec![moved(a.center()), right(a.center(), false), moved(c.center()), right(c.center(), true), right(c.center(), false)],
+        ],
+    );
+    assert_eq!(clips(&rig), [(0, 0), (0, 64), (1, 1536)], "{}", rig.app().status);
 }
 
 #[test]

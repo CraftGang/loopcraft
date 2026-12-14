@@ -702,9 +702,11 @@ pub struct Swept {
     pub path: Vec<(Pos2, Pos2)>,
     /// The undo key of the whole gesture.
     pub key: String,
-    /// The button was let go this frame after a drag or Escape: what egui may call a click of it
-    /// was this sweep.
+    /// The button was let go this frame after a drag or Escape, and not pressed and let go again
+    /// after: what egui may call a click of it was this sweep.
     pub done: bool,
+    /// The button it sweeps with.
+    pub button: egui::PointerButton,
 }
 
 impl Sweep {
@@ -731,9 +733,10 @@ impl Sweep {
         }
     }
 
-    /// Where the pointer is, while the press held is a drag Escape has not called off.
+    /// Where the pointer is, while the press held is a drag Escape has not called off and the
+    /// pointer is in the window.
     pub fn at(&self) -> Option<Pos2> {
-        self.held.as_ref().filter(|held| held.drag && !held.off).map(|held| held.at)
+        self.held.as_ref().filter(|held| held.drag && !held.off && !held.lost).map(|held| held.at)
     }
 
     /// For each sweep this frame (the one held from before through its release, then one pressed
@@ -766,28 +769,38 @@ fn follow(ui: &Ui, mut held: Held, keep: &mut Option<Held>) -> Option<Swept> {
         held.at = to;
         held.drag |= to.distance(held.origin) > reach;
     };
-    let let_go = ui.input(|i| {
-        for event in &i.raw.events {
+    let ours = held.button;
+    let released = |event: &egui::Event| matches!(event, egui::Event::PointerButton { button, pressed: false, .. } if *button == ours);
+    // Let go, and whether the button was pressed and let go again after it in the frame.
+    let (let_go, again) = ui.input(|i| {
+        for (k, event) in i.raw.events.iter().enumerate() {
             match event {
                 egui::Event::PointerButton { button, pressed: true, .. } if held.before_press && *button == held.button => held.before_press = false,
                 _ if held.before_press => {}
                 egui::Event::PointerMoved(to) => step(&mut held, *to),
                 egui::Event::PointerGone => held.lost = true,
-                egui::Event::PointerButton { pos, button, pressed: false, .. } if *button == held.button => {
+                egui::Event::PointerButton { pos, pressed: false, .. } if released(event) => {
                     step(&mut held, *pos);
-                    return true;
+                    return (true, i.raw.events.iter().skip(k + 1).any(released));
                 }
-                egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } => held.off = true,
+                egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } => {
+                    // What it had not yet swept, before it was a drag, it never will.
+                    if !held.drag {
+                        held.path.clear();
+                    }
+                    held.off = true;
+                }
                 _ => {}
             }
         }
         held.drag |= i.time - held.since > wait;
         // Let go where no event said so (the pointer left the window, say).
-        !i.pointer.button_down(held.button)
+        (!i.pointer.button_down(held.button), false)
     });
-    let done = let_go && (held.drag || held.off);
+    // A click of the button after it in the frame is that click's own.
+    let done = let_go && (held.drag || held.off) && !again;
     let path = if held.drag { std::mem::take(&mut held.path) } else { Vec::new() };
-    let swept = (done || !path.is_empty()).then(|| Swept { path, key: held.key.clone(), done });
+    let swept = (done || !path.is_empty()).then(|| Swept { path, key: held.key.clone(), done, button: held.button });
     if !let_go {
         *keep = Some(held);
     }

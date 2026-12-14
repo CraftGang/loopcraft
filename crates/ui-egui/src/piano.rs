@@ -1050,9 +1050,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let beat = project.beat_ticks();
         widgets::access(app, ui, resp.id, |node| node.set_value(cursor_value(app, (tick, pitch), beat, bar)));
     }
-    let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));
-    // A ghost note that can be grabbed: unlocked, and with none of this channel's notes over it.
-    let ghost_at = |pos: Pos2| ghosts.iter().rev().find(|(_, n)| !set.ghost_lock && note_at(pos).is_none() && note_rect(n).contains(pos)).map(|(i, _)| *i);
     let stamping = tool == Tool::Draw && !set.stamp.is_empty();
     let run_scale = highlighted.map_or("major", |(name, _)| name);
     // A drag of the delete tool, or of the right button with any tool, deletes every note the
@@ -1068,18 +1065,32 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     // The sweep takes the notes its path crossed this frame where the grid shows them, before any
     // click is acted on: a click its release makes was the sweep, and does nothing more.
-    // Where notes overlap, the one on top is the one crossed.
-    let mut swept_off = false;
+    // Where notes overlap, the one on top is the one crossed. Each sweep goes by the notes as the
+    // one before it in the frame left them.
+    let (mut swept_off, mut took) = (Vec::new(), false);
     for swept in app.piano.sweep.take(ui) {
-        swept_off |= swept.done;
-        let rects: Vec<Rect> = notes.iter().map(|n| note_rect(n).intersect(grid)).collect();
+        if swept.done {
+            swept_off.push(swept.button);
+        }
+        let now = app.session.project.clone();
+        let rects: Vec<Rect> =
+            now.patterns.get(pattern).and_then(|pat| pat.notes.get(&ch.id)).into_iter().flatten().map(|n| note_rect(n).intersect(grid)).collect();
         let gone = widgets::swept_over(ui.ctx(), resp.layer_id, &swept.path, &rects);
         if !gone.is_empty() {
+            took = true;
             app.piano.selected.clear();
             app.exec("note.removeMany", json!({"channel": channel, "indexes": gone, "drag": swept.key}));
         }
     }
-    let (clicked, right_clicked) = (resp.clicked() && !swept_off, resp.secondary_clicked() && !swept_off);
+    let clicked = resp.clicked() && !swept_off.contains(&PointerButton::Primary);
+    let right_clicked = resp.secondary_clicked() && !swept_off.contains(&PointerButton::Secondary);
+    let swept_off = !swept_off.is_empty();
+    // A click after a sweep in the same frame goes by the notes the sweep left.
+    let now = app.session.project.clone();
+    let notes: &Vec<Note> = if took { now.patterns.get(pattern).and_then(|pat| pat.notes.get(&ch.id)).unwrap_or(&no_notes) } else { notes };
+    let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));
+    // A ghost note that can be grabbed: unlocked, and with none of this channel's notes over it.
+    let ghost_at = |pos: Pos2| ghosts.iter().rev().find(|(_, n)| !set.ghost_lock && note_at(pos).is_none() && note_rect(n).contains(pos)).map(|(i, _)| *i);
     // The pointer is the tool in hand; the delete tool while a sweep lasts.
     if let Some(pos) = app.piano.sweep.at() {
         widgets::tool_cursor(ui, pos, Tool::Delete);
@@ -1682,11 +1693,12 @@ mod tests {
     fn a_sweep_takes_the_note_on_top_and_only_the_path_its_own_press_and_the_pointer_saw() {
         let mut h = harness();
         // The second note on C lies over the end of the first.
-        for (start, key, len) in [(0, 60, 192), (96, 60, 192), (300, 62, 48), (500, 60, 48)] {
+        let all = [(0, 192, 60), (96, 192, 60), (300, 48, 62), (500, 48, 60), (700, 48, 60)];
+        for (start, len, key) in all {
             h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": len}));
         }
         h.run_steps(2);
-        assert_eq!(notes(&h), [(0, 192, 60), (96, 192, 60), (300, 48, 62), (500, 48, 60)]);
+        assert_eq!(notes(&h), all);
         let frame = |h: &mut Harness<'_, LoopcraftApp>, events: Vec<egui::Event>| {
             h.input_mut().events.extend(events);
             h.step();
@@ -1699,7 +1711,7 @@ mod tests {
         // movement over it would take it.)
         let (from, to) = (cell(&h, 100.0, 60), cell(&h, 188.0, 60));
         drag_with(&mut h, from, to, PointerButton::Secondary, 1);
-        assert_eq!(notes(&h), [(0, 192, 60), (300, 48, 62), (500, 48, 60)]);
+        assert_eq!(notes(&h), [(0, 192, 60), (300, 48, 62), (500, 48, 60), (700, 48, 60)]);
         h.state_mut().exec("edit.undo", json!({}));
 
         // Pressed on a selected note and called off by Escape before it is a drag: letting go
@@ -1709,38 +1721,65 @@ mod tests {
         let on = cell(&h, 310.0, 62);
         let escape = egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         frame(&mut h, vec![moved(on), right(on, true)]);
-        frame(&mut h, vec![escape]);
+        frame(&mut h, vec![escape.clone()]);
         frame(&mut h, vec![right(on, false)]);
         h.run_steps(2);
-        assert_eq!(notes(&h).len(), 4);
+        assert_eq!(notes(&h), all);
         h.state_mut().piano.selected.clear();
 
-        // One sweep let go and the next pressed in the same frame: the first takes what its last
-        // stretch crosses (the note on D), the second is an undo step of its own.
+        // Pressed beside the note on D and drifted onto it, not as far as a drag, then called off:
+        // going on to a drag after that takes nothing, not even what it drifted over before.
         let before = h.state().session.history().0.len();
+        let (beside, onto, far) = (cell(&h, 297.0, 62), cell(&h, 301.0, 62), cell(&h, 380.0, 62));
+        frame(&mut h, vec![moved(beside), right(beside, true)]);
+        frame(&mut h, vec![moved(onto)]);
+        frame(&mut h, vec![escape]);
+        frame(&mut h, vec![moved(far)]);
+        frame(&mut h, vec![right(far, false)]);
+        h.run_steps(2);
+        assert_eq!((notes(&h), h.state().session.history().0.len()), (all.to_vec(), before));
+
+        // One sweep let go and the next pressed and moved in the same frame: the first takes what
+        // its last stretch crosses (the note on D), the second the note it crosses, not the one
+        // that note's place passes to; each is an undo step of its own.
         let (start, end) = (cell(&h, 280.0, 62), cell(&h, 360.0, 62));
         let (next, last) = (cell(&h, 480.0, 60), cell(&h, 560.0, 60));
         frame(&mut h, vec![moved(start), right(start, true)]);
-        frame(&mut h, vec![moved(end), right(end, false), moved(next), right(next, true)]);
-        frame(&mut h, vec![moved(last), right(last, false)]);
+        frame(&mut h, vec![moved(end), right(end, false), moved(next), right(next, true), moved(last)]);
+        frame(&mut h, vec![right(last, false)]);
         h.run_steps(2);
-        assert_eq!(notes(&h), [(0, 192, 60), (96, 192, 60)]);
+        assert_eq!(notes(&h), [(0, 192, 60), (96, 192, 60), (700, 48, 60)]);
         assert_eq!(h.state().session.history().0.len(), before + 2);
         h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), [(0, 192, 60), (96, 192, 60), (500, 48, 60), (700, 48, 60)]);
         h.state_mut().exec("edit.undo", json!({}));
-        assert_eq!(notes(&h).len(), 4);
+        assert_eq!(notes(&h), all);
+
+        // A sweep let go and a right-click on another note in the same frame: the sweep takes the
+        // note on D, the right-click the note it is on.
+        let on_last = cell(&h, 720.0, 60);
+        frame(&mut h, vec![moved(start), right(start, true)]);
+        frame(&mut h, vec![moved(end), right(end, false), moved(on_last), right(on_last, true), right(on_last, false)]);
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(0, 192, 60), (96, 192, 60), (500, 48, 60)]);
+        h.state_mut().exec("edit.undo", json!({}));
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), all);
 
         // Out of the window with the button held and back elsewhere: what lies between where the
-        // pointer left and where it came back stays.
+        // pointer left and where it came back stays, and the delete cursor is gone while it is out.
         let before = h.state().session.history().0.len();
         let (start, left_at, back, end) = (cell(&h, 620.0, 60), cell(&h, 600.0, 60), cell(&h, 450.0, 60), cell(&h, 440.0, 60));
         frame(&mut h, vec![moved(start), right(start, true)]);
         frame(&mut h, vec![moved(left_at)]);
+        assert_eq!(h.state().piano.sweep.at(), Some(left_at));
         frame(&mut h, vec![egui::Event::PointerGone]);
+        assert_eq!(h.state().piano.sweep.at(), None);
         frame(&mut h, vec![moved(back)]);
+        assert_eq!(h.state().piano.sweep.at(), Some(back));
         frame(&mut h, vec![moved(end), right(end, false)]);
         h.run_steps(2);
-        assert_eq!((notes(&h).len(), h.state().session.history().0.len()), (4, before));
+        assert_eq!((notes(&h), h.state().session.history().0.len()), (all.to_vec(), before));
     }
 
     #[test]
