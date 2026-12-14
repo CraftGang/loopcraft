@@ -58,6 +58,8 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     if let Some(theme) = theme {
         env = env.library_theme(Arc::clone(theme));
     }
+    // Escape in a field gives the keyboard back to the window (the typing keyboard, the shortcuts), as it always did.
+    env.escape_leaves_fields = true;
     env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer);
     env
 }

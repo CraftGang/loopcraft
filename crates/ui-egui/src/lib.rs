@@ -1630,14 +1630,11 @@ mod tests {
         rig.run("transport.tempo", json!({"bpm": 99}));
 
         // As out of the browser: a SoundFont is no sample to decode. (The file is not there: the channel waits for it.)
-        rig.send("ui.drop", json!({"paths": ["Grand Piano.SF2"]}));
-        let before = rig.app().session.project.channels.len();
+        // A drop has a place: the window's own target takes the files at the pointer.
+        let at = rig.rect("transport.position").center();
+        rig.send("ui.drop", json!({"paths": ["Grand Piano.SF2"], "x": at.x, "y": at.y}));
         rig.frames(3);
-        eprintln!(
-            "DIAG a_dropped_soundfont_gets_its_player_and_a_dropped_project_asks_about_unsaved_work: channels {before} then {}, status {:?}",
-            rig.app().session.project.channels.len(),
-            rig.app().status
-        );
+        eprintln!("DIAG a_dropped_soundfont_gets_its_player_and_a_dropped_project_asks_about_unsaved_work: at {at:?}, channels {}", rig.app().session.project.channels.len());
         let added = rig.app().session.project.channels.last().cloned().unwrap();
         assert_eq!(
             (added.plugin.kind, added.name.as_str(), added.plugin.sample.as_str()),
@@ -1646,7 +1643,7 @@ mod tests {
 
         // A project is asked about first, and nothing is thrown away while the question is open.
         let project = rig.app().session.project.clone();
-        rig.send("ui.drop", json!({"paths": [song]}));
+        rig.send("ui.drop", json!({"paths": [song], "x": at.x, "y": at.y}));
         let app = rig.app();
         // The framework's Unsaved dialog keys its Don't Save button by its answer name.
         assert!(rig.has("confirm.dontSave") && app.session.project == project && app.session.dirty, "{}", app.status);

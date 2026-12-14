@@ -124,7 +124,7 @@ fn notes_are_written_selected_moved_and_removed_with_the_piano_rolls_cursor() {
     let (none, shift, alt, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND);
     let tick = |ticks: u32| Tick(i64::from(ticks));
     rig.run("view.pianoRoll", json!({"open": true}));
-    rig.h.get_by_label_contains("Piano roll,").focus();
+    rig.send("ui.focus", json!({"id": "piano"}));
     rig.frames(3);
     // The cursor starts on C5 at the pattern's start, and is told; Enter writes a note there.
     assert_eq!((at(&rig), rig.value("piano").as_deref()), ("piano".to_string(), Some("C5, bar 1 beat 1")));

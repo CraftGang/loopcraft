@@ -421,18 +421,15 @@ mod tests {
     /// A macro recorded from clicks in the window replays on a new project to the same project.
     #[test]
     fn a_macro_recorded_from_the_ui_replays_to_the_same_project() {
-        let mut rig = rig();
+        // On the windows layout, where the mixer floats wide enough to show its first strips (the tiled one is a narrow column).
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = Rig::windows(session, 1.0 / 60.0, |app| app);
         rig.run("script.record", json!({}));
         for step in ["rack.0.step0", "rack.0.step8", "rack.1.step4"] {
             rig.click(step);
         }
         rig.run("view.mixer", json!({"open": true}));
-        eprintln!(
-            "DIAG a_macro_recorded_from_the_ui_replays_to_the_same_project: mixer keys {:?} panel keys {:?} mixer open {}",
-            rig.keys("mixer."),
-            rig.keys("panel."),
-            rig.app().session.view.mixer
-        );
         let fader = rig.rect("mixer.2.volume");
         rig.drag(fader.center(), fader.center() - vec2(0.0, 24.0));
         let stopped = rig.run("script.stop", json!({}));
