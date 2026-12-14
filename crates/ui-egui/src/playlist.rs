@@ -459,6 +459,21 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                 .collect();
                             overlay.panes(area, shown.first().map_or(area.left() + header.extent(), |row| row.lane_left));
                             let layer = TimelineDropLayer::new(&rule, area, &shown, &targets, &overlay).show(ui);
+                            #[cfg(test)]
+                            {
+                                let test = "a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead";
+                                let ours = std::thread::current().name().is_some_and(|name| name.ends_with(test));
+                                let carried = ours && craft::ui::runtime::drag::active::<DragPayload>(ui.ctx()).is_some();
+                                if ours && (carried || layer.drop.is_some() || landing.get().is_some()) {
+                                    eprintln!(
+                                        "DIAG {test}: carried {carried}, drop {}, landing {:?}, area {area:?}, rows {}, pointer {:?}",
+                                        layer.drop.is_some(),
+                                        landing.get(),
+                                        shown.len(),
+                                        ui.ctx().pointer_latest_pos()
+                                    );
+                                }
+                            }
                             // A release goes to one run of the body.
                             if layer.drop.is_some() {
                                 dropped = layer.drop;

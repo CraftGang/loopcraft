@@ -113,6 +113,16 @@ fn a_double_click_opens_a_notes_properties() {
     let mut rig = rig(session);
 
     // The note is a node of the roll's grid, keyed by its place in the pattern.
+    eprintln!(
+        "DIAG a_double_click_opens_a_notes_properties: piano {:?} keys {:?} top {} kh {} floating {:?} front {:?} piano keys {:?}",
+        rig.has("piano").then(|| rig.rect("piano")),
+        rig.has("piano.keys").then(|| rig.rect("piano.keys")),
+        rig.app().piano.top_key,
+        rig.app().session.view.piano.key_height,
+        rig.app().session.view.floating,
+        rig.app().desk.front(),
+        rig.keys("piano.note")
+    );
     rig.double_click("piano.note0");
     let app = rig.app();
     assert_eq!(app.session.view.piano.dialog.as_ref().map(|dialog| dialog.tool.as_str()), Some(crate::pianotools::PROPS), "{}", app.status);
@@ -144,11 +154,6 @@ fn escape_closes_the_window_in_front_and_enter_is_its_primary_button() {
     let (front_at, other_at) = if front == targets[0] { (0, 1) } else { (1, 0) };
     rig.key("Escape");
     rig.frames(3);
-    eprintln!(
-        "DIAG escape_closes_the_window_in_front_and_enter_is_its_primary_button: front {front:?}; after Escape windows {:?}, plugin keys {:?}",
-        rig.app().plugin_windows,
-        rig.keys("plugin.")
-    );
     assert!(!rig.has(&key(front_at)), "the window in front closed");
     assert!(rig.has(&key(other_at)), "the other stays open");
 }
@@ -183,19 +188,7 @@ fn the_menus_the_pattern_picker_and_long_lists_are_reached_by_id() {
     let project = rig.app().session.project.clone();
     assert_eq!((project.channels.len(), project.channels[channels].plugin.kind.id()), (channels + 1, "pluck"));
     assert_eq!(rig.app().plugin_windows, [PluginTarget::Channel(project.channels[channels].id)], "an instrument added by hand shows its editor");
-    eprintln!(
-        "DIAG the_menus_the_pattern_picker_and_long_lists_are_reached_by_id: before Escape front {:?}, focused {:?}, panel keys {:?}",
-        rig.app().desk.front(),
-        rig.focused(),
-        rig.keys("panel.")
-    );
     rig.key("Escape");
-    eprintln!(
-        "DIAG the_menus_the_pattern_picker_and_long_lists_are_reached_by_id: after Escape windows {:?}, front {:?}, focused {:?}",
-        rig.app().plugin_windows,
-        rig.app().desk.front(),
-        rig.focused()
-    );
     assert!(rig.app().plugin_windows.is_empty());
 
     rig.click("pattern.picker");
@@ -243,7 +236,20 @@ fn inspect_shows_the_snap_the_floating_windows_and_the_piano_rolls_switches() {
     assert_eq!((&before["snap"], &before["floating"]["mixer"], &before["piano"]["tool"]), (&json!("auto"), &json!(false), &json!("draw")));
     assert_eq!((&before["piano"]["scale"], &before["piano"]["root"], &before["piano"]["ghosts"]), (&json!(""), &json!(0), &json!(true)));
 
-    for id in ["snap", "piano.tool.select", "piano.scale.kind", "piano.scale.root", "piano.ghosts", "panel.mixer.menu", "panel.mixer.undock"] {
+    // The scale and its root are lists (by decision, where production cycled them a click at a time): the
+    // first scale and the root after C are picked from them.
+    let ids = [
+        "snap",
+        "piano.tool.select",
+        "piano.scale.kind",
+        "piano.scale.kind.1",
+        "piano.scale.root",
+        "piano.scale.root.1",
+        "piano.ghosts",
+        "panel.mixer.menu",
+        "panel.mixer.undock",
+    ];
+    for id in ids {
         rig.click(id);
     }
     let after = view(&mut rig);
@@ -717,13 +723,6 @@ fn the_welcome_window_shows_on_a_start_without_a_project_and_every_column_opens_
     let saved = || std::fs::read_to_string(dir.join("prefs.json")).unwrap().contains("\"show_welcome\": false");
     assert!(!prefs::welcome(false) && saved() && open(&rig));
     rig.run("options.general", json!({}));
-    eprintln!(
-        "DIAG the_welcome_window_shows_on_a_start_without_a_project_and_every_column_opens_something: settings {:?}, welcome {}, keys {:?}, clipped {:?}",
-        rig.app().session.view.settings,
-        open(&rig),
-        rig.keys("settings."),
-        rig.tree().find_key("settings.general.reopen").into_iter().map(|node| rig.tree().clipped(node)).collect::<Vec<_>>()
-    );
     rig.click("settings.general.welcome");
     assert!(prefs::welcome(false) && !saved());
 }
@@ -900,6 +899,13 @@ fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
         rig.keys("jobs."),
         std::fs::read_dir(&dir).map(|entries| entries.filter_map(|entry| Some(entry.ok()?.file_name())).collect::<Vec<_>>()).unwrap_or_default(),
         rig.app().status
+    );
+    eprintln!(
+        "DIAG an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels: ended {}, finished {:?}, now {}, all keys with jobs {:?}",
+        rig.app().session.jobs.ended,
+        rig.app().session.jobs.finished.iter().map(|ended| (ended.id, ended.result.is_ok())).collect::<Vec<_>>(),
+        rig.app().now,
+        rig.keys("").into_iter().filter(|key| key.contains("job")).collect::<Vec<_>>()
     );
     assert!(file(4).is_file() && rig.has("confirm.dontSave") && rig.has("jobs.done.4"));
     rig.click("confirm.dontSave");
