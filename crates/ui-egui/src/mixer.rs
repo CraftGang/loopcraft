@@ -382,6 +382,21 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
             .floor_text(Label::from("-∞"))
             .reset(0.0)
             .show(ui);
+        #[cfg(test)]
+        {
+            let test = "a_double_click_does_what_the_hints_promise";
+            let ours = std::thread::current().name().is_some_and(|name| name.ends_with(test));
+            let pressed = ui.ctx().input(|input| input.pointer.any_pressed() || input.pointer.any_released());
+            if ours && i == 1 && (pressed || !out.events.is_empty()) {
+                eprintln!(
+                    "DIAG {test}: fader 1 steps {:?}, pointer {:?}, thumb at {} dB, rect {:?}",
+                    gesture::steps(&out.events, &id("volume")),
+                    ui.ctx().pointer_latest_pos(),
+                    gain_db(volume),
+                    out.response.rect
+                );
+            }
+        }
         for (value, drag) in gesture::steps(&out.events, &id("volume")) {
             desk.exec("mixer.set", with_drag(json!({"insert": i, "volume": db_gain(value)}), drag));
         }

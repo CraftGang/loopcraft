@@ -123,6 +123,23 @@ fn a_double_click_opens_a_notes_properties() {
         rig.app().desk.front(),
         rig.keys("piano.note")
     );
+    let widgets = rig.send("ui.widgets", json!({}));
+    let below: Vec<String> = widgets
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| w["y"].as_f64().is_some_and(|y| y > 380.0))
+        .take(30)
+        .map(|w| format!("{} @{},{} {}x{}", w["id"], w["x"], w["y"], w["w"], w["h"]))
+        .collect();
+    let panels: Vec<String> = widgets
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| w["id"].as_str().is_some_and(|id| id.starts_with("panel.") || id.starts_with("piano.lane") || id == "piano.ruler"))
+        .map(|w| format!("{} @{},{} {}x{}", w["id"], w["x"], w["y"], w["w"], w["h"]))
+        .collect();
+    eprintln!("DIAG a_double_click_opens_a_notes_properties: size {:?}, below the roll {below:?}, panels {panels:?}", rig.size());
     rig.double_click("piano.note0");
     let app = rig.app();
     assert_eq!(app.session.view.piano.dialog.as_ref().map(|dialog| dialog.tool.as_str()), Some(crate::pianotools::PROPS), "{}", app.status);
@@ -188,7 +205,20 @@ fn the_menus_the_pattern_picker_and_long_lists_are_reached_by_id() {
     let project = rig.app().session.project.clone();
     assert_eq!((project.channels.len(), project.channels[channels].plugin.kind.id()), (channels + 1, "pluck"));
     assert_eq!(rig.app().plugin_windows, [PluginTarget::Channel(project.channels[channels].id)], "an instrument added by hand shows its editor");
+    eprintln!(
+        "DIAG the_menus_the_pattern_picker_and_long_lists_are_reached_by_id: before Escape focused {:?}, front {:?}, front window {:?}, popups {}",
+        rig.focused(),
+        rig.app().desk.front(),
+        rig.app().desk.front_window(),
+        craft::ui::runtime::overlay::open_popups(&rig.h.ctx).len()
+    );
     rig.key("Escape");
+    eprintln!(
+        "DIAG the_menus_the_pattern_picker_and_long_lists_are_reached_by_id: after Escape focused {:?}, windows {:?}, front {:?}",
+        rig.focused(),
+        rig.app().plugin_windows,
+        rig.app().desk.front()
+    );
     assert!(rig.app().plugin_windows.is_empty());
 
     rig.click("pattern.picker");
@@ -278,10 +308,15 @@ fn a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead(
     let mut rig = rig(session);
     rig.frames(2);
     eprintln!(
-        "DIAG a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead: from {:?} to {:?}, tick {}",
+        "DIAG a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead: from {:?} to {:?}, tick {}, floating {:?}, front {:?}, windows {:?}, rack step {:?}, mixer {:?}",
         rig.has("browser.pattern0").then(|| rig.rect("browser.pattern0")),
         rig.has("playlist.track2.name").then(|| rig.rect("playlist.track2.name")),
-        rig.app().transport.tick
+        rig.app().transport.tick,
+        rig.app().session.view.floating,
+        rig.app().desk.front(),
+        craft::ui::runtime::egui::areas::floating_front_to_back(&rig.h.ctx),
+        rig.has("rack.0.step0").then(|| rig.rect("rack.0.step0")),
+        rig.has("mixer.0.volume").then(|| rig.rect("mixer.0.volume"))
     );
     rig.send("ui.drag", json!({"from": "browser.pattern0", "to": "playlist.track2.name"}));
     eprintln!(
@@ -418,11 +453,6 @@ fn presets_of_ones_own_are_saved_asked_about_loaded_renamed_and_deleted_in_the_p
     // Save preset… asks for the name, and the preset is on disk under it.
     let save = |rig: &mut Rig, name: &str| {
         rig.click(&bar);
-        eprintln!(
-            "DIAG presets_of_ones_own_are_saved_asked_about_loaded_renamed_and_deleted_in_the_plugin_window: after {bar} keys {:?}, focused {:?}",
-            rig.keys(&bar),
-            rig.focused()
-        );
         rig.click(&item("save"));
         assert!(rig.has("prompt.text"), "the name is asked for");
         rig.text(name);
@@ -891,24 +921,11 @@ fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
     assert!(rig.app().session.jobs.busy() && rig.app().session.project == demo && !rig.has("confirm.dontSave"));
     finish(&mut rig);
     rig.frames(3);
-    eprintln!(
-        "DIAG an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels: file 4 {}, busy {}, confirm keys {:?}, job keys {:?}, files {:?}, status {:?}",
-        file(4).is_file(),
-        rig.app().session.jobs.busy(),
-        rig.keys("confirm."),
-        rig.keys("jobs."),
-        std::fs::read_dir(&dir).map(|entries| entries.filter_map(|entry| Some(entry.ok()?.file_name())).collect::<Vec<_>>()).unwrap_or_default(),
-        rig.app().status
-    );
-    eprintln!(
-        "DIAG an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels: ended {}, finished {:?}, now {}, all keys with jobs {:?}",
-        rig.app().session.jobs.ended,
-        rig.app().session.jobs.finished.iter().map(|ended| (ended.id, ended.result.is_ok())).collect::<Vec<_>>(),
-        rig.app().now,
-        rig.keys("").into_iter().filter(|key| key.contains("job")).collect::<Vec<_>>()
-    );
-    assert!(file(4).is_file() && rig.has("confirm.dontSave") && rig.has("jobs.done.4"));
+    // The unsaved-work question is modal and hides the desk beneath it from the access view
+    // (L-197), so the strip is read once the question is answered; the job outlives the project.
+    assert!(file(4).is_file() && rig.has("confirm.dontSave"));
     rig.click("confirm.dontSave");
+    assert!(rig.has("jobs.done.4"));
     assert!(rig.app().session.project != demo && !rig.app().session.dirty);
 
     // A bounce from the clip menu: the clip is audio once the render is done.

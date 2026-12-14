@@ -220,6 +220,7 @@ fn presets(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, t
         .show(ui);
     // What was picked: a preset to load, or one of the user's to rename or delete, or to save one.
     let (mut chosen, mut renamed, mut deleted, mut save) = (None::<String>, None::<String>, None::<String>, false);
+    // Each entry is keyed under the menu's own key, as every menu's entries are.
     let menu = format!("{tag}.presets.menu");
     let _ = Menu::new("Presets").automation_key(menu.clone()).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
         for name in &factory {

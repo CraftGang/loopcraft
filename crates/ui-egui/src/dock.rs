@@ -198,10 +198,15 @@ impl Desk {
         app.desk.front = app.desk.front_of(&report);
         // The window's Escape that no component took (the key stage keeps Escape out of the leftover events: it
         // is the window's Cancel intent, which a focused button lends too). egui gives a frame's input to its
-        // first pass only, so a second pass of the frame finds no Escape and closes nothing more.
-        let escape = app.desk.front.is_some()
+        // first pass only, so a second pass of the frame finds no Escape and closes nothing more. Only a
+        // plugin editor closes so: the four workspace windows and the browser are editors, not dialogs, and
+        // Escape leaves them open, floating or docked, as production's did. An open menu or list has the
+        // better claim to the key.
+        let editor_in_front = app.desk.front.filter(|front| matches!(front, Panel::Plugin(_)));
+        let escape = editor_in_front.is_some()
+            && craft::ui::runtime::overlay::open_popups(ui.ctx()).is_empty()
             && craft::ui::runtime::keys::with_window_intents(ui.ctx(), false, |window| window.take(craft::ui::runtime::keys::Intent::Cancel));
-        if escape && let Some(front) = app.desk.front {
+        if escape && let Some(front) = editor_in_front {
             app.desk.apply([Action::close_window(front)]);
         }
         if app.session.view.tools.arrange == Some(Arrange::CloseUnfocused) {

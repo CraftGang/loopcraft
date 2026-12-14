@@ -102,7 +102,7 @@ fn arrangements(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     let (current, count) = (project.arrangement, project.arrangements.len());
     Menu::new("Arrangements").rows_key(Some(KEY.into())).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
         for (n, arrangement) in project.arrangements.iter().enumerate() {
-            if MenuItem::new(arrangement.name.clone()).radio_mark(n == current).automation_key(n.to_string()).show(ui).ran {
+            if MenuItem::new(arrangement.name.clone()).radio_mark(n == current).automation_key(format!("{KEY}.{n}")).show(ui).ran {
                 app.exec("arrangement.select", json!({"arrangement": n}));
             }
         }
@@ -116,11 +116,11 @@ fn arrangements(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
             ("right", "Move down", "arrangement.move", json!({"to": down}), down.is_some()),
             ("delete", "Delete", "arrangement.remove", json!({}), count > 1),
         ] {
-            if MenuItem::new(label).enabled(enabled).automation_key(item).show(ui).ran {
+            if MenuItem::new(label).enabled(enabled).automation_key(format!("{KEY}.{item}")).show(ui).ran {
                 app.exec(command, params);
             }
         }
-        if MenuItem::new("Rename…").automation_key("rename").show(ui).ran {
+        if MenuItem::new("Rename…").automation_key(format!("{KEY}.rename")).show(ui).ran {
             let name = project.arrangements.get(current).map_or("", |a| a.name.as_str());
             app.ask("Rename arrangement", name, "arrangement.rename", json!({}));
         }
