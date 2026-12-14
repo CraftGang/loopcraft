@@ -465,7 +465,8 @@ fn remove_insert(s: &mut Session, p: &Value) -> Result<Value> {
 /// Gives `dst` the sound of `src`: its name, colour, level, pan and effects. `dst` keeps its own
 /// routing, mute and solo. `src` may come from a file: its numbers are brought into range. What a
 /// Peak or Envelope Controller in it drove comes along, as the place in the mixer or the channel
-/// it named; only a controller has a link ([`unlink_unknown`] drops what a project lacks).
+/// it named, each target once; only a controller has a link ([`unlink_unknown`] drops what a
+/// project lacks, then what is past the most a controller drives).
 fn adopt(dst: &mut Insert, src: Insert) {
     let within = |v: f32, min: f32, max: f32, or: f32| if v.is_finite() { v.clamp(min, max) } else { or };
     dst.name = src.name.chars().take(64).collect();
@@ -477,10 +478,11 @@ fn adopt(dst: &mut Insert, src: Insert) {
         .into_iter()
         .take(MAX_EFFECTS)
         .map(|fx| {
-            // Each target once, and no more than a controller drives.
+            // Each target once. (What a file holds is no more than a controller drives, and what a
+            // project holds neither.)
             let mut links: Vec<Target> = Vec::new();
             for target in fx.links.iter().filter(|_| fx.plugin.kind.controller().is_some()) {
-                if links.len() < MAX_DRIVEN && !links.contains(target) {
+                if !links.contains(target) {
                     links.push(target.clone());
                 }
             }
@@ -543,7 +545,8 @@ fn load_state(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Removes each link of a controller on insert `at` whose target this project cannot drive (a
 /// state saved from another project may name a channel or mixer track it lacks), with a warning
-/// for each; its other links stay.
+/// for each; its other links stay, as many of them as a controller drives ([`MAX_DRIVEN`]), and
+/// what is past that goes with a warning too.
 fn unlink_unknown(s: &mut Session, at: usize) -> Vec<String> {
     let Some(insert) = s.project.mixer.get(at) else { return Vec::new() };
     let lost: Vec<(usize, Target)> = insert
@@ -558,6 +561,17 @@ fn unlink_unknown(s: &mut Session, at: usize) -> Vec<String> {
         fx.links.retain(|linked| *linked != target);
         let named = serde_json::to_string(&target).unwrap_or_default();
         warnings.push(format!("the {} in slot {n} drove {named}, which this project does not have: it is loaded unlinked from it", fx.plugin.kind.label()));
+    }
+    let full: Vec<usize> = s
+        .project
+        .mixer
+        .get(at)
+        .map_or(Vec::new(), |insert| insert.effects.iter().enumerate().filter(|(_, fx)| fx.links.len() > MAX_DRIVEN).map(|(n, _)| n).collect());
+    for n in full {
+        let Some(fx) = s.edit().mixer.get_mut(at).and_then(|insert| insert.effects.get_mut(n)) else { continue };
+        let over = fx.links.len() - MAX_DRIVEN;
+        fx.links.truncate(MAX_DRIVEN);
+        warnings.push(format!("the {} in slot {n} drives {MAX_DRIVEN} targets at most: it is loaded unlinked from the last {over}", fx.plugin.kind.label()));
     }
     warnings
 }
@@ -1309,6 +1323,33 @@ mod tests {
         let links: Vec<_> = s.project.mixer[4].effects.iter().map(|fx| fx.links.clone()).collect();
         assert_eq!(links, [vec![], vec![], vec![Target::InsertVolume { insert: 2 }]], "only a controller has links");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_track_state_keeps_the_links_it_can_drive_before_the_most_a_controller_drives() {
+        use super::{MAX_DRIVEN, adopt, unlink_unknown};
+        use loopcraft_project::{EffectSlot, Insert, Plugin, PluginKind, Target};
+        let mut s = crate::Session::default();
+        s.edit().mixer.resize(MAX_DRIVEN, Insert::default());
+        let can: Vec<Target> = (2..MAX_DRIVEN).flat_map(|insert| [Target::InsertVolume { insert }, Target::InsertPan { insert }]).collect();
+        let lacking: Vec<Target> = (0..10).map(|n| Target::InsertVolume { insert: 1000 + n }).collect();
+        let state = |links: Vec<Target>| Insert {
+            effects: vec![EffectSlot { plugin: Plugin::new(PluginKind::PeakController), links, ..EffectSlot::default() }],
+            ..Insert::default()
+        };
+        // Ten it cannot drive ahead of as many as it drives: those go, and none it can drive is lost for them.
+        adopt(&mut s.edit().mixer[1], state([lacking.clone(), can[..MAX_DRIVEN].to_vec()].concat()));
+        let warned = unlink_unknown(&mut s, 1);
+        assert_eq!(warned.len(), 10, "{warned:?}");
+        assert!(warned.iter().all(|w| w.contains("does not have")), "{warned:?}");
+        assert_eq!(s.project.mixer[1].effects[0].links, can[..MAX_DRIVEN]);
+        // More it can drive than it drives: the first are kept, and the rest go with a warning.
+        adopt(&mut s.edit().mixer[1], state([lacking, can.clone()].concat()));
+        let warned = unlink_unknown(&mut s, 1);
+        let over = can.len() - MAX_DRIVEN;
+        assert_eq!(warned.len(), 11, "{warned:?}");
+        assert!(warned[10].contains(&format!("{MAX_DRIVEN} targets at most")) && warned[10].contains(&format!("the last {over}")), "{warned:?}");
+        assert_eq!(s.project.mixer[1].effects[0].links, can[..MAX_DRIVEN]);
     }
 
     #[test]

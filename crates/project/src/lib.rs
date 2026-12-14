@@ -693,19 +693,40 @@ fn write_links<S: serde::Serializer>(links: &[Target], ser: S) -> Result<S::Ok, 
     }
 }
 
-/// A target alone, a list of them, or nothing ([`SlotFile`]).
+/// A target alone, a list of them, or nothing ([`SlotFile`]). A list is read a target at a time, and
+/// one longer than a controller drives ([`MAX_DRIVEN`]) is no file a build writes: it is refused
+/// as it is read, before it takes the memory of all it holds.
 fn read_links<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Target>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Links {
-        Several(Vec<Target>),
-        One(Target),
+    struct Links;
+    impl<'de> serde::de::Visitor<'de> for Links {
+        type Value = Vec<Target>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a target, a list of targets or null")
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_some<D2: serde::Deserializer<'de>>(self, de: D2) -> Result<Self::Value, D2::Error> {
+            de.deserialize_any(self)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            Ok(vec![Target::deserialize(serde::de::value::MapAccessDeserializer::new(map))?])
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut links = Vec::new();
+            while let Some(target) = seq.next_element::<Target>()? {
+                if links.len() >= MAX_DRIVEN {
+                    return Err(serde::de::Error::custom(format_args!("a controller drives {MAX_DRIVEN} targets at most")));
+                }
+                links.push(target);
+            }
+            Ok(links)
+        }
     }
-    Ok(match Option::<Links>::deserialize(de)? {
-        Some(Links::Several(targets)) => targets,
-        Some(Links::One(target)) => vec![target],
-        None => Vec::new(),
-    })
+    de.deserialize_any(Links)
 }
 
 impl Default for SlotFile {

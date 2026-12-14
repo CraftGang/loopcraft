@@ -170,10 +170,26 @@ pub(crate) fn internal_controllers(app: &mut LoopcraftApp, ui: &mut Ui, menu: &s
                     picked = Some(("mixer.linkEffect", json!({"insert": insert, "slot": slot, "target": target})));
                 }
             }
+            focus_in_sight(ui);
         });
     });
     widgets::submenu(app, ui, &format!("{menu}.internal"), "Link to internal controller", &entry);
     picked
+}
+
+/// At the end of what a scrolling menu lays out: the keyboard has gone onto one of its rows that
+/// the scroll hides, and it is scrolled into sight, so that the row Enter picks is one that is
+/// seen. Once for each row it goes to: the wheel still scrolls away from it.
+pub(crate) fn focus_in_sight(ui: &Ui) {
+    let Some(on) = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id)) else { return };
+    let shown = egui::Id::new((ui.id(), "focus in sight"));
+    if ui.is_sizing_pass() || on.layer_id != ui.layer_id() || !ui.min_rect().contains_rect(on.rect) || ui.data(|d| d.get_temp(shown)) == Some(on.id) {
+        return;
+    }
+    if !ui.clip_rect().contains_rect(on.rect) {
+        ui.scroll_to_rect(on.rect, None);
+    }
+    ui.data_mut(|d| d.insert_temp(shown, on.id));
 }
 
 /// The Peak and Envelope Controllers of the mixer that can drive `target` (none when it is nothing

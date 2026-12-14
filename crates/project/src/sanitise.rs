@@ -639,4 +639,24 @@ mod tests {
         assert_eq!(p.version, VERSION_ONE_LINK);
         assert_eq!(serde_json::from_str::<Project>(&saved).unwrap(), p);
     }
+
+    #[test]
+    fn a_file_whose_controller_lists_more_targets_than_it_drives_does_not_open() {
+        let file = |count: usize| {
+            let mut file = serde_json::to_value(Project::default()).unwrap();
+            let links: Vec<_> = (0..count).map(|insert| serde_json::json!({"type": "insert-volume", "insert": insert})).collect();
+            file["mixer"][1]["effects"] = serde_json::json!([{"plugin": {"kind": "peak-controller"}, "link": links}]);
+            serde_json::to_string(&file).unwrap()
+        };
+        let p: Project = serde_json::from_str(&file(MAX_DRIVEN)).unwrap();
+        assert_eq!(p.mixer[1].effects[0].links.len(), MAX_DRIVEN);
+        let refused = serde_json::from_str::<Project>(&file(MAX_DRIVEN + 1)).unwrap_err().to_string();
+        assert!(refused.contains(&format!("a controller drives {MAX_DRIVEN} targets at most")), "{refused}");
+        // A list far longer is refused as it is read, the same.
+        assert!(serde_json::from_str::<Project>(&file(100_000)).is_err());
+        // A list of something else is no target.
+        let mut odd = serde_json::to_value(Project::default()).unwrap();
+        odd["mixer"][1]["effects"] = serde_json::json!([{"plugin": {"kind": "peak-controller"}, "link": [1, 2]}]);
+        assert!(serde_json::from_value::<Project>(odd).is_err());
+    }
 }

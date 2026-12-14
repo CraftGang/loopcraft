@@ -445,6 +445,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
                         unlink = Some(json!(n));
                     }
                 }
+                mixer::focus_in_sight(ui);
             });
             if widgets::menu_item(app, ui, &menu, "unlinkAll", "Unlink all", !names.is_empty()) {
                 unlink = Some(Value::Null);

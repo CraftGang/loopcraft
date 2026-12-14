@@ -670,6 +670,63 @@ fn a_controller_that_drives_the_most_it_can_lists_every_link_and_says_why_one_mo
     rig.click(&format!("{window}.link.menu.unlink{}", MAX_DRIVEN - 1));
     let left = links(&rig);
     assert_eq!((left.len(), left.last()), (MAX_DRIVEN - 1, Some(&Target::InsertVolume { insert: 3 + MAX_DRIVEN / 2 })), "{}", rig.app().status);
+
+    // By the keyboard: Shift+F10 opens the menu on its first link; End goes to the last link,
+    // which the list scrolls into sight, and Enter unlinks that one.
+    let row = format!("{window}.link");
+    rig.h.ctx.memory_mut(|m| m.request_focus(egui::Id::new(row.as_str())));
+    rig.frames(2);
+    chord(&mut rig, "shift", "F10");
+    assert_eq!(on(&rig), format!("{row}.menu.unlink0"));
+    rig.key("End");
+    rig.frames(10);
+    let last = format!("{row}.menu.unlink{}", MAX_DRIVEN - 2);
+    assert_eq!(on(&rig), last);
+    assert!(in_sight(&rig, &last), "{last} is in sight: {:?}", rig.rect(&last));
+    rig.key("Enter");
+    let left = links(&rig);
+    assert_eq!((left.len(), left.last()), (MAX_DRIVEN - 2, Some(&Target::InsertPan { insert: 2 + MAX_DRIVEN / 2 })), "{}", rig.app().status);
+}
+
+/// The control `id` was laid out last frame, and no scroll area had it out of sight.
+fn in_sight(rig: &Rig, id: &str) -> bool {
+    rig.has(id) && rig.app().last_clipped.iter().filter_map(|n| rig.app().last_widgets.get(*n)).all(|(clipped, _)| clipped != id)
+}
+
+#[test]
+fn the_keyboard_brings_the_last_of_a_long_list_of_controllers_into_sight() {
+    // Two controllers on each of twelve tracks: more than the list of them shows.
+    let (mut rig, _) = start("controllerkeys", |s| {
+        while s.project.mixer.len() < 13 {
+            s.execute("mixer.addInsert", &json!({})).unwrap();
+        }
+        for insert in 1..13 {
+            for _ in 0..2 {
+                s.execute("mixer.addEffect", &json!({"insert": insert, "kind": "peak-controller"})).unwrap();
+            }
+        }
+    });
+    rig.frames(3);
+    // The master's fader: its menu's entries, then Link to internal controller, by its letter and Right.
+    let fader = "mixer.0.volume";
+    rig.h.ctx.memory_mut(|m| m.request_focus(egui::Id::new(fader)));
+    rig.frames(2);
+    chord(&mut rig, "shift", "F10");
+    for _ in 0..4 {
+        if on(&rig) != format!("{fader}.menu.internal") {
+            rig.key("L");
+        }
+    }
+    assert_eq!(on(&rig), format!("{fader}.menu.internal"));
+    rig.key("ArrowRight");
+    assert_eq!(on(&rig), format!("{fader}.menu.internal.1-0"));
+    rig.key("End");
+    rig.frames(10);
+    let last = format!("{fader}.menu.internal.12-1");
+    assert_eq!(on(&rig), last);
+    assert!(in_sight(&rig, &last), "the last controller is in sight: {:?}", rig.rect(&last));
+    rig.key("Enter");
+    assert_eq!(rig.app().session.project.mixer[12].effects[1].links, [loopcraft_project::Target::InsertVolume { insert: 0 }], "{}", rig.app().status);
 }
 
 #[test]
