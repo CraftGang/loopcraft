@@ -106,18 +106,47 @@ impl Progress {
 
 /// What a finished job hands back: the result of its command, and for a render that is not
 /// written by the job itself (a bounce, which the session places) the audio, or for a stem
-/// separation the audio of each stem.
+/// separation the audio of each stem and the files it wrote of them.
 #[derive(Debug, Default)]
 pub struct Output {
     pub value: Value,
     pub audio: Option<AudioBuffer>,
     pub stems: Vec<AudioBuffer>,
+    pub staged: Staged,
 }
 
 impl Output {
     /// Whether it holds audio for a command to place.
     fn placeable(&self) -> bool {
         self.audio.is_some() || !self.stems.is_empty()
+    }
+}
+
+/// Files a job wrote for the command that places its audio: they go with the job's result
+/// (cancelled after the job ended, or turned away when it is placed) unless that command keeps them.
+#[derive(Debug, Default)]
+pub struct Staged(Vec<String>);
+
+impl Staged {
+    pub(crate) fn push(&mut self, file: String) {
+        self.0.push(file);
+    }
+
+    pub(crate) fn files(&self) -> &[String] {
+        &self.0
+    }
+
+    /// The files, which stay.
+    pub(crate) fn keep(mut self) -> Vec<String> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        for file in &self.0 {
+            let _ = std::fs::remove_file(file);
+        }
     }
 }
 

@@ -9,15 +9,16 @@
 //!
 //! A separation runs as a job in the background, as an export does: it answers at once with the
 //! job, shows its progress in `job.list` and `inspect` (separating, then writing the files), and
-//! can be cancelled (`job.cancel`). The job splits the audio and writes the WAV files under
-//! temporary names, which it gives their own names only once all of them are written: a job
-//! that is cancelled or fails leaves nothing behind. The project is left alone until the job
-//! ends; then the tracks, channels and clips come in one undo step. `"background": false` runs
-//! it all before answering.
+//! can be cancelled (`job.cancel`). The job starts the backend, splits the audio and writes the
+//! WAV files under temporary names, which it gives names no other file has only once all of them
+//! are written. Until the stems are placed the files belong to the job's result: a job that is
+//! cancelled, even after it has ended, or fails leaves nothing behind. The project is left alone
+//! until the job ends; then the tracks, channels and clips come in one undo step.
+//! `"background": false` runs it all before answering.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use loopcraft_audiofile::{WavFormat, encode_wav};
 use loopcraft_dsp::AudioBuffer;
@@ -27,7 +28,7 @@ use serde_json::{Map, Value, json};
 use crate::arrange::clip_at;
 use crate::bounce::{safe_name, sub};
 use crate::commands::{Command, cmd, flag, rack_full, room_in_rack};
-use crate::jobs::{self, Job, Output, Progress, Stage};
+use crate::jobs::{self, Job, Output, Progress, Stage, Staged};
 use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[cmd(
@@ -77,10 +78,16 @@ struct Shape {
     frames: usize,
 }
 
-/// A separation as a job: splits the mix, then writes each stem as a WAV file under a temporary
-/// name, a file a step, and last gives the files their names. Dropped before that, it removes
-/// what it wrote.
+/// The most numbered names a file is tried under before the folder counts as full.
+const MAX_NAMES: u32 = 9999;
+
+/// A separation as a job: starts the backend, splits the mix, then writes each stem as a WAV file
+/// under a temporary name, a file a step, and last gives the files their names. Dropped before
+/// that, it removes what it wrote; after that the files go with its result ([`Staged`]).
 struct StemJob {
+    /// The backend, the mix and the layout, until the first step starts the separation: a model
+    /// that takes long to load does so in the job, where it can be followed and cancelled.
+    pending: Option<(Arc<dyn Separator>, Arc<AudioBuffer>, &'static Layout)>,
     separation: Option<Box<dyn Separation>>,
     shape: Shape,
     /// The recordings folder, and each stem's file name without its number and extension.
@@ -97,6 +104,20 @@ struct StemJob {
 
 fn io(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
     move |e| Error::Io(format!("{}: {e}", path.display()))
+}
+
+/// Makes a file that was not there: the first of `name(1)`, `name(2)`… in `dir` that is free. No
+/// other job, nor another LoopCraft writing to the same folder, can be given the same one.
+fn create_new(dir: &Path, name: impl Fn(u32) -> String) -> Result<(PathBuf, std::fs::File)> {
+    for n in 1..=MAX_NAMES {
+        let path = dir.join(name(n));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io(&path)(e)),
+        }
+    }
+    Err(Error::Io(format!("{}: no free file name", dir.display())))
 }
 
 impl StemJob {
@@ -132,36 +153,32 @@ impl StemJob {
         }
         let k = self.temps.len();
         let (Some(audio), Some(name)) = (self.stems.get(k), self.names.get(k)) else { return Ok(()) };
-        static TEMPS: AtomicU64 = AtomicU64::new(0);
-        let temp = self.dir.join(format!("{name}.{}.tmp", TEMPS.fetch_add(1, Ordering::Relaxed)));
-        let bytes = encode_wav(audio, WavFormat::Pcm24);
+        let (temp, mut file) = create_new(&self.dir, |n| format!("{name}.{n}.tmp"))?;
         self.temps.push(temp.clone());
-        std::fs::write(&temp, bytes).map_err(io(&temp))
+        file.write_all(&encode_wav(audio, WavFormat::Pcm24)).map_err(io(&temp))
     }
 
-    /// Gives the written files their own names. One that cannot be named takes those named before it along.
-    fn name_files(&mut self) -> Result<Vec<String>> {
-        let mut files: Vec<PathBuf> = Vec::new();
+    /// Gives the written files their own names, each one no other file has: it is made, empty, and
+    /// then the written file takes its place. One that cannot be named takes those named before it along.
+    fn publish(&mut self) -> Result<Staged> {
+        let mut published = Staged::default();
         for (temp, name) in self.temps.iter().zip(&self.names) {
-            let named = Session::free_file(&self.dir, |n| if n == 1 { format!("{name}.wav") } else { format!("{name} {n}.wav") })
-                .and_then(|file| std::fs::rename(temp, &file).map(|()| file.clone()).map_err(io(&file)));
-            match named {
-                Ok(file) => files.push(file),
-                Err(e) => {
-                    for file in &files {
-                        let _ = std::fs::remove_file(file);
-                    }
-                    return Err(e);
-                }
-            }
+            let (file, reserved) = create_new(&self.dir, |n| if n == 1 { format!("{name}.wav") } else { format!("{name} {n}.wav") })?;
+            drop(reserved);
+            published.push(file.to_string_lossy().into_owned());
+            std::fs::rename(temp, &file).map_err(io(&file))?;
         }
         self.finished = true;
-        Ok(files.iter().map(|f| f.to_string_lossy().into_owned()).collect())
+        Ok(published)
     }
 }
 
 impl Job for StemJob {
     fn step(&mut self, frames: usize) -> Result<Option<Output>> {
+        if let Some((separator, mix, layout)) = self.pending.take() {
+            self.separation = Some(separator.start(mix, layout)?);
+            return Ok(None);
+        }
         if let Some(separation) = &mut self.separation {
             let done = separation.step(frames)?;
             self.separated = separation.progress();
@@ -176,8 +193,8 @@ impl Job for StemJob {
             self.write_next()?;
             return Ok(None);
         }
-        let files = self.name_files()?;
-        Ok(Some(Output { value: json!({"files": files}), stems: std::mem::take(&mut self.stems), ..Output::default() }))
+        let staged = self.publish()?;
+        Ok(Some(Output { value: json!({"files": staged.files()}), stems: std::mem::take(&mut self.stems), staged, ..Output::default() }))
     }
 
     /// Writing a stem counts as much as separating its share of the mix.
@@ -185,7 +202,7 @@ impl Job for StemJob {
         let (done, total) = self.separated;
         let count = self.names.len().max(1);
         let unit = (total / count).max(1);
-        let stage = if self.separation.is_some() { Stage::Separating } else { Stage::Writing };
+        let stage = if self.pending.is_some() || self.separation.is_some() { Stage::Separating } else { Stage::Writing };
         Progress { done: done.saturating_add(self.temps.len().saturating_mul(unit)), total: total.saturating_add(count.saturating_mul(unit)), stage }
     }
 }
@@ -232,11 +249,13 @@ fn room(s: &Session, layout: &Layout) -> Result<()> {
 }
 
 /// What a separation works on, and checks again when it places the stems: the clip, the sample
-/// it plays, and the arrangement it is in.
+/// it plays, and the arrangement it is in, by its place in the list and the
+/// [`Session::arrangement_era`] that place holds for.
 struct Origin {
     clip: Clip,
     sample: String,
     arrangement: usize,
+    era: u64,
 }
 
 /// The audio clip `p` names, with the sample it plays, in the arrangement in use.
@@ -249,7 +268,7 @@ fn source(s: &Session, p: &Value, layout: &Layout) -> Result<Origin> {
         return Err(Error::BadParam(format!("clip {i} has no audio loaded to separate")));
     }
     room(s, layout)?;
-    Ok(Origin { clip, sample, arrangement: s.project.arrangement })
+    Ok(Origin { clip, sample, arrangement: s.project.arrangement, era: s.arrangement_era })
 }
 
 /// What a separation in the background was started on, as it hands its stems back.
@@ -259,7 +278,8 @@ fn expected(p: &Value) -> Result<Origin> {
     let sample = p.get("sample").and_then(Value::as_str).ok_or_else(|| Error::BadParam("'sample' (the separated sample's path) is required".into()))?;
     let arrangement =
         p.get("arrangement").and_then(crate::commands::whole).ok_or_else(|| Error::BadParam("'arrangement' (where the clip was) is required".into()))?;
-    Ok(Origin { clip, sample: sample.to_string(), arrangement })
+    let era = p.get("era").and_then(Value::as_u64).ok_or_else(|| Error::BadParam("'era' (when the arrangements were last reshaped) is required".into()))?;
+    Ok(Origin { clip, sample: sample.to_string(), arrangement, era })
 }
 
 /// Splits an audio clip's sample into stems and writes them, on a job, and places them ([`place`]).
@@ -271,6 +291,7 @@ fn separate(s: &mut Session, p: &Value) -> Result<Value> {
     asked.insert("expect".into(), json!(origin.clip));
     asked.insert("sample".into(), json!(origin.sample));
     asked.insert("arrangement".into(), json!(origin.arrangement));
+    asked.insert("era".into(), json!(origin.era));
     if flag(p, "background").is_none() {
         asked.insert("background".into(), json!(true));
     }
@@ -288,45 +309,38 @@ fn separate(s: &mut Session, p: &Value) -> Result<Value> {
         let base = safe_name(&named.unwrap_or_else(|| Path::new(sample).file_stem().and_then(|n| n.to_str()).unwrap_or("Audio").to_string()));
         let names = layout.stems.iter().map(|stem| format!("{base} {stem}")).collect();
         let dir = s.recordings_dir()?;
-        let separation = Some(separator.start(mix, layout)?);
-        Ok(StemJob { separation, shape, dir, names, separated: (0, 0), stems: Vec::new(), temps: Vec::new(), made_dir: false, finished: false })
+        let pending = Some((separator, mix, layout));
+        let separated = (0, shape.frames);
+        Ok(StemJob { pending, separation: None, shape, dir, names, separated, stems: Vec::new(), temps: Vec::new(), made_dir: false, finished: false })
     })?;
     if made.stems.is_empty() {
         return Ok(made.value);
     }
-    let files: Vec<String> = made.value["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-    let placed = place(s, layout, &origin, &files, made.stems);
-    if placed.is_err() {
-        forget(&files);
-    }
-    placed
+    place(s, layout, &origin, made.staged, made.stems)
 }
 
-fn forget(files: &[String]) {
-    for file in files {
-        let _ = std::fs::remove_file(file);
-    }
-}
-
-/// Places the stems (written as `files`) of what `origin` names: each played by a copy of the
-/// clip's channel (its settings, routing and the part of the sample it plays the same) and put
-/// as a copy of the clip on a new track of its own, the stems' tracks in the layout's order right
-/// under the clip's. Were the clip or its channel changed while the stems were made, or another
-/// arrangement put in use, the files are kept and the playlist is left as it is.
-fn place(s: &mut Session, layout: &Layout, origin: &Origin, files: &[String], stems: Vec<AudioBuffer>) -> Result<Value> {
-    let Origin { clip, sample, arrangement } = origin;
+/// Places the stems (written as the `staged` files) of what `origin` names: each played by a
+/// copy of the clip's channel (its settings, routing and the part of the sample it plays the
+/// same) and put as a copy of the clip on a new track of its own, the stems' tracks in the
+/// layout's order right under the clip's. Were the clip or its channel changed while the stems
+/// were made, or another arrangement put in use or the arrangements reshaped, the files are kept
+/// and the playlist is left as it is. Turned away, the files go.
+fn place(s: &mut Session, layout: &Layout, origin: &Origin, staged: Staged, stems: Vec<AudioBuffer>) -> Result<Value> {
+    let Origin { clip, sample, arrangement, era } = origin;
     let channel = match clip.source {
         ClipSource::Audio { channel } => s.project.channels.iter().find(|c| c.id == channel && c.plugin.sample == *sample).cloned(),
         _ => None,
     };
-    let Some(channel) = channel.filter(|_| s.project.arrangement == *arrangement && s.project.clips.contains(clip)) else {
+    let same = s.arrangement_era == *era && s.project.arrangement == *arrangement && s.project.clips.contains(clip);
+    let Some(channel) = channel.filter(|_| same) else {
         let warning =
             "The clip changed while it was separated, or another arrangement is in use: the playlist is left as it is, and the stems are kept as files";
-        return Ok(json!({"files": files, "tracks": [], "warning": warning}));
+        return Ok(json!({"files": staged.keep(), "tracks": [], "warning": warning}));
     };
     room(s, layout)?;
+    let files = staged.files().to_vec();
     let (mut tracks, mut channels, mut clips) = (Vec::new(), Vec::new(), Vec::new());
-    for (k, ((stem, path), audio)) in layout.stems.iter().zip(files).zip(stems).enumerate() {
+    for (k, ((stem, path), audio)) in layout.stems.iter().zip(&files).zip(stems).enumerate() {
         s.add_sample(path, audio);
         let track = clip.track.saturating_add(1 + k);
         sub(s, "playlist.insertTrack", &json!({"track": track}))?;
@@ -345,11 +359,14 @@ fn place(s: &mut Session, layout: &Layout, origin: &Origin, files: &[String], st
         channels.push(at);
         tracks.push(track);
     }
-    Ok(json!({"stems": layout.stems, "files": files, "tracks": tracks, "channels": channels, "clips": clips}))
+    Ok(json!({"stems": layout.stems, "files": staged.keep(), "tracks": tracks, "channels": channels, "clips": clips}))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
     use loopcraft_audio::{PlayMode, render_offline};
 
     use super::*;
@@ -367,8 +384,16 @@ mod tests {
     }
 
     /// A stand-in for a model: a chain of crossovers. Each stem but the last is the band between
-    /// two cutoffs, the last everything above the highest, so the stems add up to the mix.
-    struct Crossover(Fault);
+    /// two cutoffs, the last everything above the highest, so the stems add up to the mix. It
+    /// counts the times it was started.
+    struct Crossover {
+        fault: Fault,
+        starts: AtomicUsize,
+    }
+
+    fn model(fault: Fault) -> Arc<Crossover> {
+        Arc::new(Crossover { fault, starts: AtomicUsize::new(0) })
+    }
 
     /// One-pole low-pass coefficients for the cutoffs between the stems, lowest first.
     fn cutoffs(count: usize, rate: u32) -> Vec<f32> {
@@ -391,11 +416,12 @@ mod tests {
         }
 
         fn start(&self, mix: Arc<AudioBuffer>, layout: &'static Layout) -> Result<Box<dyn Separation>> {
+            self.starts.fetch_add(1, Ordering::Relaxed);
             let count = layout.stems.len();
             let coefficients = cutoffs(count, mix.sample_rate);
             let empty = AudioBuffer { sample_rate: mix.sample_rate, channels: vec![Vec::new(); mix.channels.len()] };
             let lows = vec![vec![0.0; count - 1]; mix.channels.len()];
-            Ok(Box::new(Split { mix, at: 0, coefficients, lows, stems: vec![empty; count], fault: self.0 }))
+            Ok(Box::new(Split { mix, at: 0, coefficients, lows, stems: vec![empty; count], fault: self.fault }))
         }
     }
 
@@ -451,7 +477,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("loopcraft-stems-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = Session { path: Some(dir.join("song.loopproj").to_str().unwrap().to_string()), ..Session::default() };
-        s.separator = Some(Arc::new(Crossover(Fault::None)));
+        s.separator = Some(model(Fault::None));
         s.jobs.sliced = true;
         s.execute("playlist.addClip", &json!({"track": 0, "start": 0})).unwrap();
         s.add_sample("mix.wav", mix());
@@ -543,10 +569,17 @@ mod tests {
     fn it_runs_in_the_background_shows_progress_and_a_cancel_leaves_nothing() {
         let (mut s, dir, i) = session("background");
         let (before, steps) = (s.project.clone(), s.history().0.len());
-        // A clip alone starts a job: the project and the disk are left alone until it ends.
+        let crossover = model(Fault::None);
+        s.separator = Some(crossover.clone());
+        // A clip alone starts a job, which starts the model: the project and the disk are left
+        // alone until it ends, and the answer does not wait for the model.
         let started = s.execute("tools.stems", &json!({"clip": i})).unwrap();
         let job = started["job"].as_u64().unwrap();
         assert!(Arc::ptr_eq(&s.project, &before) && recordings(&dir).is_empty(), "nothing yet");
+        assert_eq!(crossover.starts.load(Ordering::Relaxed), 0, "the model is started in the job");
+        assert!(s.jobs()[0].cancellable && s.jobs()[0].stage == "Separating");
+        s.poll_jobs();
+        assert_eq!(crossover.starts.load(Ordering::Relaxed), 1);
         s.poll_jobs();
         let running = s.jobs();
         assert!(running.len() == 1 && running[0].cancellable && running[0].stage == "Separating", "{running:?}");
@@ -610,6 +643,106 @@ mod tests {
         s.execute("arrangement.select", &json!({"arrangement": 0})).unwrap();
         assert_eq!(s.project.tracks.len(), tracks, "nor does the one it was started in, behind the user's back");
         assert_eq!(recordings(&dir).len(), 4, "the stems are kept as files");
+
+        // Separating, then cloning the arrangement and deleting the original: the copy takes its
+        // place in the list, and still gets no stems.
+        s.execute("tools.stems", &json!({"clip": i})).unwrap();
+        s.execute("arrangement.clone", &json!({})).unwrap();
+        s.execute("arrangement.remove", &json!({"arrangement": 0})).unwrap();
+        assert_eq!(s.project.arrangement, 0);
+        let copy = s.project.clone();
+        while s.jobs.busy() {
+            s.poll_jobs();
+        }
+        let result = s.jobs.finished.last().unwrap().result.clone().unwrap();
+        assert!(result["warning"].is_string() && Arc::ptr_eq(&s.project, &copy), "{result}");
+        assert_eq!(recordings(&dir).len(), 8);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn wavs(dir: &Path) -> usize {
+        recordings(dir).iter().filter(|f| f.extension().is_some_and(|e| e == "wav")).count()
+    }
+
+    /// Waits up to half a minute for `done`.
+    fn wait(mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_cancel_after_the_files_are_named_takes_them_back() {
+        let (mut s, dir, i) = session("late-cancel");
+        s.jobs.sliced = false;
+        let before = s.project.clone();
+        let job = s.execute("tools.stems", &json!({"clip": i})).unwrap()["job"].as_u64().unwrap();
+        // The worker names the files and hands its result over; the session has not taken it yet.
+        wait(|| wavs(&dir) == 4);
+        assert_eq!(wavs(&dir), 4);
+        std::thread::sleep(Duration::from_millis(200));
+        s.execute("job.cancel", &json!({"id": job})).unwrap();
+        wait(|| recordings(&dir).is_empty());
+        assert!(recordings(&dir).is_empty(), "{:?}", recordings(&dir));
+        s.poll_jobs();
+        assert!(Arc::ptr_eq(&s.project, &before));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn separations_side_by_side_keep_files_of_their_own() {
+        let (mut s, dir, i) = session("side-by-side");
+        s.jobs.sliced = false;
+        // A second clip, quieter, whose channel has the same name: its files are named alike.
+        let mut quiet = mix();
+        quiet.channels.iter_mut().flatten().for_each(|x| *x *= 0.5);
+        s.add_sample("other/mix.wav", quiet.clone());
+        let j = s.execute("record.import", &json!({"path": "other/mix.wav", "tick": 96, "track": 3})).unwrap()["clip"].as_u64().unwrap() as usize;
+        let named = |s: &Session, k: usize| match s.project.clips[k].source {
+            ClipSource::Audio { channel } => s.project.channels.iter().find(|c| c.id == channel).unwrap().name.clone(),
+            _ => String::new(),
+        };
+        assert_eq!(named(&s, i), named(&s, j));
+        let jobs: Vec<u64> = [i, j].iter().map(|k| s.execute("tools.stems", &json!({"clip": k})).unwrap()["job"].as_u64().unwrap()).collect();
+        wait(|| {
+            s.poll_jobs();
+            !s.jobs.busy()
+        });
+        let files = |job: u64| -> Vec<String> {
+            let result = s.jobs.finished.iter().find(|f| f.id == job).unwrap().result.clone().unwrap();
+            result["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect()
+        };
+        let (a, b) = (files(jobs[0]), files(jobs[1]));
+        let mut all: Vec<&String> = a.iter().chain(&b).collect();
+        all.sort();
+        all.dedup();
+        assert!(all.len() == 8 && wavs(&dir) == 8 && recordings(&dir).len() == 8, "{a:?} {b:?}");
+        // Each job's files add up to its own clip.
+        for (files, mix) in [(a, mix()), (b, quiet)] {
+            let mut sum = vec![vec![0.0f32; mix.frames()]; 2];
+            for file in &files {
+                let stem = loopcraft_audiofile::decode(std::fs::read(file).unwrap(), Some("wav")).unwrap();
+                for (into, from) in sum.iter_mut().zip(&stem.channels) {
+                    into.iter_mut().zip(from).for_each(|(x, y)| *x += y);
+                }
+            }
+            let worst = sum.iter().flatten().zip(mix.channels.iter().flatten()).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+            assert!(worst < 1e-4, "{files:?} are {worst} off their mix");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_name_is_never_given_twice() {
+        let dir = std::env::temp_dir().join(format!("loopcraft-stems-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = |n: u32| if n == 1 { "Loop Drums.wav".to_string() } else { format!("Loop Drums {n}.wav") };
+        // Named one after the other, before either is written, each gets a name of its own.
+        let (first, _) = create_new(&dir, name).unwrap();
+        let (second, _) = create_new(&dir, name).unwrap();
+        assert!(first.ends_with("Loop Drums.wav") && second.ends_with("Loop Drums 2.wav"), "{first:?} {second:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -631,13 +764,13 @@ mod tests {
         assert!(refused(&mut s, json!({"clip": i})).contains("none is installed"));
         // A model whose stems are not the mix's: too few, mono of a stereo mix, a frame short.
         for (fault, says) in [(Fault::TooFew, "3 stems"), (Fault::Mono, "1 channels"), (Fault::Short, "47999 frames")] {
-            s.separator = Some(Arc::new(Crossover(fault)));
+            s.separator = Some(model(fault));
             let e = separated(&mut s, json!({"clip": i})).unwrap_err();
             assert!(e.contains(says) && Arc::ptr_eq(&s.project, &before), "{e}");
             assert!(refused(&mut s, json!({"clip": i, "background": false})).contains(says));
         }
         // A full playlist.
-        s.separator = Some(Arc::new(Crossover(Fault::None)));
+        s.separator = Some(model(Fault::None));
         s.edit().tracks.resize(MAX_TRACKS - 3, loopcraft_project::Track::default());
         let full = s.project.clone();
         assert!(s.execute("tools.stems", &json!({"clip": i})).unwrap_err().to_string().contains("no room"));

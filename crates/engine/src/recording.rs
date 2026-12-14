@@ -509,7 +509,7 @@ impl Session {
     }
 
     /// The first of `name(1)`, `name(2)`… in `dir` that is not there yet.
-    pub(crate) fn free_file(dir: &Path, name: impl Fn(u32) -> String) -> Result<PathBuf> {
+    fn free_file(dir: &Path, name: impl Fn(u32) -> String) -> Result<PathBuf> {
         (1..=MAX_TAKES).map(|n| dir.join(name(n))).find(|f| !f.exists()).ok_or_else(|| Error::Io(format!("{}: no free file name", dir.display())))
     }
 

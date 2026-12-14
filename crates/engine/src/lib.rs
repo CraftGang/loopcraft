@@ -385,6 +385,24 @@ pub struct Session {
     pub perform: perform::State,
     /// What splits an audio clip into stems (`tools.stems`); `None` until a host installs one.
     pub separator: Option<Arc<dyn stems::Separator>>,
+    /// Counts the changes that added, removed or moved arrangements: an arrangement's place in the
+    /// list names the same one only while this stays the same ([`reshaped`]).
+    pub(crate) arrangement_era: u64,
+}
+
+/// Whether `after` has arrangements added, removed or moved against `before`: a switch to another
+/// arrangement or a new name leaves each where it was.
+fn reshaped(before: &Project, after: &Project) -> bool {
+    if before.arrangements.len() != after.arrangements.len() {
+        return true;
+    }
+    if before.arrangements == after.arrangements && before.arrangement == after.arrangement {
+        return false;
+    }
+    // Seen from the same current arrangement, each must hold what it held.
+    let mut seen = before.clone();
+    seen.switch_arrangement(after.arrangement);
+    seen.arrangements.iter().zip(&after.arrangements).any(|(a, b)| (&a.tracks, &a.clips, &a.markers) != (&b.tracks, &b.clips, &b.markers))
 }
 
 impl Default for Session {
@@ -437,6 +455,7 @@ impl Session {
             editing: audiochain::Editing::default(),
             perform: perform::State::default(),
             separator: None,
+            arrangement_era: 0,
         };
         s.load_samples();
         s.sync();
@@ -607,6 +626,9 @@ impl Session {
         let focus = self.project.channels.get(self.channel).map(|c| c.id);
         self.channel = p.channels.iter().position(|c| Some(c.id) == focus).unwrap_or(self.channel);
         to.push((std::mem::replace(&mut self.project, p), label));
+        if to.last().is_some_and(|(was, _)| reshaped(was, &self.project)) {
+            self.arrangement_era += 1;
+        }
         self.dirty = true;
         midiio::forget_places(self);
         true
@@ -668,6 +690,9 @@ impl Session {
         if !Arc::ptr_eq(&before, &self.project) {
             prune(&mut self.project);
             midiio::follow_channel(self);
+            if reshaped(&before, &self.project) {
+                self.arrangement_era += 1;
+            }
         }
         // A command that took the project to edit and left it as it was has changed nothing: no
         // undo step, no unsaved work. (The whole project is compared, but only after the copy the
