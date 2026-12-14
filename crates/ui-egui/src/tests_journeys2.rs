@@ -1517,6 +1517,37 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
     rig.h.state_mut().session.controllers.switches.midi_clock_in = false;
     assert!(project(&rig) == two);
 
+    // A note played and let go on the keyboard, Record off, leaves it open, settings and all.
+    open(&mut rig);
+    set(&mut rig, 1.0, 42.0);
+    rig.run("record.key", json!({"key": 60}));
+    rig.run("record.key", json!({"key": 60, "on": false}));
+    assert!(dialog(&rig).is_some_and(|d| d.params["channel"] == 2), "{}", rig.app().status);
+    assert_eq!((param(&rig, "density"), param(&rig, "seed")), (1.0, 42.0));
+    assert!(project(&rig) == two);
+    rig.click("piano.dialog.cancel");
+
+    // A take is recorded, the rack reordered during it, and the dialog opened after: cancelling
+    // the take puts the rack back as it was, so the row the dialog was opened for is elsewhere.
+    // It closes without touching a row.
+    let ids = |rig: &Rig| rig.app().session.project.channels.iter().map(|ch| ch.id).collect::<Vec<_>>();
+    let order = ids(&rig);
+    rig.run("transport.record", json!({"on": true}));
+    rig.run("transport.play", json!({}));
+    rig.run("record.pass", json!({"from": 0, "drag": "take"}));
+    rig.run("record.pass", json!({"key": 64, "start": 0, "drag": "take"}));
+    rig.run("channel.moveUp", json!({"channel": 2}));
+    open(&mut rig);
+    set(&mut rig, 1.0, 42.0);
+    rig.run("transport.cancelRecording", json!({}));
+    assert_eq!(ids(&rig), order, "the take and the move are taken back");
+    // (What the recorder reports of the pass's end takes the hint bar after the dialog's word.)
+    assert!(dialog(&rig).is_none(), "{}", rig.app().status);
+    rig.key("Enter");
+    assert!((0..order.len()).all(|ch| steps(&rig, 0, ch).len() < 16));
+    rig.run("transport.record", json!({"on": false}));
+    assert!(project(&rig) == two);
+
     // Whatever may move or replace its row or pattern while it is open closes it without
     // touching a row, and says why; Apply (Enter) has nothing left to apply.
     let full = |rig: &Rig| (0..rig.app().session.project.channels.len()).any(|ch| steps(rig, 0, ch).len() == 16);
@@ -1540,7 +1571,6 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
     // The row with the highest channel id deleted, and a channel added in its place: the new one
     // takes the same row and the same id, yet is not the row the dialog was opened for.
     let last = rig.app().session.project.channels.len() - 1;
-    let ids = |rig: &Rig| rig.app().session.project.channels.iter().map(|ch| ch.id).collect::<Vec<_>>();
     let was = ids(&rig);
     assert_eq!(was.iter().max(), was.get(last));
     closes(&mut rig, last, &|rig| {

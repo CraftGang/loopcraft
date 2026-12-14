@@ -51,6 +51,11 @@ pub(crate) const RANDOMIZE_STEPS: &str = "randomizeSteps";
 /// leaves the project as it was: the dialog closes once the count moves on. What only moves the
 /// transport, follows an external clock or selects leaves it open, settings and all.
 pub(crate) const RELISTS: &str = "relists";
+/// The rack and the pattern list as they were when a rack tool was opened ([`places`]), not
+/// handed to the command either. A command that does not count as relisting can still put an
+/// earlier rack back (cancelling a take steps back through the history to where it began): the
+/// dialog closes once they differ too.
+pub(crate) const PLACES: &str = "places";
 
 /// More ticks than a pattern is ever long.
 const TICKS: f64 = 1e6;
@@ -193,6 +198,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             ("channel", "", Input::Fixed),
             ("pattern", "", Input::Fixed),
             (RELISTS, "", Input::Fixed),
+            (PLACES, "", Input::Fixed),
             ("density", "Density", Input::Number(0.0, 1.0, 0.4, 0.05)),
             SEED,
         ],
@@ -318,16 +324,30 @@ fn on_steps(tool: &Tool) -> bool {
 /// command that may relist the rack or the patterns has run since (so neither can have moved or
 /// been replaced). `None` otherwise, so Apply never lands on another row or pattern.
 fn steps_target(app: &LoopcraftApp, params: &Map<String, Value>) -> Option<Map<String, Value>> {
-    (params.get(RELISTS)?.as_u64()? == app.relists).then_some(())?;
+    (params.get(RELISTS)?.as_u64().is_some() && params.get(PLACES)?.as_u64().is_some() && !moved_on(app, params)).then_some(())?;
     let mut sent = params.clone();
     sent.remove(RELISTS);
+    sent.remove(PLACES);
     Some(sent)
 }
 
-/// Whether a command that may relist the rack or the patterns ran since a rack tool's dialog
-/// was opened (by the count it was opened with; without one, it is not counted).
+/// Whether, since a rack tool's dialog was opened, a command that may relist the rack or the
+/// patterns ran, or the rack or the pattern list is another (by the marks it was opened with;
+/// one it lacks is not counted).
 fn moved_on(app: &LoopcraftApp, params: &Map<String, Value>) -> bool {
-    params.get(RELISTS).and_then(Value::as_u64).is_some_and(|at| at != app.relists)
+    let at = |key: &str| params.get(key).and_then(Value::as_u64);
+    at(RELISTS).is_some_and(|at| at != app.relists) || at(PLACES).is_some_and(|at| at != places(&app.session.project))
+}
+
+/// A fingerprint of what is where: the rack's channels by id, in order, and the patterns by
+/// name, in order. Notes, tempo and every setting leave it as it is.
+pub(crate) fn places(project: &loopcraft_project::Project) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    project.channels.iter().for_each(|ch| ch.id.hash(&mut hash));
+    project.patterns.len().hash(&mut hash);
+    project.patterns.iter().for_each(|p| p.name.hash(&mut hash));
+    hash.finish()
 }
 
 /// Paints the dialog and applies what is clicked to `params`. Returns what its buttons said:

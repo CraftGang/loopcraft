@@ -612,6 +612,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     params["seed"] = json!(app.session.revision % 10_000);
                     params["pattern"] = json!(app.session.pattern);
                     params[pianotools::RELISTS] = json!(app.relists);
+                    params[pianotools::PLACES] = json!(pianotools::places(&app.session.project));
                     pianotools::open(app, pianotools::RANDOMIZE_STEPS, &params);
                 }
                 picked => {

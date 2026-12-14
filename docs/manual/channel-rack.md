@@ -106,8 +106,9 @@ random ones, as one step to undo; longer notes and the notes after the first bar
 keeps to the row and pattern it was opened for, and to its settings, even if another pattern or
 row is selected meanwhile. Any other command while it is open (a step clicked, the rack reordered,
 a channel or pattern added or deleted, an undo, a project opened, even the same one again) closes
-it without changing the row; selecting, playing (an external clock it follows included, with
-its tempo) and opening windows do not. **Cancel** or Escape leaves the row as it was.
+it without changing the row, as does cancelling a take that puts the rack back as it was before.
+Selecting, playing (an external clock it follows included, with its tempo), playing or recording
+notes and opening windows do not. **Cancel** or Escape leaves the row as it was.
 
 ## Selecting several channels
 
