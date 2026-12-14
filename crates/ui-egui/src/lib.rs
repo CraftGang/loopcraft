@@ -626,6 +626,9 @@ pub struct LoopcraftApp {
     hint_shown: String,
     /// Last command error, shown in the hint bar until the next hint.
     pub(crate) status: String,
+    /// The drag (its undo key) a command of which put a warning in `status`: the rest of the drag
+    /// leaves it there.
+    warned_drag: Option<String>,
     /// Something to tell that is no error (what a controller is waited for, what was last
     /// tweaked): shown in the hint bar as plain lettering, until the next command.
     pub(crate) notice: String,
@@ -736,6 +739,7 @@ impl LoopcraftApp {
             hint: String::new(),
             hint_shown: String::new(),
             status: String::new(),
+            warned_drag: None,
             notice: String::new(),
             transport: Transport::default(),
             meters: Vec::new(),
@@ -1047,7 +1051,16 @@ impl LoopcraftApp {
                 // What the command did but warns about (a file it could not read or play) is shown
                 // as an error would be: the command still did what it could.
                 let warned: Vec<&str> = v["warnings"].as_array().map_or(Vec::new(), |w| w.iter().filter_map(Value::as_str).collect());
-                self.status = warned.join("; ");
+                // A warning from a step of a drag stays through the rest of it (the steps after
+                // the first one that warned have nothing to warn of).
+                let drag = params.get("drag").and_then(Value::as_str);
+                if !warned.is_empty() {
+                    self.status = warned.join("; ");
+                    self.warned_drag = drag.map(str::to_string);
+                } else if drag.is_none() || drag != self.warned_drag.as_deref() {
+                    self.status.clear();
+                    self.warned_drag = None;
+                }
                 // A plugin added by hand opens its editor. (A command from outside does not come
                 // this way, and a channel made for a file is not asked to show its knobs.)
                 let added = match id {
@@ -1078,6 +1091,7 @@ impl LoopcraftApp {
             }
             Err(e) => {
                 self.status = e.to_string();
+                self.warned_drag = None;
                 None
             }
         }

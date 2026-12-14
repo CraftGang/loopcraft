@@ -116,6 +116,18 @@ pub(crate) fn menu<const N: usize>(
     id: &str,
     items: impl FnOnce() -> [(&'static str, &'static str, Value); N],
 ) -> Option<(&'static str, Value)> {
+    linking_menu(app, resp, id, items, None)
+}
+
+/// [`menu`], with the controllers of the mixer on offer for `link` after the items, where no
+/// item links a hardware controller (whose target they are on offer for beside it).
+fn linking_menu<const N: usize>(
+    app: &mut LoopcraftApp,
+    resp: &Response,
+    id: &str,
+    items: impl FnOnce() -> [(&'static str, &'static str, Value); N],
+    link: Option<Value>,
+) -> Option<(&'static str, Value)> {
     let mut picked = None;
     resp.context_menu(|ui| {
         let menu = format!("{id}.menu");
@@ -130,6 +142,11 @@ pub(crate) fn menu<const N: usize>(
                 picked = Some(link);
             }
         }
+        if let Some(target) = &link
+            && let Some(link) = internal_controllers(app, ui, &menu, target)
+        {
+            picked = Some(link);
+        }
     });
     picked
 }
@@ -137,32 +154,46 @@ pub(crate) fn menu<const N: usize>(
 /// A submenu of the Peak and Envelope Controllers in the mixer that can drive `target`, each
 /// picked to link it besides what it drives already (`<menu>.internal.<insert>-<slot>`). Nothing
 /// where the mixer has none, or the target is none a controller drives.
-fn internal_controllers(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, target: &Value) -> Option<(&'static str, Value)> {
-    let project = &app.session.project;
-    let target_is = serde_json::from_value::<Target>(target.clone()).ok().filter(|target| project.can_link(target))?;
-    // Not a knob of its own.
-    let own = |at: (usize, usize)| matches!(target_is, Target::EffectMix { insert, slot } | Target::EffectParam { insert, slot, .. } | Target::EffectEnabled { insert, slot } if (insert, slot) == at);
-    let slots = project.mixer.iter().enumerate().flat_map(|(i, insert)| insert.effects.iter().enumerate().map(move |(n, fx)| ((i, n), fx)));
-    let controllers: Vec<((usize, usize), String, bool)> = slots
-        .filter(|(at, fx)| fx.plugin.kind.controller().is_some() && !own(*at))
-        .map(|((i, n), fx)| {
-            ((i, n), format!("{}: {}", insert_name(&app.session, i), crate::workspace::kind_label(fx.plugin.kind)), fx.links.contains(&target_is))
-        })
-        .collect();
+pub(crate) fn internal_controllers(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, target: &Value) -> Option<(&'static str, Value)> {
+    let target_is = serde_json::from_value::<Target>(target.clone()).ok()?;
+    let controllers = controller_choices(&app.session, &target_is);
     if controllers.is_empty() {
         return None;
     }
     let mut picked = None;
     let entry = widgets::sub_menu(ui, "Link to internal controller", |ui| {
-        for ((insert, slot), name, linked) in &controllers {
-            // One it drives already is greyed out.
-            if widgets::menu_item(app, ui, menu, &format!("internal.{insert}-{slot}"), name, !linked) {
-                picked = Some(("mixer.linkEffect", json!({"insert": insert, "slot": slot, "target": target})));
+        // A mixer full of controllers scrolls.
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for ((insert, slot), name, linked) in &controllers {
+                // One it drives already is greyed out.
+                if widgets::menu_item(app, ui, menu, &format!("internal.{insert}-{slot}"), name, !linked) {
+                    picked = Some(("mixer.linkEffect", json!({"insert": insert, "slot": slot, "target": target})));
+                }
             }
-        }
+        });
     });
     widgets::submenu(app, ui, &format!("{menu}.internal"), "Link to internal controller", &entry);
     picked
+}
+
+/// The Peak and Envelope Controllers of the mixer that can drive `target` (none when it is nothing
+/// a controller drives): each with where it is, its name with its slot and mixer track (two of a
+/// kind on one track are told apart, and so are tracks of one name), and whether it drives
+/// `target` already. Not a controller whose own knob `target` is.
+pub(crate) fn controller_choices(session: &Session, target: &Target) -> Vec<((usize, usize), String, bool)> {
+    let project = &session.project;
+    if !project.can_link(target) {
+        return Vec::new();
+    }
+    let own = |at: (usize, usize)| matches!(*target, Target::EffectMix { insert, slot } | Target::EffectParam { insert, slot, .. } | Target::EffectEnabled { insert, slot } if (insert, slot) == at);
+    let slots = project.mixer.iter().enumerate().flat_map(|(i, insert)| insert.effects.iter().enumerate().map(move |(n, fx)| ((i, n), fx)));
+    slots
+        .filter(|(at, fx)| fx.plugin.kind.controller().is_some() && !own(*at))
+        .map(|((i, n), fx)| {
+            let name = format!("{} in slot {} of {} (track {i})", crate::workspace::kind_label(fx.plugin.kind), n + 1, insert_name(session, i));
+            ((i, n), name, fx.links.contains(target))
+        })
+        .collect()
 }
 
 /// What every control of a parameter offers on a right-click: an automation clip of `target`,
@@ -540,7 +571,9 @@ fn send(app: &mut LoopcraftApp, ui: &Ui, i: usize, center: Pos2) {
     // A plain send is the sidechain switched off: either way the send is made when it is missing.
     let sidechain = |on: bool| json!({"insert": from, "to": i, "on": on});
     let routes = || [only(), ("Sidechain to this track", "mixer.sidechain", sidechain(true)), ("Send to this track", "mixer.sidechain", sidechain(false))];
-    if let Some((command, params)) = menu(app, &resp, &id, routes) {
+    // A send that is there is a target a controller in the mixer can drive.
+    let level_target = src.sends.iter().any(|s| s.to == i).then(|| json!({"type": "send-level", "insert": from, "to": i}));
+    if let Some((command, params)) = linking_menu(app, &resp, &id, routes, level_target) {
         app.exec(command, params);
     } else if level == 0.0 && resp.clicked() {
         app.exec("mixer.send", json!({"insert": from, "to": i, "level": 1.0}));

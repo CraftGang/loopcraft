@@ -647,8 +647,9 @@ fn track_height<'de, D: serde::Deserializer<'de>>(de: D) -> Result<f32, D::Error
     Height::deserialize(de)?.points().ok_or_else(|| serde::de::Error::custom("a track height is points or small, normal or large"))
 }
 
+/// Saved as a [`SlotFile`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "SlotFile", into = "SlotFile")]
 pub struct EffectSlot {
     pub plugin: Plugin,
     pub enabled: bool,
@@ -658,32 +659,50 @@ pub struct EffectSlot {
     /// its tail has rung out, and is back with the first sound that reaches it.
     pub smart_disable: bool,
     /// A controller only ([`PluginKind::controller`]): what its level drives ([`Project::can_link`]),
-    /// each target once, in the order they were linked, [`MAX_DRIVEN`] at most. A file from before
-    /// a controller drove more than one thing names its one target as `link`.
-    #[serde(alias = "link", deserialize_with = "one_or_more", skip_serializing_if = "Vec::is_empty")]
+    /// each target once, in the order they were linked, [`MAX_DRIVEN`] at most.
     pub links: Vec<Target>,
     /// Which effect this is while the app runs: the same through edits of the project (a copy of
     /// the project keeps it), another for every effect made, loaded or pasted
     /// ([`EffectSlot::renew`]). The renderer knows an effect by it as the effects around it change.
     /// Never saved, and no part of what the effect is ([`PartialEq`]).
-    #[serde(skip, default = "next_instance")]
     pub instance: u64,
 }
 
-/// What a controller drives as a file has it: a list of targets, or one target alone (or nothing)
-/// as files wrote it before a controller drove more than one thing ([`EffectSlot::links`]).
-fn one_or_more<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Target>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Links {
-        More(Vec<Target>),
-        One(Target),
+/// An effect slot as a file has it. The first target a controller drives is `link`, where files
+/// had the one target of a controller before it drove more: a build from then reads it as it did,
+/// and leaves out only the rest, `more_links`. So the file format stays as it was.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct SlotFile {
+    plugin: Plugin,
+    enabled: bool,
+    mix: f32,
+    smart_disable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link: Option<Target>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    more_links: Vec<Target>,
+}
+
+impl Default for SlotFile {
+    fn default() -> Self {
+        SlotFile::from(EffectSlot::default())
     }
-    Ok(match Option::<Links>::deserialize(de)? {
-        Some(Links::More(targets)) => targets,
-        Some(Links::One(target)) => vec![target],
-        None => Vec::new(),
-    })
+}
+
+impl From<EffectSlot> for SlotFile {
+    fn from(slot: EffectSlot) -> Self {
+        let EffectSlot { plugin, enabled, mix, smart_disable, links, instance: _ } = slot;
+        let mut links = links.into_iter();
+        SlotFile { plugin, enabled, mix, smart_disable, link: links.next(), more_links: links.collect() }
+    }
+}
+
+impl From<SlotFile> for EffectSlot {
+    fn from(file: SlotFile) -> Self {
+        let SlotFile { plugin, enabled, mix, smart_disable, link, more_links } = file;
+        EffectSlot { plugin, enabled, mix, smart_disable, links: link.into_iter().chain(more_links).collect(), instance: next_instance() }
+    }
 }
 
 /// A number no effect made before has had ([`EffectSlot::instance`]).

@@ -633,6 +633,46 @@ fn clipped(rig: &Rig) -> usize {
 }
 
 #[test]
+fn a_controller_that_drives_the_most_it_can_lists_every_link_and_says_why_one_more_is_not_linked() {
+    use loopcraft_project::{MAX_DRIVEN, Target};
+    // A Peak Controller on track 1 that drives the faders and pans of tracks 4 on: as many as a controller drives.
+    let (mut rig, _) = start("linklimit", |s| {
+        s.execute("mixer.addEffect", &json!({"insert": 1, "kind": "peak-controller"})).unwrap();
+        while s.project.mixer.len() < 4 + MAX_DRIVEN / 2 {
+            s.execute("mixer.addInsert", &json!({})).unwrap();
+        }
+        for n in 0..MAX_DRIVEN {
+            let kind = if n % 2 == 0 { "insert-volume" } else { "insert-pan" };
+            s.execute("mixer.linkEffect", &json!({"insert": 1, "slot": 0, "target": {"type": kind, "insert": 4 + n / 2}})).unwrap();
+        }
+    });
+    let links = |rig: &Rig| rig.app().session.project.mixer[1].effects[0].links.clone();
+    rig.h.state_mut().open_plugin(crate::PluginTarget::Effect(1, 0));
+    rig.frames(3);
+    let window = "plugin.Effect(1, 0)";
+
+    // Waiting for one more, a fader dragged over many frames is not linked, and says so to the end of the drag.
+    rig.click(&format!("{window}.link"));
+    // (The master's fader, in sight beside the last tracks the mixer scrolled to.)
+    let fader = rig.rect("mixer.0.volume").center();
+    rig.drag(fader, fader - vec2(0.0, 30.0));
+    rig.frames(3);
+    let status = rig.app().status.clone();
+    assert!(status.contains("not linked") && status.contains(&format!("at most {MAX_DRIVEN}")), "{status}");
+    assert_eq!((links(&rig).len(), rig.app().session.controllers.linking), (MAX_DRIVEN, None));
+    assert!(rig.app().session.project.mixer[0].volume < 1.0, "the fader moved");
+
+    // The menu of its links stays inside the window, and the last of them is there to be picked.
+    let row = rig.rect(&format!("{window}.link")).center();
+    rig.click_at(row, json!({"button": "secondary"}));
+    let all = rig.rect(&format!("{window}.link.menu.unlinkAll"));
+    assert!(all.bottom() <= 900.0, "Unlink all is in sight: {all:?}");
+    rig.click(&format!("{window}.link.menu.unlink{}", MAX_DRIVEN - 1));
+    let left = links(&rig);
+    assert_eq!((left.len(), left.last()), (MAX_DRIVEN - 1, Some(&Target::InsertVolume { insert: 3 + MAX_DRIVEN / 2 })), "{}", rig.app().status);
+}
+
+#[test]
 fn journey_14_mixing_in_depth() {
     use loopcraft_project::{Target, loudness};
     let (mut rig, dir, answers) = start_answering("journey14", |_| {});
@@ -692,6 +732,11 @@ fn journey_14_mixing_in_depth() {
     // track moves one to the right, and all of it goes with it.
     let send = rig.rect("mixer.4.send").center();
     rig.pick(send, "mixer.4.send.menu", "sidechainToThisTrack");
+    // The send's own menu links its level to the controller, besides the fader it drives; and the controller's menu unlinks it again.
+    rig.pick(send, "mixer.4.send.menu", "internal.1-0");
+    assert_eq!(mixer(&rig, 1).effects[0].links, [volume(3), Target::SendLevel { insert: 1, to: 4 }], "{}", rig.app().status);
+    rig.pick(row, &format!("{window}.link.menu"), "unlink1");
+    assert_eq!(mixer(&rig, 1).effects[0].links, [volume(3)], "{}", rig.app().status);
     let fader = rig.rect("mixer.1.volume").center();
     rig.pick(fader, "mixer.1.volume.menu", "createAutomationClip");
     assert_eq!(project(&rig).automation[0].target, Target::InsertVolume { insert: 1 }, "{}", rig.app().status);

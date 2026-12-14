@@ -13,9 +13,8 @@ use crate::{
 };
 
 /// The file format this build writes. A file from a later one loads with a warning: what this
-/// build does not know of it is left out. Format 4 writes what a controller drives as a list
-/// (`links`), where format 3 wrote one target (`link`).
-pub const VERSION: u32 = 4;
+/// build does not know of it is left out.
+pub const VERSION: u32 = 3;
 /// The last tick anything lies at or lasts for: half the range, so a start plus a length never overflows.
 pub const MAX_TICK: Tick = u32::MAX / 2;
 /// Arrangements a project holds at most.
@@ -547,7 +546,16 @@ mod tests {
         assert_eq!(links, [vec![volume(2)], vec![], vec![], vec![], vec![volume(4), volume(5)]]);
         // The links are part of the file, and a slot without one writes nothing of them.
         let saved = serde_json::to_string(&p).unwrap();
-        assert_eq!((saved.matches(r#""links":"#).count(), serde_json::from_str::<Project>(&saved).unwrap() == p), (2, true));
+        let written = (saved.matches(r#""link":"#).count(), saved.matches(r#""more_links":"#).count());
+        assert_eq!((written, serde_json::from_str::<Project>(&saved).unwrap() == p), ((2, 1), true));
+        // The first is where a file had a controller's one link, so a build from before reads that
+        // one as it did; the format stays as it was.
+        let slot = &serde_json::to_value(&p).unwrap()["mixer"][3]["effects"][0];
+        assert_eq!(
+            (&slot["link"], &slot["more_links"]),
+            (&serde_json::json!({"type": "insert-volume", "insert": 4}), &serde_json::json!([{"type": "insert-volume", "insert": 5}]))
+        );
+        assert_eq!(p.version, 3);
         // A controller drives so many targets at most.
         p.mixer.resize(MAX_DRIVEN, Insert::default());
         let many: Vec<Target> = (0..MAX_DRIVEN).flat_map(|insert| [volume(insert), Target::InsertPan { insert }]).collect();
@@ -582,9 +590,9 @@ mod tests {
         assert_eq!(p.sanitise(), Vec::<String>::new());
         let links: Vec<_> = p.mixer[1].effects.iter().map(|slot| slot.links.clone()).collect();
         assert_eq!(links, [vec![Target::InsertVolume { insert: 1 }], vec![], vec![]]);
-        // Saved again it is a list, and reads back the same.
+        // Saved again it is written as it was read, and reads back the same.
         let saved = serde_json::to_string(&p).unwrap();
-        assert!(saved.contains(r#""links":[{"type":"insert-volume","insert":1}]"#) && !saved.contains(r#""link":"#), "{saved}");
+        assert!(saved.contains(r#""link":{"type":"insert-volume","insert":1}"#) && !saved.contains("more_links"), "{saved}");
         assert_eq!(serde_json::from_str::<Project>(&saved).unwrap(), p);
     }
 }

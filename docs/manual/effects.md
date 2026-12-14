@@ -94,9 +94,9 @@ kick.
    ones before, and the row names them all. A controller drives up to 64 controls; past that, the
    status line says the control was not linked.
 
-You can also start from the control: right-click a knob or fader and choose **Link to internal
-controller**, then the controller by its mixer track and name. A controller that already drives the
-control is greyed out.
+You can also start from the control: right-click a knob, a fader or a connected send knob and
+choose **Link to internal controller**, then the controller, named with its slot and its mixer
+track's name and number. A controller that already drives the control is greyed out.
 
 **Base** is where the linked control stands while the track is silent, and **Amount** how far a
 full-level sound moves it from there: negative moves it down (ducking), positive up. Both are on
@@ -105,7 +105,8 @@ set how fast it follows the level up and down. **Mute** silences the track's own
 controller has heard it, for a track that is only there to drive something.
 
 Click **Link to…** again to stop waiting. Right-click it for **Unlink** and the name of each control
-it drives (an effect's knob with its mixer track and slot), to remove that one link and leave the
+it drives (an effect's knob with its mixer track and slot, and the track number or rack row where
+two names are the same), to remove that one link and leave the
 others working, or **Unlink all**. While a
 controller is linked, it sets its controls: moving one by hand changes the stored value, which you
 hear again when the controller is switched off or unlinked. Each link follows the controller and its
@@ -259,6 +260,8 @@ you change it.
 - An Envelope Controller is not triggered by audio clips.
 - A saved mixer track state (`.loopmix`) and a copy of a track to another do not keep a Peak or
   Envelope Controller's links.
+- A project opened in a LoopCraft from before a controller drove several controls keeps only the
+  first control each controller drives.
 - Automating a Maximizer's look-ahead or its on/off switch moves its track out of time with the
   others while the automation plays. A Maximizer with look-ahead placed before a sidechained
   Compressor on the same track makes the compressor react early by the look-ahead.
