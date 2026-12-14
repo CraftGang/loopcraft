@@ -222,25 +222,62 @@ fn a_maximizer_that_looks_ahead_holds_the_peaks_between_the_samples_and_distorts
 
 /// A kick on mixer track 1 that is heard nowhere (its Peak Controller mutes it) and a held pad
 /// on track 2, whose level the controller drives when it is linked.
-fn pumped(link: Option<Target>) -> Project {
+fn pumped(links: &[Target]) -> Project {
     let mut p = Project { tempo: 120.0, ..Project::default() };
     let kick = p.channels[0].id;
     p.patterns[0].notes.insert(kick, beats());
     let pad = p.add_channel(Channel { plugin: Plugin::new(PluginKind::TripleOsc), insert: 2, ..Channel::default() }).unwrap();
     p.patterns[0].notes.insert(p.channels[pad].id, vec![Note { len: 16 * STEP, ..Note::default() }]);
     let follower = plugin_with(PluginKind::PeakController, &[(pk::ATTACK, 1.0), (pk::RELEASE, 60.0), (pk::BASE, 0.8), (pk::AMOUNT, -1.0), (pk::MUTE, 1.0)]);
-    p.mixer[1].effects = vec![EffectSlot { link, ..slot(follower) }];
+    p.mixer[1].effects = vec![EffectSlot { links: links.to_vec(), ..slot(follower) }];
     p
+}
+
+/// [`pumped`] with a second pad on mixer track 3, and only the pad on track `heard` heard.
+fn pumped_two(links: &[Target], heard: usize) -> Project {
+    let mut p = pumped(links);
+    let pad = p.add_channel(Channel { plugin: Plugin::new(PluginKind::TripleOsc), insert: 3, ..Channel::default() }).unwrap();
+    p.patterns[0].notes.insert(p.channels[pad].id, vec![Note { len: 16 * STEP, key: 67, ..Note::default() }]);
+    for ch in p.channels.iter_mut().filter(|ch| ch.insert >= 2 && ch.insert != heard) {
+        ch.volume = 0.0;
+    }
+    p
+}
+
+#[test]
+fn one_peak_controller_ducks_every_track_it_is_linked_to_and_each_link_goes_on_its_own() {
+    let bank = Arc::new(SampleBank::new());
+    let energy = |out: &AudioBuffer, from: f64, to: f64| out.channels[0][(from * 44100.0) as usize..(to * 44100.0) as usize].iter().map(|s| s * s).sum::<f32>();
+    let volume = |insert| Target::InsertVolume { insert };
+    // Whether the pad on `heard` is ducked on every beat and back up before the next, against itself unlinked.
+    let ducked = |links: &[Target], heard: usize| {
+        let (out, alone) = (offline(&pumped_two(links, heard), &bank), offline(&pumped_two(&[], heard), &bank));
+        assert!(energy(&alone, 0.02, 0.07) > 0.05, "the pad on track {heard} plays");
+        (0..4).all(|beat| {
+            let t = f64::from(beat) * 0.5;
+            let (hit, back, was) = (energy(&out, t + 0.02, t + 0.07), energy(&out, t + 0.44, t + 0.49), energy(&alone, t + 0.44, t + 0.49));
+            hit * 4.0 < energy(&alone, t + 0.02, t + 0.07) && back > was * 0.7 && back < was * 1.01
+        })
+    };
+    // Linked to both faders, the one controller moves each with the kick.
+    let both = [volume(2), volume(3)];
+    assert!(ducked(&both, 2) && ducked(&both, 3));
+    // Its first link removed, the track it drove plays untouched, and the other is ducked as before.
+    let mut p = pumped_two(&both, 3);
+    p.mixer[1].effects[0].links.remove(0);
+    assert_eq!(p.mixer[1].effects[0].links, [volume(3)]);
+    assert!(!ducked(&[volume(3)], 2) && ducked(&[volume(3)], 3));
+    assert_eq!(fingerprint(&offline(&p, &bank)), fingerprint(&offline(&pumped_two(&[volume(3)], 3), &bank)));
 }
 
 #[test]
 fn a_peak_controller_ducks_another_track_on_every_hit_and_lets_it_back_up() {
     let bank = Arc::new(SampleBank::new());
     let energy = |out: &AudioBuffer, from: f64, to: f64| out.channels[0][(from * 44100.0) as usize..(to * 44100.0) as usize].iter().map(|s| s * s).sum::<f32>();
-    let alone = offline(&pumped(None), &bank);
+    let alone = offline(&pumped(&[]), &bank);
     assert!(energy(&alone, 0.02, 0.07) > 0.1, "unlinked, the pad plays untouched and the kick is muted");
     // No compressor, no automation clip, pattern mode: the controller alone moves the fader.
-    let project = pumped(Some(Target::InsertVolume { insert: 2 }));
+    let project = pumped(&[Target::InsertVolume { insert: 2 }]);
     assert!(project.clips.is_empty() && project.automation.is_empty());
     let ducked = offline(&project, &bank);
     for beat in 0..4 {
@@ -262,14 +299,14 @@ fn a_peak_controller_ducks_another_track_on_every_hit_and_lets_it_back_up() {
     assert!(energy(&lifted, 0.02, 0.07) > energy(&lifted, 0.44, 0.49) * 4.0);
     // Switched off, or with its target gone, it drives nothing; unmuted, the kick passes as it came.
     for unlinked in
-        [|p: &mut Project| p.mixer[1].effects[0].enabled = false, |p: &mut Project| p.mixer[1].effects[0].link = Some(Target::InsertVolume { insert: 99 })]
+        [|p: &mut Project| p.mixer[1].effects[0].enabled = false, |p: &mut Project| p.mixer[1].effects[0].links = vec![Target::InsertVolume { insert: 99 }]]
     {
         let mut p = project.clone();
         unlinked(&mut p);
         let out = offline(&p, &bank);
         assert!(energy(&out, 0.02, 0.07) >= energy(&alone, 0.02, 0.07));
     }
-    let mut heard = pumped(None);
+    let mut heard = pumped(&[]);
     heard.mixer[1].effects[0].plugin.set(pk::MUTE, 0.0);
     let mut bare = heard.clone();
     bare.mixer[1].effects.clear();
@@ -300,7 +337,7 @@ fn enveloped(set: &[(usize, f32)]) -> Project {
     for &(param, value) in set {
         envelope.set(param, value);
     }
-    p.mixer[3].effects = vec![EffectSlot { link: Some(Target::InsertVolume { insert: 2 }), ..slot(envelope) }];
+    p.mixer[3].effects = vec![EffectSlot { links: vec![Target::InsertVolume { insert: 2 }], ..slot(envelope) }];
     p
 }
 
@@ -309,7 +346,7 @@ fn an_envelope_controller_moves_its_link_along_the_envelope_of_every_triggering_
     let bank = Arc::new(SampleBank::new());
     let energy = |out: &AudioBuffer, from: f64, to: f64| out.channels[0][(from * 44100.0) as usize..(to * 44100.0) as usize].iter().map(|s| s * s).sum::<f32>();
     let mut unlinked = enveloped(&[]);
-    unlinked.mixer[3].effects[0].link = None;
+    unlinked.mixer[3].effects[0].links.clear();
     let alone = offline(&unlinked, &bank);
     assert!(energy(&alone, 0.3, 0.45) > 0.1, "unlinked, the pad plays untouched");
 
@@ -815,7 +852,7 @@ fn an_envelope_keeps_its_place_when_what_it_drives_moves_up_its_insert() {
     // A reverb, a filter and a controller with a slow attack that drives the filter's cutoff.
     let mut p = keyed(&[(ev::ATTACK, 200.0), (ev::SUSTAIN, 0.0)]);
     let mut envelope = p.mixer[3].effects.remove(0);
-    envelope.link = Some(Target::EffectParam { insert: 3, slot: 1, param: 0 });
+    envelope.links = vec![Target::EffectParam { insert: 3, slot: 1, param: 0 }];
     p.mixer[3].effects = vec![slot(Plugin::new(PluginKind::Reverb)), slot(Plugin::new(PluginKind::Filter)), envelope];
     let mut r = Renderer::new(Arc::new(p.clone()), bank, RATE as f32);
     r.note_on(0, 60, 1.0);
@@ -826,7 +863,7 @@ fn an_envelope_keeps_its_place_when_what_it_drives_moves_up_its_insert() {
     let mut edited = p.clone();
     edited.mixer[3].effects.remove(0);
     if let Some(slot) = edited.mixer[3].effects.get_mut(1) {
-        slot.link = Some(Target::EffectParam { insert: 3, slot: 0, param: 0 });
+        slot.links = vec![Target::EffectParam { insert: 3, slot: 0, param: 0 }];
     }
     r.set_project(Arc::new(edited));
     blocks(&mut r, 2);
@@ -1327,7 +1364,7 @@ fn a_controller_switches_another_on_a_block_late_whatever_their_order() {
         let mut p = enveloped(&[]);
         p.mixer[3].effects[0].enabled = false;
         let switch = |driven: usize| EffectSlot {
-            link: Some(Target::EffectEnabled { insert: 3, slot: driven }),
+            links: vec![Target::EffectEnabled { insert: 3, slot: driven }],
             ..slot(plugin_with(PluginKind::EnvelopeController, &[(ev::BASE, 1.0), (ev::AMOUNT, 0.0)]))
         };
         if switch_first {

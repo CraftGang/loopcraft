@@ -23,7 +23,9 @@ pub use plugins::{
     freq_shifter, granular, imager, lofi, loudness, maximizer, multiband, osc3, parametric_eq, peak_controller, pitch_shifter, sampler, shaper, slicer,
     soundfont, strings, stutter, tone_gen, tuner, vocoder, wavetable,
 };
-pub use sanitise::{CLIP_GAIN_DB, MAX_ARRANGEMENTS, MAX_CHANNELS, MAX_EFFECTS, MAX_INSERTS, MAX_LINKS, MAX_PATH, MAX_POINTS, MAX_TICK, MAX_TRACKS, VERSION};
+pub use sanitise::{
+    CLIP_GAIN_DB, MAX_ARRANGEMENTS, MAX_CHANNELS, MAX_DRIVEN, MAX_EFFECTS, MAX_INSERTS, MAX_LINKS, MAX_PATH, MAX_POINTS, MAX_TICK, MAX_TRACKS, VERSION,
+};
 pub use settings::{ARPS, ChannelSettings, DIVISIONS, Setting, division};
 
 /// Ticks per quarter note.
@@ -655,15 +657,33 @@ pub struct EffectSlot {
     /// Smart disable: the effect is left out of the render while it has nothing to work on and
     /// its tail has rung out, and is back with the first sound that reaches it.
     pub smart_disable: bool,
-    /// A controller only ([`PluginKind::controller`]): what its level drives ([`Project::can_link`]).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub link: Option<Target>,
+    /// A controller only ([`PluginKind::controller`]): what its level drives ([`Project::can_link`]),
+    /// each target once, in the order they were linked, [`MAX_DRIVEN`] at most. A file from before
+    /// a controller drove more than one thing names its one target as `link`.
+    #[serde(alias = "link", deserialize_with = "one_or_more", skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Target>,
     /// Which effect this is while the app runs: the same through edits of the project (a copy of
     /// the project keeps it), another for every effect made, loaded or pasted
     /// ([`EffectSlot::renew`]). The renderer knows an effect by it as the effects around it change.
     /// Never saved, and no part of what the effect is ([`PartialEq`]).
     #[serde(skip, default = "next_instance")]
     pub instance: u64,
+}
+
+/// What a controller drives as a file has it: a list of targets, or one target alone (or nothing)
+/// as files wrote it before a controller drove more than one thing ([`EffectSlot::links`]).
+fn one_or_more<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Target>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Links {
+        More(Vec<Target>),
+        One(Target),
+    }
+    Ok(match Option::<Links>::deserialize(de)? {
+        Some(Links::More(targets)) => targets,
+        Some(Links::One(target)) => vec![target],
+        None => Vec::new(),
+    })
 }
 
 /// A number no effect made before has had ([`EffectSlot::instance`]).
@@ -682,7 +702,7 @@ impl EffectSlot {
 
 impl Default for EffectSlot {
     fn default() -> Self {
-        EffectSlot { plugin: Plugin::new(PluginKind::Reverb), enabled: true, mix: 1.0, smart_disable: false, link: None, instance: next_instance() }
+        EffectSlot { plugin: Plugin::new(PluginKind::Reverb), enabled: true, mix: 1.0, smart_disable: false, links: Vec::new(), instance: next_instance() }
     }
 }
 
@@ -696,8 +716,8 @@ pub fn same_effects(a: &Project, b: &Project) -> bool {
 
 impl PartialEq for EffectSlot {
     fn eq(&self, other: &Self) -> bool {
-        let EffectSlot { plugin, enabled, mix, smart_disable, link, instance: _ } = self;
-        (plugin, enabled, mix, smart_disable, link) == (&other.plugin, &other.enabled, &other.mix, &other.smart_disable, &other.link)
+        let EffectSlot { plugin, enabled, mix, smart_disable, links, instance: _ } = self;
+        (plugin, enabled, mix, smart_disable, links) == (&other.plugin, &other.enabled, &other.mix, &other.smart_disable, &other.links)
     }
 }
 

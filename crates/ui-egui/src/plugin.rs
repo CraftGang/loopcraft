@@ -206,7 +206,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     // A controller (Peak or Envelope), where it is, and what it drives.
     let link = match target {
         Place::Effect(insert, slot) if plugin.kind.controller().is_some() => {
-            Some(((insert, slot), project.mixer.get(insert).and_then(|m| m.effects.get(slot)?.link.as_ref())))
+            Some(((insert, slot), project.mixer.get(insert).and_then(|m| m.effects.get(slot)).map_or(&[][..], |fx| &fx.links[..])))
         }
         _ => None,
     };
@@ -416,20 +416,36 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
         // Like linking a hardware controller, the other way round: it waits, and takes the next knob that moves.
         let row = Rect::from_min_size(plot.min, vec2(plot.width(), PRESET_ROW - 6.0));
         let waiting = app.session.controllers.linking == Some((insert, slot));
-        let hint = "Link to…: click, then move a knob or fader. Right-click unlinks";
-        let resp = widgets::hit(app, ui, &format!("{tag}.link"), row, Sense::click(), hint);
+        let hint = "Link to…: click, then move a knob or fader; each one linked is driven besides the others. Right-click unlinks";
+        let id = format!("{tag}.link");
+        let resp = widgets::hit(app, ui, &id, row, Sense::click(), hint);
         widgets::button_face(&p, row, &resp, t::BUTTON(), false);
         p.text(row.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, "LINK TO…", t::display(10.5), t::TEXT_DIM());
-        let (what, color) = match driven {
+        let names: Vec<String> = driven.iter().map(|target| loopcraft_engine::controllers::target_name(&app.session, target)).collect();
+        let (what, color) = match names.as_slice() {
             _ if waiting => ("Move a knob or fader".to_string(), t::ACCENT()),
-            Some(driven) => (loopcraft_engine::controllers::target_name(&app.session, driven), t::TEXT()),
-            None => ("Nothing yet".to_string(), t::TEXT_DIM()),
+            [] => ("Nothing yet".to_string(), t::TEXT_DIM()),
+            names => (names.join(", "), t::TEXT()),
         };
         p.with_clip_rect(row).text(row.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, what, font(10.5), color);
         if resp.clicked() {
             app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "learn": !waiting}));
-        } else if resp.secondary_clicked() {
-            app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "clear": true}));
+        }
+        // Each link goes on its own, or all of them at once.
+        let mut unlink = None;
+        resp.context_menu(|ui| {
+            let menu = format!("{id}.menu");
+            for (n, name) in names.iter().enumerate() {
+                if widgets::menu_item(app, ui, &menu, &format!("unlink{n}"), &format!("Unlink {name}"), true) {
+                    unlink = Some(json!(n));
+                }
+            }
+            if widgets::menu_item(app, ui, &menu, "unlinkAll", "Unlink all", !names.is_empty()) {
+                unlink = Some(Value::Null);
+            }
+        });
+        if let Some(link) = unlink {
+            app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "clear": true, "link": link}));
         }
     }
     top += display;

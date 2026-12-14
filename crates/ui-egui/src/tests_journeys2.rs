@@ -664,8 +664,16 @@ fn journey_14_mixing_in_depth() {
     assert_eq!(rig.app().session.controllers.linking, Some((1, 0)));
     let fader = rig.rect("mixer.3.volume").center();
     rig.drag(fader, fader - vec2(0.0, 3.0));
-    let link = mixer(&rig, 1).effects[0].link.clone();
-    assert!(matches!(link, Some(Target::InsertVolume { insert: 3 })) && rig.app().session.controllers.linking.is_none(), "{link:?} {}", rig.app().status);
+    let link = mixer(&rig, 1).effects[0].links.clone();
+    assert!(matches!(link[..], [Target::InsertVolume { insert: 3 }]) && rig.app().session.controllers.linking.is_none(), "{link:?} {}", rig.app().status);
+    // LINK TO… again: the next fader is driven besides the first. Its menu takes one link away and leaves the other.
+    rig.click(&format!("{window}.link"));
+    let fader = rig.rect("mixer.4.volume").center();
+    rig.drag(fader, fader - vec2(0.0, 3.0));
+    assert_eq!(mixer(&rig, 1).effects[0].links, [Target::InsertVolume { insert: 3 }, Target::InsertVolume { insert: 4 }], "{}", rig.app().status);
+    let row = rig.rect(&format!("{window}.link")).center();
+    rig.pick(row, &format!("{window}.link.menu"), "unlink1");
+    assert_eq!(mixer(&rig, 1).effects[0].links, [Target::InsertVolume { insert: 3 }], "{}", rig.app().status);
     let (near, far) = bar(&mut rig);
     assert!(near < far * 0.6, "the hat is ducked after the kick: {near} against {far}");
 
@@ -683,8 +691,8 @@ fn journey_14_mixing_in_depth() {
     assert_eq!(moved.mixer[2].sends.iter().map(|s| (s.to, s.sidechain)).collect::<Vec<_>>(), [(4, true)]);
     assert!(moved.mixer[1].sends.is_empty() && moved.mixer[1].effects.is_empty());
     assert_eq!(
-        (moved.automation[0].target.clone(), moved.mixer[2].effects[0].link.clone()),
-        (Target::InsertVolume { insert: 2 }, Some(Target::InsertVolume { insert: 3 }))
+        (moved.automation[0].target.clone(), moved.mixer[2].effects[0].links.clone()),
+        (Target::InsertVolume { insert: 2 }, vec![Target::InsertVolume { insert: 3 }])
     );
     assert_eq!(rig.app().plugin_windows, [crate::PluginTarget::Effect(2, 0)], "the effect's window follows it");
     let (near, far) = bar(&mut rig);

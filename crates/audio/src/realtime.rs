@@ -94,10 +94,11 @@ fn bounds(project: &Project) -> (usize, usize, usize) {
 
 /// The controllers (Peak and Envelope) of `project` that are linked to something, on or off (an
 /// automation clip may switch them): each with its mixer track, its slot, the indexes of its base
-/// and amount, and what it drives.
+/// and amount, and what it drives, once for every target it is linked to.
 fn controllers(project: &Project) -> impl Iterator<Item = (usize, usize, &EffectSlot, (usize, usize), &Target)> {
     let slots = project.mixer.iter().enumerate().flat_map(|(i, insert)| insert.effects.iter().enumerate().map(move |(n, slot)| (i, n, slot)));
-    slots.filter_map(|(i, n, slot)| Some((i, n, slot, slot.plugin.kind.controller()?, slot.link.as_ref()?)))
+    let linked = slots.filter_map(|(i, n, slot)| Some((i, n, slot, slot.plugin.kind.controller()?)));
+    linked.flat_map(|(i, n, slot, knobs)| slot.links.iter().map(move |target| (i, n, slot, knobs, target)))
 }
 
 /// The channels, mixer and tempo of a project with the automation under the playhead and what

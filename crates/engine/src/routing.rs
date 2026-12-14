@@ -4,7 +4,7 @@
 //! its slots. Inserts are addressed by index, so whatever moves them renumbers everything that
 //! names one ([`renumber`]).
 
-use loopcraft_project::{ClipSource, EffectSlot, Insert, Plugin, PluginKind, Send, Target};
+use loopcraft_project::{ClipSource, EffectSlot, Insert, MAX_DRIVEN, Plugin, PluginKind, Send, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -61,7 +61,7 @@ pub const COMMANDS: &[Command] = &[
         "Link controller",
         "",
         "",
-        "insert?, slot (a Peak or Envelope Controller), target? (as automation.add takes it; the last tweaked parameter when omitted), learn? (true: the next parameter that is tweaked; false: stops waiting), clear? (true: the link goes)",
+        "insert?, slot (a Peak or Envelope Controller), target? (as automation.add takes it; the last tweaked parameter when omitted), learn? (true: the next parameter that is tweaked; false: stops waiting), clear? (true: a link goes), link? (with clear: which link goes, by its place among the controller's; all of them when omitted); a target is linked besides the ones before",
         link_effect,
     ),
     no_history(cmd("mixer.layout", "Mixer layout", "", "", "layout? (compact|wide|large; the next one when omitted)", layout)),
@@ -256,7 +256,7 @@ fn replace_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let (kind, at) = (plugin_kind(p, false)?, slot_at(s, p)?);
     let slot = slot_mut(s, p)?;
     // (What a Peak Controller drove was its own: the effect that takes its slot drives nothing.)
-    let mut new = EffectSlot { plugin: Plugin::new(kind), link: None, ..slot.clone() };
+    let mut new = EffectSlot { plugin: Plugin::new(kind), links: Vec::new(), ..slot.clone() };
     new.renew();
     let was = std::mem::replace(slot, new).plugin.kind;
     rekind(s, at, was, kind);
@@ -274,7 +274,7 @@ fn copy_effect(s: &mut Session, p: &Value) -> Result<Value> {
 fn paste_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let mut fx = s.effect_clip.clone().ok_or_else(|| Error::BadParam("no effect has been copied (mixer.copyEffect)".into()))?;
     // What a copied Peak Controller drove may have left the project since.
-    fx.link = fx.link.filter(|target| s.project.can_link(target));
+    fx.links.retain(|target| s.project.can_link(target));
     // A paste is an effect of its own, not the one it was copied from.
     fx.renew();
     if p.get("slot").is_some_and(|slot| !slot.is_null()) {
@@ -360,7 +360,7 @@ pub(crate) fn retarget(s: &mut Session, mut keep: impl FnMut(&mut Target) -> boo
     let project = s.edit();
     project.controllers.retain_mut(|link| keep(&mut link.target));
     for slot in project.mixer.iter_mut().flat_map(|insert| &mut insert.effects) {
-        slot.link = slot.link.take().and_then(|mut target| keep(&mut target).then_some(target));
+        slot.links.retain_mut(&mut keep);
     }
     // Automation clips are addressed by index too: the playlist follows the ones that stay.
     let mut kept = 0;
@@ -385,7 +385,8 @@ pub(crate) fn retarget(s: &mut Session, mut keep: impl FnMut(&mut Target) -> boo
     s.controllers.linking = None;
 }
 
-/// Sets, clears or waits for what the controller (Peak or Envelope) in a slot drives.
+/// Adds to, clears or waits for what the controller (Peak or Envelope) in a slot drives: a link to
+/// another target is one more ([`EffectSlot::links`]), and each goes on its own.
 fn link_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let at = slot_at(s, p)?;
     let slot = s.project.mixer.get(at.0).ok_or_else(|| missing("mixer track", at.0))?.effects.get(at.1).ok_or_else(|| missing("effect slot", at.1))?;
@@ -399,16 +400,32 @@ fn link_effect(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.controllers.linking = None;
     if flag(p, "clear") == Some(true) {
-        slot_mut(s, p)?.link = None;
-        return Ok(json!({"linked": false}));
+        let which = if p.get("link").is_some_and(|link| !link.is_null()) { Some(need(p, "link")? as usize) } else { None };
+        let links = &mut slot_mut(s, p)?.links;
+        match which {
+            None => links.clear(),
+            Some(n) if n < links.len() => {
+                links.remove(n);
+            }
+            Some(n) => return Err(missing("controller link", n)),
+        }
+        return Ok(json!({"linked": false, "links": links.len()}));
     }
     let target = if p.get("target").is_some_and(|target| !target.is_null()) { parse_target(p)? } else { crate::controllers::last_tweaked(s)? };
     let label = describe_target(&s.project, &target)?.0;
     if !s.project.can_link(&target) {
         return Err(Error::BadParam(format!("a {} can't drive {}: the length of the song goes by it", kind.label(), label.to_lowercase())));
     }
-    slot_mut(s, p)?.link = Some(target);
-    Ok(json!({"linked": true, "label": label}))
+    let links = &mut slot_mut(s, p)?.links;
+    let n = match links.iter().position(|linked| *linked == target) {
+        Some(n) => n,
+        None if links.len() >= MAX_DRIVEN => return Err(Error::BadParam(format!("a {} drives at most {MAX_DRIVEN} targets", kind.label()))),
+        None => {
+            links.push(target);
+            links.len() - 1
+        }
+    };
+    Ok(json!({"linked": true, "label": label, "link": n}))
 }
 
 fn move_insert(s: &mut Session, p: &Value) -> Result<Value> {
@@ -458,7 +475,7 @@ fn adopt(dst: &mut Insert, src: Insert) {
         .into_iter()
         .take(MAX_EFFECTS)
         .map(|fx| {
-            let mut fx = EffectSlot { mix: within(fx.mix, 0.0, 1.0, 1.0), link: None, ..fx };
+            let mut fx = EffectSlot { mix: within(fx.mix, 0.0, 1.0, 1.0), links: Vec::new(), ..fx };
             fx.renew();
             fx
         })
@@ -1055,9 +1072,9 @@ mod tests {
         let link = |s: &Session| {
             let mut slots = s.project.mixer.iter().enumerate().flat_map(|(i, insert)| insert.effects.iter().enumerate().map(move |(n, fx)| (i, n, fx)));
             let found = slots.find(|(_, _, fx)| fx.plugin.kind == loopcraft_project::PluginKind::PeakController);
-            found.map(|(i, n, fx)| ((i, n), fx.link.clone()))
+            found.map(|(i, n, fx)| ((i, n), fx.links.clone()))
         };
-        let chorus = |insert: usize, slot: usize| Some(Target::EffectParam { insert, slot, param: 1 });
+        let chorus = |insert: usize, slot: usize| vec![Target::EffectParam { insert, slot, param: 1 }];
         let linked = run(&mut s, "mixer.linkEffect", json!({"insert": 2, "slot": 1, "target": {"type": "effect-param", "insert": 4, "slot": 1, "param": 1}}));
         assert_eq!((linked["label"].as_str(), link(&s)), (Some("Chorus Depth"), Some(((2, 1), chorus(4, 1)))));
         // Only a Peak Controller is linked, to something the project has, and never to the tempo.
@@ -1087,25 +1104,25 @@ mod tests {
         assert_eq!(link(&s), Some(((8, 0), chorus(2, 0))), "depth is the flanger's second parameter too");
         // The target goes: the link is cleared, the controller stays. One undo step brings both back.
         run(&mut s, "mixer.removeEffect", json!({"insert": 2, "slot": 0}));
-        assert_eq!(link(&s), Some(((8, 0), None)));
+        assert_eq!(link(&s), Some(((8, 0), vec![])));
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(link(&s), Some(((8, 0), chorus(2, 0))));
         run(&mut s, "mixer.removeInsert", json!({"insert": 2}));
-        assert_eq!(link(&s), Some(((7, 0), None)));
+        assert_eq!(link(&s), Some(((7, 0), vec![])));
         // What the copy drove is gone by now: pasted, it drives nothing. Nor does the effect that replaces a controller.
         run(&mut s, "mixer.pasteEffect", json!({"insert": 3}));
-        assert_eq!(s.project.mixer[3].effects.last().map(|fx| (fx.plugin.kind.id(), fx.link.clone())), Some(("peak-controller", None)));
+        assert_eq!(s.project.mixer[3].effects.last().map(|fx| (fx.plugin.kind.id(), fx.links.clone())), Some(("peak-controller", vec![])));
         let pasted = s.project.mixer[3].effects.len() - 1;
         run(&mut s, "mixer.removeEffect", json!({"insert": 3, "slot": pasted}));
         run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0, "target": {"type": "channel-volume", "channel": 2}}));
         run(&mut s, "mixer.replaceEffect", json!({"insert": 7, "slot": 0, "kind": "gate"}));
-        assert!(s.project.mixer[7].effects[0].link.is_none());
+        assert!(s.project.mixer[7].effects[0].links.is_empty());
         run(&mut s, "edit.undo", json!({}));
 
         // A channel is a target like any other, and goes like any other.
-        assert_eq!(link(&s), Some(((7, 0), Some(Target::ChannelVolume { channel: 2 }))));
+        assert_eq!(link(&s), Some(((7, 0), vec![Target::ChannelVolume { channel: 2 }])));
         run(&mut s, "channel.remove", json!({"channel": 1}));
-        assert_eq!(link(&s), Some(((7, 0), None)));
+        assert_eq!(link(&s), Some(((7, 0), vec![])));
 
         // "Link to…": the controller waits, and the next parameter that is tweaked is its target
         // (not a knob of its own, and not the tempo), as one undo step of its own.
@@ -1113,27 +1130,42 @@ mod tests {
         assert_eq!(s.inspect()["controllers"]["linking"], json!([7, 0]));
         run(&mut s, "mixer.effect", json!({"insert": 7, "slot": 0, "param": "base", "value": 0.5}));
         run(&mut s, "transport.tempo", json!({"bpm": 120}));
-        assert_eq!((s.controllers.linking, link(&s)), (Some((7, 0)), Some(((7, 0), None))));
+        assert_eq!((s.controllers.linking, link(&s)), (Some((7, 0)), Some(((7, 0), vec![]))));
         run(&mut s, "mixer.set", json!({"insert": 3, "volume": 0.9}));
-        assert_eq!((s.controllers.linking, link(&s)), (None, Some(((7, 0), Some(Target::InsertVolume { insert: 3 })))));
+        let (volume, pan) = (Target::InsertVolume { insert: 3 }, Target::InsertPan { insert: 5 });
+        assert_eq!((s.controllers.linking, link(&s)), (None, Some(((7, 0), vec![volume.clone()]))));
         assert_eq!(s.history().0.last(), Some(&"Link controller"));
         run(&mut s, "edit.undo", json!({}));
-        assert_eq!((link(&s), s.project.mixer[3].volume), (Some(((7, 0), None)), 0.9));
+        assert_eq!((link(&s), s.project.mixer[3].volume), (Some(((7, 0), vec![])), 0.9));
         run(&mut s, "edit.redo", json!({}));
-        // Without a target it takes the last tweaked parameter; waiting is called off, and so is the link.
+        // Without a target it takes the last tweaked parameter, besides what it drove; waiting is called off, and so is the link.
         run(&mut s, "mixer.set", json!({"insert": 5, "pan": 0.5}));
-        run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0}));
-        assert_eq!(link(&s), Some(((7, 0), Some(Target::InsertPan { insert: 5 }))));
+        assert_eq!(run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0}))["link"], json!(1));
+        assert_eq!(link(&s), Some(((7, 0), vec![volume.clone(), pan.clone()])));
         run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0, "learn": true}));
         assert_eq!(run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0, "learn": false})), json!({"waiting": false}));
-        run(&mut s, "mixer.set", json!({"insert": 3, "volume": 0.5}));
-        assert_eq!(link(&s), Some(((7, 0), Some(Target::InsertPan { insert: 5 }))));
-        assert_eq!(run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0, "clear": true})), json!({"linked": false}));
-        assert_eq!(link(&s), Some(((7, 0), None)));
-        // A saved track state leaves the link behind: it named things by their place in this mixer.
+        run(&mut s, "mixer.set", json!({"insert": 4, "volume": 0.5}));
+        assert_eq!(link(&s), Some(((7, 0), vec![volume.clone(), pan.clone()])));
+        // A target linked again is the link it has: nothing is added.
+        let again = run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0, "target": {"type": "insert-volume", "insert": 3}}));
+        assert_eq!((again["link"].clone(), link(&s)), (json!(0), Some(((7, 0), vec![volume.clone(), pan.clone()]))));
+        // Each link goes on its own, by its place; one that is not there is an error and changes nothing.
+        assert!(s.execute("mixer.linkEffect", &json!({"insert": 7, "slot": 0, "clear": true, "link": 2})).is_err());
+        assert_eq!(run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0, "clear": true, "link": 0})), json!({"linked": false, "links": 1}));
+        assert_eq!(link(&s), Some(((7, 0), vec![pan.clone()])));
+        run(&mut s, "edit.undo", json!({}));
+        // Without a place, they all go.
+        assert_eq!(run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0, "clear": true})), json!({"linked": false, "links": 0}));
+        assert_eq!(link(&s), Some(((7, 0), vec![])));
+        // The target of one link goes: the others stay.
         run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0, "target": {"type": "insert-volume", "insert": 3}}));
-        run(&mut s, "mixer.duplicate", json!({"insert": 7, "to": 9}));
-        assert_eq!(s.project.mixer[9].effects.first().map(|fx| (fx.plugin.kind.id(), fx.link.clone())), Some(("peak-controller", None)));
+        run(&mut s, "mixer.linkEffect", json!({"insert": 7, "slot": 0, "target": {"type": "insert-volume", "insert": 4}}));
+        assert_eq!(link(&s), Some(((7, 0), vec![volume.clone(), Target::InsertVolume { insert: 4 }])));
+        run(&mut s, "mixer.removeInsert", json!({"insert": 4}));
+        assert_eq!(link(&s), Some(((6, 0), vec![volume.clone()])));
+        // A saved track state leaves the links behind: they named things by their place in this mixer.
+        run(&mut s, "mixer.duplicate", json!({"insert": 6, "to": 9}));
+        assert_eq!(s.project.mixer[9].effects.first().map(|fx| (fx.plugin.kind.id(), fx.links.clone())), Some(("peak-controller", vec![])));
     }
 
     #[test]
@@ -1153,7 +1185,7 @@ mod tests {
         assert_eq!(plugin(&s).get(ev::SUSTAIN), 0.0);
         // Linked like a Peak Controller, to anything but the tempo.
         let linked = run(&mut s, "mixer.linkEffect", json!({"insert": 2, "slot": 0, "target": {"type": "insert-volume", "insert": 3}}));
-        assert_eq!((linked["linked"].as_bool(), s.project.mixer[2].effects[0].link.clone()), (Some(true), Some(Target::InsertVolume { insert: 3 })));
+        assert_eq!((linked["linked"].as_bool(), s.project.mixer[2].effects[0].links.clone()), (Some(true), vec![Target::InsertVolume { insert: 3 }]));
         assert!(s.execute("mixer.linkEffect", &json!({"insert": 2, "slot": 0, "target": {"type": "tempo"}})).is_err());
         run(&mut s, "mixer.addEffect", json!({"insert": 2, "kind": "reverb"}));
         assert!(s.execute("mixer.linkEffect", &json!({"insert": 2, "slot": 1, "target": {"type": "insert-volume", "insert": 3}})).is_err());

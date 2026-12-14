@@ -32,6 +32,8 @@ pub const MAX_EFFECTS: usize = 10;
 pub const MAX_POINTS: usize = 1 << 14;
 /// The most controller links a project holds.
 pub const MAX_LINKS: usize = 256;
+/// The most targets one controller (Peak or Envelope) drives ([`crate::EffectSlot::links`]).
+pub const MAX_DRIVEN: usize = 64;
 /// The longest path of a pad's file, in bytes: longer than a file system takes.
 pub const MAX_PATH: usize = 4096;
 /// The range of an audio clip's own gain, in decibels.
@@ -322,12 +324,22 @@ impl Project {
         let mut kept = links.iter();
         r.keep(&mut self.controllers, "a controller link to nothing the project has was dropped", |_| kept.next() == Some(&true));
         r.cap(&mut self.controllers, MAX_LINKS, "a controller link past the most a project holds was dropped");
-        // A link is a controller's, and to something the project has.
-        let linked = |slot: &crate::EffectSlot| slot.plugin.kind.controller().is_some() && slot.link.as_ref().is_some_and(|target| self.can_link(target));
-        let dead: Vec<bool> = self.mixer.iter().flat_map(|insert| &insert.effects).map(|slot| slot.link.is_some() && !linked(slot)).collect();
-        for (slot, _) in self.mixer.iter_mut().flat_map(|insert| &mut insert.effects).zip(&dead).filter(|(_, dead)| **dead) {
-            slot.link = None;
-            r.say("a controller's link to nothing the project has was cleared", 1);
+        // A link is a controller's, and to something the project has; each target once, so many at most.
+        let linked = |slot: &crate::EffectSlot| -> Vec<bool> {
+            let controller = slot.plugin.kind.controller().is_some();
+            slot.links.iter().map(|target| controller && self.can_link(target)).collect()
+        };
+        let alive: Vec<Vec<bool>> = self.mixer.iter().flat_map(|insert| &insert.effects).map(linked).collect();
+        for (slot, alive) in self.mixer.iter_mut().flat_map(|insert| &mut insert.effects).zip(alive) {
+            let mut alive = alive.into_iter();
+            r.keep(&mut slot.links, "a controller's link to nothing the project has was cleared", |_| alive.next() == Some(true));
+            let mut seen = Vec::with_capacity(slot.links.len());
+            r.keep(&mut slot.links, "a controller's second link to the same target was dropped", |target| {
+                let first = !seen.contains(target);
+                seen.push(target.clone());
+                first
+            });
+            r.cap(&mut slot.links, MAX_DRIVEN, "a controller's link past the most it drives was dropped");
         }
 
         r.arrangements(self);
@@ -507,16 +519,49 @@ mod tests {
     #[test]
     fn a_link_stays_with_a_peak_controller_that_has_something_to_drive() {
         let mut p = Project::default();
-        let slot = |kind, link| EffectSlot { plugin: Plugin::new(kind), link: Some(link), ..EffectSlot::default() };
+        let slot = |kind, links: &[Target]| EffectSlot { plugin: Plugin::new(kind), links: links.to_vec(), ..EffectSlot::default() };
         let volume = |insert| Target::InsertVolume { insert };
-        p.mixer[1].effects =
-            vec![slot(PluginKind::PeakController, volume(2)), slot(PluginKind::PeakController, volume(999)), slot(PluginKind::PeakController, Target::Tempo)];
-        p.mixer[2].effects = vec![slot(PluginKind::Reverb, volume(2))];
-        assert_eq!(p.sanitise(), ["a controller's link to nothing the project has was cleared (3 times)"]);
-        let links: Vec<_> = p.mixer.iter().flat_map(|insert| &insert.effects).map(|slot| slot.link.clone()).collect();
-        assert_eq!(links, [Some(volume(2)), None, None, None]);
-        // The link is part of the file, and a slot without one writes nothing of it.
+        p.mixer[1].effects = vec![
+            slot(PluginKind::PeakController, &[volume(2)]),
+            slot(PluginKind::PeakController, &[volume(999)]),
+            slot(PluginKind::PeakController, &[Target::Tempo]),
+        ];
+        p.mixer[2].effects = vec![slot(PluginKind::Reverb, &[volume(2)])];
+        // Of several links, each is held to the same on its own: the ones that drive nothing go, the others stay.
+        p.mixer[3].effects = vec![slot(PluginKind::PeakController, &[volume(4), volume(999), volume(5), volume(4)])];
+        assert_eq!(
+            p.sanitise(),
+            ["a controller's link to nothing the project has was cleared (4 times)", "a controller's second link to the same target was dropped"]
+        );
+        let links: Vec<_> = p.mixer.iter().flat_map(|insert| &insert.effects).map(|slot| slot.links.clone()).collect();
+        assert_eq!(links, [vec![volume(2)], vec![], vec![], vec![], vec![volume(4), volume(5)]]);
+        // The links are part of the file, and a slot without one writes nothing of them.
         let saved = serde_json::to_string(&p).unwrap();
-        assert_eq!((saved.matches(r#""link":"#).count(), serde_json::from_str::<Project>(&saved).unwrap() == p), (1, true));
+        assert_eq!((saved.matches(r#""links":"#).count(), serde_json::from_str::<Project>(&saved).unwrap() == p), (2, true));
+        // A controller drives so many targets at most.
+        p.mixer.resize(MAX_DRIVEN, Insert::default());
+        let many: Vec<Target> = (0..MAX_DRIVEN).flat_map(|insert| [volume(insert), Target::InsertPan { insert }]).collect();
+        p.mixer[3].effects[0].links = many.clone();
+        assert_eq!(p.sanitise(), [format!("a controller's link past the most it drives was dropped ({MAX_DRIVEN} times)")]);
+        assert_eq!(p.mixer[3].effects[0].links, many[..MAX_DRIVEN]);
+    }
+
+    #[test]
+    fn a_file_from_before_a_controller_drove_several_targets_loads_with_its_one_link() {
+        // As files wrote it: one target as `link`, and nothing at all for a slot without one.
+        let mut old = serde_json::to_value(Project::default()).unwrap();
+        old["mixer"][1]["effects"] = serde_json::json!([
+            {"plugin": {"kind": "peak-controller"}, "link": {"type": "insert-volume", "insert": 1}},
+            {"plugin": {"kind": "peak-controller"}, "link": null},
+            {"plugin": {"kind": "peak-controller"}}
+        ]);
+        let mut p: Project = serde_json::from_value(old).unwrap();
+        assert_eq!(p.sanitise(), Vec::<String>::new());
+        let links: Vec<_> = p.mixer[1].effects.iter().map(|slot| slot.links.clone()).collect();
+        assert_eq!(links, [vec![Target::InsertVolume { insert: 1 }], vec![], vec![]]);
+        // Saved again it is a list, and reads back the same.
+        let saved = serde_json::to_string(&p).unwrap();
+        assert!(saved.contains(r#""links":[{"type":"insert-volume","insert":1}]"#) && !saved.contains(r#""link":"#), "{saved}");
+        assert_eq!(serde_json::from_str::<Project>(&saved).unwrap(), p);
     }
 }
