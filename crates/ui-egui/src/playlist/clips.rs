@@ -10,7 +10,7 @@ use craft::behavior::{EditEvent, EditEvents, SelectionChange};
 use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::stack::TrackEvent;
 use craft::timeline::ui::{ClipContent, ClipFace, ClipHandleEdit, ContextTarget, LineOwner, ValueLineEdit};
-use craft::timeline::{ClipEdge, ClipEdit, ClipHandles, TrimKind, ClipId, ClipInfo, TrackId, ValueLineInfo};
+use craft::timeline::{ClipEdge, ClipEdit, ClipHandles, ClipId, ClipInfo, TrackId, TrimKind, ValueLineInfo};
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
