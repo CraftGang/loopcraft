@@ -134,7 +134,8 @@ impl Desk {
         let raise = app.desk.raise.take();
         let output = {
             let mut bodies = Bodies { app: &mut *app };
-            // Every panel's header has its menu (float, dock, close, minimise), as the panels have no rows of their own.
+            // Every window has its panel menu (undock or dock, close), as every production window had its float and
+            // close buttons.
             let config = DockConfig::default().panel_menu_always(true);
             let mut area = DockArea::new("Workspace", Bind::bound(&mut shown), &specs, &mut bodies, config);
             if let Some(panel) = raise {

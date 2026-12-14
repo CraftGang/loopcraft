@@ -112,10 +112,8 @@ fn a_double_click_opens_a_notes_properties() {
     session.execute("note.add", &json!({"start": 96, "len": 96, "key": 72})).unwrap();
     let mut rig = rig(session);
 
-    // The view starts out a point a tick with key 84 in the top row.
-    let (grid, row) = (rig.rect("piano.grid"), rig.app().session.view.piano.key_height);
-    let note = pos2(grid.left() + 96.0 + 40.0, grid.top() + (84.5 - 72.0) * row);
-    rig.click_at(note, json!({"double": true}));
+    // The note is a node of the roll's grid, keyed by its place in the pattern.
+    rig.double_click("piano.note0");
     let app = rig.app();
     assert_eq!(app.session.view.piano.dialog.as_ref().map(|dialog| dialog.tool.as_str()), Some(crate::pianotools::PROPS), "{}", app.status);
     assert_eq!(notes(&rig), [(96, 72, 96)], "and the note is as it was");
@@ -128,25 +126,31 @@ fn escape_closes_the_window_in_front_and_enter_is_its_primary_button() {
     let session = bare();
     let mut rig = rig(session);
     let channels = rig.app().session.project.channels.clone();
-    // The key of a plugin window's first plain knob names the window on screen.
-    let key = |channel: &loopcraft_project::Channel| {
-        let param = channel.plugin.kind.params().iter().find(|d| d.choices.is_empty()).expect("a knob");
-        format!("plugin.Channel({}).{}", channel.id, param.id)
+    // The key of a plugin window's first plain knob names the window on screen: a channel's window
+    // is keyed by the channel's row in the rack.
+    let key = |row: usize| {
+        let param = channels[row].plugin.kind.params().iter().find(|d| d.choices.is_empty()).expect("a knob");
+        format!("plugin.Channel({row}).{}", param.id)
     };
     let targets = [PluginTarget::Channel(channels[0].id), PluginTarget::Channel(channels[1].id)];
     for target in targets {
         rig.h.state_mut().open_plugin(target);
     }
     rig.frames(3);
-    assert!(rig.has(&key(&channels[0])) && rig.has(&key(&channels[1])), "both windows are open");
+    assert!(rig.has(&key(0)) && rig.has(&key(1)), "both windows are open");
 
     // Escape closes the window `Desk::front` reports and leaves the other.
     let Some(crate::Panel::Plugin(front)) = rig.app().desk.front() else { panic!("a plugin window is in front") };
     let (front_at, other_at) = if front == targets[0] { (0, 1) } else { (1, 0) };
     rig.key("Escape");
     rig.frames(3);
-    assert!(!rig.has(&key(&channels[front_at])), "the window in front closed");
-    assert!(rig.has(&key(&channels[other_at])), "the other stays open");
+    eprintln!(
+        "DIAG escape_closes_the_window_in_front_and_enter_is_its_primary_button: front {front:?}; after Escape windows {:?}, plugin keys {:?}",
+        rig.app().plugin_windows,
+        rig.keys("plugin.")
+    );
+    assert!(!rig.has(&key(front_at)), "the window in front closed");
+    assert!(rig.has(&key(other_at)), "the other stays open");
 }
 
 #[test]
@@ -179,7 +183,19 @@ fn the_menus_the_pattern_picker_and_long_lists_are_reached_by_id() {
     let project = rig.app().session.project.clone();
     assert_eq!((project.channels.len(), project.channels[channels].plugin.kind.id()), (channels + 1, "pluck"));
     assert_eq!(rig.app().plugin_windows, [PluginTarget::Channel(project.channels[channels].id)], "an instrument added by hand shows its editor");
+    eprintln!(
+        "DIAG the_menus_the_pattern_picker_and_long_lists_are_reached_by_id: before Escape front {:?}, focused {:?}, panel keys {:?}",
+        rig.app().desk.front(),
+        rig.focused(),
+        rig.keys("panel.")
+    );
     rig.key("Escape");
+    eprintln!(
+        "DIAG the_menus_the_pattern_picker_and_long_lists_are_reached_by_id: after Escape windows {:?}, front {:?}, focused {:?}",
+        rig.app().plugin_windows,
+        rig.app().desk.front(),
+        rig.focused()
+    );
     assert!(rig.app().plugin_windows.is_empty());
 
     rig.click("pattern.picker");
@@ -255,7 +271,19 @@ fn a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead(
     session.execute("transport.seek", &json!({"tick": 768})).unwrap();
     let mut rig = rig(session);
     rig.frames(2);
+    eprintln!(
+        "DIAG a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead: from {:?} to {:?}, tick {}",
+        rig.has("browser.pattern0").then(|| rig.rect("browser.pattern0")),
+        rig.has("playlist.track2.name").then(|| rig.rect("playlist.track2.name")),
+        rig.app().transport.tick
+    );
     rig.send("ui.drag", json!({"from": "browser.pattern0", "to": "playlist.track2.name"}));
+    eprintln!(
+        "DIAG a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead: after the drag clips {:?}, status {:?}, playlist keys {:?}",
+        rig.app().session.project.clips.len(),
+        rig.app().status,
+        rig.keys("playlist.clip")
+    );
     let project = rig.app().session.project.clone();
     let placed: Vec<_> = project.clips.iter().map(|clip| (clip.track, clip.start, clip.source.clone())).collect();
     assert_eq!(placed, [(2, 768, loopcraft_project::ClipSource::Pattern { index: 0 })], "{}", rig.app().status);
@@ -383,7 +411,13 @@ fn presets_of_ones_own_are_saved_asked_about_loaded_renamed_and_deleted_in_the_p
     let set = |rig: &mut Rig, value: f32| rig.run("channel.param", json!({"channel": row, "param": "decay", "value": value}));
     // Save preset… asks for the name, and the preset is on disk under it.
     let save = |rig: &mut Rig, name: &str| {
-        choose(rig, &[&bar, &item("save")]);
+        rig.click(&bar);
+        eprintln!(
+            "DIAG presets_of_ones_own_are_saved_asked_about_loaded_renamed_and_deleted_in_the_plugin_window: after {bar} keys {:?}, focused {:?}",
+            rig.keys(&bar),
+            rig.focused()
+        );
+        rig.click(&item("save"));
         assert!(rig.has("prompt.text"), "the name is asked for");
         rig.text(name);
         rig.key("Enter");
@@ -683,6 +717,13 @@ fn the_welcome_window_shows_on_a_start_without_a_project_and_every_column_opens_
     let saved = || std::fs::read_to_string(dir.join("prefs.json")).unwrap().contains("\"show_welcome\": false");
     assert!(!prefs::welcome(false) && saved() && open(&rig));
     rig.run("options.general", json!({}));
+    eprintln!(
+        "DIAG the_welcome_window_shows_on_a_start_without_a_project_and_every_column_opens_something: settings {:?}, welcome {}, keys {:?}, clipped {:?}",
+        rig.app().session.view.settings,
+        open(&rig),
+        rig.keys("settings."),
+        rig.tree().find_key("settings.general.reopen").into_iter().map(|node| rig.tree().clipped(node)).collect::<Vec<_>>()
+    );
     rig.click("settings.general.welcome");
     assert!(prefs::welcome(false) && !saved());
 }
@@ -713,6 +754,7 @@ fn the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu() {
     let at = line(&mut rig, 1);
     rig.click_at(at, json!({"button": "secondary"}));
     rig.click("pattern.picker.menu.color");
+    eprintln!("DIAG the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu: menu keys {:?}", rig.keys("pattern.picker.menu"));
     // The swatch cells are the members of the row's collection, in palette order.
     let cell = rig.keys("pattern.picker.menu.color").into_iter().find(|key| key != "pattern.picker.menu.color").expect("the swatch cells are listed");
     rig.click(&cell);
@@ -850,6 +892,15 @@ fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
     assert!(rig.app().session.jobs.busy() && rig.app().session.project == demo && !rig.has("confirm.dontSave"));
     finish(&mut rig);
     rig.frames(3);
+    eprintln!(
+        "DIAG an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels: file 4 {}, busy {}, confirm keys {:?}, job keys {:?}, files {:?}, status {:?}",
+        file(4).is_file(),
+        rig.app().session.jobs.busy(),
+        rig.keys("confirm."),
+        rig.keys("jobs."),
+        std::fs::read_dir(&dir).map(|entries| entries.filter_map(|entry| Some(entry.ok()?.file_name())).collect::<Vec<_>>()).unwrap_or_default(),
+        rig.app().status
+    );
     assert!(file(4).is_file() && rig.has("confirm.dontSave") && rig.has("jobs.done.4"));
     rig.click("confirm.dontSave");
     assert!(rig.app().session.project != demo && !rig.app().session.dirty);
