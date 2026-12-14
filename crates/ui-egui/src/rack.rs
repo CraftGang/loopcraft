@@ -19,7 +19,7 @@ use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{ContentPainterCx, PaintShape};
 use craft::ui::runtime::drag::{self, DragPreview, DropMark, DropTarget, DropZone};
-use craft::ui::runtime::env::with_env;
+use craft::ui::runtime::env::{WheelScope, with_env};
 use craft::ui::runtime::measure;
 use craft::ui::style::{DataColor, StyleCx};
 use craft::ui::text::{NumberFace, NumberField};
@@ -447,15 +447,22 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
         acts.extend(menu.inner.flatten().map(|(command, params)| Act::Run(command, params)));
 
         let last = view.project.mixer.len().saturating_sub(1);
-        let insert = NumberField::new(named("mixer track"), Bind::given(Some(ch.insert as f64)))
-            .range(0.0..=last as f64)
-            .step(1.0)
-            .floor_text("—")
-            .face(NumberFace::Readout)
-            .scrub_axis(craft::behavior::Axis::Y)
-            .automation_key(id("insert"))
-            .tooltip("Target mixer track: drag up or down, or turn the wheel; — is the master")
-            .show(ui);
+        // The wheel turns the routing box under the pointer, focused or not.
+        let insert = with_env(
+            ui,
+            |overrides| overrides.wheel = Some(WheelScope::Free),
+            |ui| {
+                NumberField::new(named("mixer track"), Bind::given(Some(ch.insert as f64)))
+                    .range(0.0..=last as f64)
+                    .step(1.0)
+                    .floor_text("—")
+                    .face(NumberFace::Readout)
+                    .scrub_axis(craft::behavior::Axis::Y)
+                    .automation_key(id("insert"))
+                    .tooltip("Target mixer track: drag up or down, or turn the wheel; — is the master")
+                    .show(ui)
+            },
+        );
         for (v, key) in gesture::steps(&insert.edit.events, &id("insert")) {
             let target = v.map(|v| (v.round().max(0.0) as usize).min(last));
             if let Some(target) = target.filter(|target| *target != ch.insert) {
