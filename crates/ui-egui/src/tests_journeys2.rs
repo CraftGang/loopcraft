@@ -1392,16 +1392,17 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
         rig.click(&format!("rack.2.step{step}"));
     }
     let before = project(&rig);
-    let hat = rig.rect("rack.2.name").center();
     let dialog = |rig: &Rig| rig.app().session.view.piano.dialog.clone();
     let param = |rig: &Rig, key: &str| dialog(rig).and_then(|d| d.params.get(key).and_then(serde_json::Value::as_f64)).unwrap_or(f64::NAN);
     // Randomize… in the row's menu opens the dialog for that row, and changes nothing yet.
-    let open = |rig: &mut Rig| {
-        rig.pick(hat, "rack.2.menu", "randomize");
+    let open_row = |rig: &mut Rig, row: usize| {
+        let name = rig.rect(&format!("rack.{row}.name")).center();
+        rig.pick(name, &format!("rack.{row}.menu"), "randomize");
         let shown = dialog(rig);
-        assert!(shown.as_ref().is_some_and(|d| d.tool == RANDOMIZE_STEPS && d.params["channel"] == 2), "{shown:?} {}", rig.app().status);
+        assert!(shown.as_ref().is_some_and(|d| d.tool == RANDOMIZE_STEPS && d.params["channel"] == row), "{shown:?} {}", rig.app().status);
         assert!(rig.has("piano.dialog.density") && rig.has("piano.dialog.seed"));
     };
+    let open = |rig: &mut Rig| open_row(rig, 2);
     // The density in steps of a twentieth, and the seed to `seed`, by the dialog's keys: a
     // bounded number of presses, so keys that stop working fail here rather than loop.
     let set = |rig: &mut Rig, density: f64, seed: f64| {
@@ -1486,23 +1487,51 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
     assert!(project(&rig) == two);
     rig.run("pattern.select", json!({"pattern": 0}));
 
-    // Any change to the project while it is open (the rack reordered; the row deleted and
-    // another channel added in its place) closes it without touching a row, and says why.
+    // Whatever may move or replace its row or pattern while it is open closes it without
+    // touching a row, and says why; Apply (Enter) has nothing left to apply.
     let full = |rig: &Rig| (0..rig.app().session.project.channels.len()).any(|ch| steps(rig, 0, ch).len() == 16);
-    for change in [&[("channel.moveUp", json!({"channel": 2}))][..], &[("channel.remove", json!({"channels": [2]})), ("channel.add", json!({}))]] {
-        open(&mut rig);
-        set(&mut rig, 1.0, 42.0);
-        for (command, params) in change {
-            rig.run(command, params.clone());
-        }
-        let changed = project(&rig);
+    let closes = |rig: &mut Rig, row: usize, change: &dyn Fn(&mut Rig)| {
+        open_row(rig, row);
+        set(rig, 1.0, 42.0);
+        change(rig);
+        let changed = project(rig);
         rig.key("Enter");
-        assert!(dialog(&rig).is_none() && !rig.has("piano.dialog.go") && rig.app().status.contains("project changed"), "{}", rig.app().status);
-        assert!(project(&rig) == changed && !full(&rig));
-        for _ in change {
-            chord(&mut rig, "ctrl", "Z");
-        }
-        assert!(project(&rig) == two);
-    }
+        assert!(dialog(rig).is_none() && !rig.has("piano.dialog.go") && rig.app().status.contains("project changed"), "{}", rig.app().status);
+        assert!(project(rig) == changed && !full(rig));
+    };
+
+    // The rack reordered.
+    closes(&mut rig, 2, &|rig| {
+        rig.run("channel.moveUp", json!({"channel": 2}));
+    });
+    chord(&mut rig, "ctrl", "Z");
+    assert!(project(&rig) == two);
+
+    // The row with the highest channel id deleted, and a channel added in its place: the new one
+    // takes the same row and the same id, yet is not the row the dialog was opened for.
+    let last = rig.app().session.project.channels.len() - 1;
+    let ids = |rig: &Rig| rig.app().session.project.channels.iter().map(|ch| ch.id).collect::<Vec<_>>();
+    let was = ids(&rig);
+    assert_eq!(was.iter().max(), was.get(last));
+    closes(&mut rig, last, &|rig| {
+        rig.run("channel.remove", json!({"channels": [last]}));
+        rig.run("channel.add", json!({}));
+        assert_eq!(ids(rig), was, "the replacement takes the same row and id");
+    });
+    chord(&mut rig, "ctrl", "Z");
+    chord(&mut rig, "ctrl", "Z");
+    assert!(project(&rig) == two);
+
+    // The sole pattern, empty, deleted: a new empty one just like it takes its place, which
+    // leaves the project (and its revision) as it was.
+    rig.run("pattern.remove", json!({"pattern": 1}));
+    rig.run("pattern.remove", json!({"pattern": 0}));
+    assert!(rig.app().session.project.patterns.len() == 1 && rig.app().session.project.patterns[0].notes.values().all(Vec::is_empty));
+    closes(&mut rig, 2, &|rig| {
+        let revision = rig.app().session.revision;
+        rig.run("pattern.remove", json!({"pattern": 0}));
+        assert_eq!(rig.app().session.revision, revision, "the project is as it was");
+    });
+    assert!(steps(&rig, 0, 2).is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }

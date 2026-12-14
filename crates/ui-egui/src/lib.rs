@@ -629,6 +629,10 @@ pub struct LoopcraftApp {
     /// Something to tell that is no error (what a controller is waited for, what was last
     /// tweaked): shown in the hint bar as plain lettering, until the next command.
     pub(crate) notice: String,
+    /// How many commands ran that may have deleted, added or moved patterns or channels: every
+    /// one but selecting, the transport and views. Such a command can leave the project as it
+    /// was (an empty pattern deleted and made again), so the revision does not tell.
+    pub(crate) relists: u64,
     pub(crate) transport: Transport,
     /// Smoothed mixer meters.
     pub(crate) meters: Vec<[f32; 2]>,
@@ -737,6 +741,7 @@ impl LoopcraftApp {
             hint_shown: String::new(),
             status: String::new(),
             notice: String::new(),
+            relists: 0,
             transport: Transport::default(),
             meters: Vec::new(),
             mixer: mixer::State::default(),
@@ -1039,9 +1044,19 @@ impl LoopcraftApp {
         }
     }
 
+    /// Counts the command `id` in [`Self::relists`] unless it only selects, drives the transport
+    /// or shows a view.
+    pub(crate) fn count_relist(&mut self, id: &str) {
+        let keeps = matches!(id, "pattern.select" | "channel.select") || id.starts_with("transport.") || id.starts_with("view.");
+        if !keeps {
+            self.relists += 1;
+        }
+    }
+
     /// Runs a command; an error lands in the hint bar instead of interrupting the user.
     pub(crate) fn exec(&mut self, id: &str, params: Value) -> Option<Value> {
         self.notice.clear();
+        self.count_relist(id);
         match self.session.execute(id, &params) {
             Ok(v) => {
                 // What the command did but warns about (a file it could not read or play) is shown

@@ -179,6 +179,9 @@ impl LoopcraftApp {
     }
 
     fn handle(&mut self, method: &str, p: &Value) -> Result<Value, String> {
+        if let Some(command) = p.get("command").and_then(Value::as_str).filter(|_| method == "engine.execute") {
+            self.count_relist(command);
+        }
         if let Some(result) = self.session.control(method, p) {
             return result;
         }

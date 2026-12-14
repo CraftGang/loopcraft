@@ -104,8 +104,8 @@ the same steps every time, so a pattern you like can be got back. The seed it of
 edit to the project. **Apply** replaces the row's steps in the first bar of the pattern with the
 random ones, as one step to undo; longer notes and the notes after the first bar stay. The window
 keeps to the row and pattern it was opened for, even if another pattern is picked meanwhile. Any
-change to the project while it is open (a step clicked, the rack reordered, a channel added or
-deleted) closes it without changing the row. **Cancel** or Escape leaves the row as it was.
+other edit while it is open (a step clicked, the rack reordered, a channel or pattern added or
+deleted, an undo) closes it without changing the row; selecting, playing and opening windows do not. **Cancel** or Escape leaves the row as it was.
 
 ## Selecting several channels
 
