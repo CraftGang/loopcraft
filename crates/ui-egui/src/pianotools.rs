@@ -45,12 +45,11 @@ pub(crate) const PROPS: &str = "props";
 pub(crate) const PROPS_MANY: &str = "propsMany";
 /// The channel rack's Randomize, on a row's steps.
 pub(crate) const RANDOMIZE_STEPS: &str = "randomizeSteps";
-/// The project revision a rack tool was opened on, and the count of commands that may relist
-/// the rack or the patterns ([`LoopcraftApp::relists`]) at the time; neither is handed to the
-/// command. Its row and pattern are places in the rack and the pattern list, which a change to
-/// the project, or a command that deletes and makes again a pattern or channel just like it, may
-/// fill with something else: the dialog closes once either moves on.
-pub(crate) const REVISION: &str = "revision";
+/// The count of commands that may relist the rack or the patterns ([`LoopcraftApp::relists`])
+/// when a rack tool was opened, not handed to the command. Its row and pattern are places in the
+/// rack and the pattern list, which such a command may fill with something else, even one that
+/// leaves the project as it was: the dialog closes once the count moves on. What only moves the
+/// transport, follows an external clock or selects leaves it open, settings and all.
 pub(crate) const RELISTS: &str = "relists";
 
 /// More ticks than a pattern is ever long.
@@ -193,7 +192,6 @@ pub(crate) const TOOLS: &[Tool] = &[
         fields: &[
             ("channel", "", Input::Fixed),
             ("pattern", "", Input::Fixed),
-            (REVISION, "", Input::Fixed),
             (RELISTS, "", Input::Fixed),
             ("density", "Density", Input::Number(0.0, 1.0, 0.4, 0.05)),
             SEED,
@@ -316,23 +314,20 @@ fn on_steps(tool: &Tool) -> bool {
     tool.command.starts_with("step.")
 }
 
-/// What a rack tool's command takes: the row and pattern it was opened for, as long as the
-/// project is still at the revision it was opened on (so neither can have moved or been
-/// replaced). `None` otherwise, so Apply never lands on another row or pattern.
+/// What a rack tool's command takes: the row and pattern it was opened for, as long as no
+/// command that may relist the rack or the patterns has run since (so neither can have moved or
+/// been replaced). `None` otherwise, so Apply never lands on another row or pattern.
 fn steps_target(app: &LoopcraftApp, params: &Map<String, Value>) -> Option<Map<String, Value>> {
-    let marks = [REVISION, RELISTS].map(|key| params.get(key).and_then(Value::as_u64));
-    (marks.iter().all(Option::is_some) && !moved_on(app, params)).then_some(())?;
+    (params.get(RELISTS)?.as_u64()? == app.relists).then_some(())?;
     let mut sent = params.clone();
-    sent.remove(REVISION);
     sent.remove(RELISTS);
     Some(sent)
 }
 
-/// Whether the project, or the commands that may relist it, moved on since a rack tool's
-/// dialog was opened (by the marks it was opened with; one it lacks is not counted).
+/// Whether a command that may relist the rack or the patterns ran since a rack tool's dialog
+/// was opened (by the count it was opened with; without one, it is not counted).
 fn moved_on(app: &LoopcraftApp, params: &Map<String, Value>) -> bool {
-    let at = |key: &str| params.get(key).and_then(Value::as_u64);
-    at(REVISION).is_some_and(|at| at != app.session.revision) || at(RELISTS).is_some_and(|at| at != app.relists)
+    params.get(RELISTS).and_then(Value::as_u64).is_some_and(|at| at != app.relists)
 }
 
 /// Paints the dialog and applies what is clicked to `params`. Returns what its buttons said:

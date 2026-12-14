@@ -594,11 +594,12 @@ enum Bound {
 const PLAYED: &[&str] = &["channel.noteOn", "channel.noteOff", "channel.pressure", "channel.bend"];
 
 /// Whether the command `id` leaves every pattern and channel where it is and what it is:
-/// selecting (`*.select*`), the transport, views and notes played live. Every other command may
+/// selecting (`*.select*`), the transport, views, controllers (an external clock's start, stop,
+/// position and tempo; a knob a controller turns) and notes played live. Every other command may
 /// delete, add, move or replace one, or put another project in place, directly or through what
 /// it runs (a recent project, a template, a script), even when the project comes out as it was.
 pub(crate) fn keeps_places(id: &str) -> bool {
-    id.contains(".select") || id.starts_with("transport.") || id.starts_with("view.") || PLAYED.contains(&id)
+    id.contains(".select") || ["transport.", "view.", "controller."].iter().any(|kind| id.starts_with(kind)) || PLAYED.contains(&id)
 }
 
 pub struct LoopcraftApp {
@@ -3025,7 +3026,16 @@ mod tests {
         for id in PLAYED {
             assert!(COMMANDS.iter().any(|c| c.id == *id), "{id} is no command");
         }
-        for id in ["channel.select", "channel.selectMany", "pattern.select", "transport.loop", "view.undoHistory", "channel.noteOn"] {
+        for id in [
+            "channel.select",
+            "channel.selectMany",
+            "pattern.select",
+            "transport.loop",
+            "view.undoHistory",
+            "controller.clock",
+            "controller.input",
+            "channel.noteOn",
+        ] {
             assert!(keeps_places(id), "{id}");
         }
         for id in ["file.recent", "file.open", "file.new", "pattern.remove", "channel.add", "channel.moveUp", "edit.undo", "channel.step"] {

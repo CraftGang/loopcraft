@@ -1495,6 +1495,28 @@ fn journey_20_randomize_a_row_with_the_density_and_seed_chosen() {
     assert!(project(&rig) == two);
     rig.run("pattern.select", json!({"pattern": 0}));
 
+    // An external clock it follows starts, moves, retimes and stops the transport meanwhile: the
+    // dialog stays open on its row and settings, and Apply fills that row.
+    rig.h.state_mut().session.controllers.switches.midi_clock_in = true;
+    let tempo = rig.app().session.project.tempo;
+    open(&mut rig);
+    set(&mut rig, 1.0, 42.0);
+    for message in
+        [json!({"message": "start"}), json!({"message": "tempo", "bpm": 140}), json!({"message": "position", "sixteenths": 4}), json!({"message": "stop"})]
+    {
+        rig.run("controller.clock", message);
+    }
+    assert_eq!(rig.app().session.project.tempo, 140.0);
+    assert!(dialog(&rig).is_some_and(|d| d.params["channel"] == 2), "{}", rig.app().status);
+    assert_eq!((param(&rig, "density"), param(&rig, "seed")), (1.0, 42.0));
+    rig.click("piano.dialog.go");
+    assert!(dialog(&rig).is_none(), "{}", rig.app().status);
+    assert_eq!(steps(&rig, 0, 2), (0..16).collect::<Vec<u32>>());
+    chord(&mut rig, "ctrl", "Z");
+    rig.run("controller.clock", json!({"message": "tempo", "bpm": tempo}));
+    rig.h.state_mut().session.controllers.switches.midi_clock_in = false;
+    assert!(project(&rig) == two);
+
     // Whatever may move or replace its row or pattern while it is open closes it without
     // touching a row, and says why; Apply (Enter) has nothing left to apply.
     let full = |rig: &Rig| (0..rig.app().session.project.channels.len()).any(|ch| steps(rig, 0, ch).len() == 16);

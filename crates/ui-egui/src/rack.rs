@@ -611,7 +611,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 _ if command == "step.randomize" => {
                     params["seed"] = json!(app.session.revision % 10_000);
                     params["pattern"] = json!(app.session.pattern);
-                    params[pianotools::REVISION] = json!(app.session.revision);
                     params[pianotools::RELISTS] = json!(app.relists);
                     pianotools::open(app, pianotools::RANDOMIZE_STEPS, &params);
                 }
