@@ -1226,6 +1226,7 @@ impl LoopcraftApp {
 
     /// The desk's body: the dock with its panels, then the tool windows, the render strip and the
     /// dialogs over it. Every pass of the root window.
+    #[inline(never)]
     fn desk_body(&mut self, ui: &mut egui::Ui) {
         #[cfg(test)]
         tests_stack::diag_probe("desk_body");
@@ -1248,8 +1249,6 @@ impl LoopcraftApp {
         ];
         for part in parts {
             widgets::shown_apart(ui, &mut |ui| part(self, ui));
-            #[cfg(test)]
-            tests_stack::diag_probe("desk_body part shown");
         }
         // Last: the desk reads this pass's front-to-back report of the floating windows, which
         // must follow every window above, and resolves Escape, closing the unfocused editors and
@@ -1259,6 +1258,7 @@ impl LoopcraftApp {
 
     /// One pass of the root window: the typing keyboard, then the window shell with the desk bar
     /// (the title bar under custom chrome, else the options bar) over the desk.
+    #[inline(never)]
     fn frame(&mut self, ui: &mut egui::Ui) {
         #[cfg(test)]
         tests_stack::diag_probe("frame");
@@ -1266,9 +1266,21 @@ impl LoopcraftApp {
         let chrome = self.chrome;
         let shell = widgets::built_apart(|| {
             AppShell::new(WindowKey::main())
-                .title_bar_if(chrome, |_| None, |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui))
+                .title_bar_if(
+                    chrome,
+                    |_| None,
+                    |ui, _, app: &mut LoopcraftApp| {
+                        #[cfg(test)]
+                        tests_stack::diag_probe("shell title bar");
+                        desk::desk_bar(app, ui)
+                    },
+                )
                 .options_bar(!chrome, |_| None, |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui))
-                .body(|ui, _, app: &mut LoopcraftApp| app.desk_body(ui))
+                .body(|ui, _, app: &mut LoopcraftApp| {
+                    #[cfg(test)]
+                    tests_stack::diag_probe("shell body");
+                    app.desk_body(ui)
+                })
         });
         let shown = shell.show(ui, self);
         // The OS files dropped on the window that no panel took (`AppShellOutput::dropped_files`,
@@ -1335,6 +1347,8 @@ impl eframe::App for LoopcraftApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(test)]
+        tests_stack::diag_probe("app ui");
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), &*frame);
         #[cfg(target_arch = "wasm32")]

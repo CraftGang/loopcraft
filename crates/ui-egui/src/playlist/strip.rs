@@ -45,7 +45,11 @@ pub(super) fn title(name: &str) -> String {
 pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let selected = app.playlist.selected.clone();
+    #[cfg(test)]
+    crate::tests_stack::diag_probe("playlist tools");
     Bar::new("Playlist tools", BarKind::Tool).show(ui, |ui, _| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("playlist tools bar body");
         // The tool in hand is view state, so `inspect` shows it.
         let entries: Vec<Entry<Tool>> = TOOLS
             .iter()

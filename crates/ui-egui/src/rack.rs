@@ -223,6 +223,8 @@ fn apply(app: &mut LoopcraftApp, ui: &Ui, acts: Vec<Act>) {
 /// The rack's tools in its group header: the group filter, the swing, the pattern length and the graph editor's
 /// switch.
 pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
+    #[cfg(test)]
+    crate::tests_stack::diag_probe("rack tools");
     let project = app.session.project.clone();
     let pattern = app.session.pattern;
     let groups = steps::groups(&project);
@@ -251,12 +253,16 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
         acts.push(Act::Run("channel.filter", group));
     }
 
+    #[cfg(test)]
+    crate::tests_stack::diag_probe("rack tools swing");
     let swing = with_env(
         ui,
         |overrides| {
             overrides.values.set(DialSize::Small);
         },
         |ui| {
+            #[cfg(test)]
+            crate::tests_stack::diag_probe("rack tools swing env body");
             AngleDial::new(Bind::given(f64::from(project.swing)))
                 .label("Swing")
                 .range(0.0..=1.0)
