@@ -1006,7 +1006,7 @@ mod tests {
     /// Where `key` at `tick` is on the grid: the key's row in the gutter, and the tick on the
     /// view's axis from the gutter's right edge, where the grid begins.
     fn cell(rig: &Rig, tick: u32, key: u8) -> Pos2 {
-        eprintln!("DIAG the_stamp_draws_a_chord_as_one_step_and_drawn_notes_snap_to_the_scale: keys {:?}", rig.keys("piano"));
+        eprintln!("DIAG the_stamp_draws_a_chord_as_one_step_and_drawn_notes_snap_to_the_scale: piano {:?} keys {:?} size {:?} top {} kh {}", rig.rect("piano"), rig.rect("piano.keys"), rig.size(), rig.app().piano.top_key, rig.app().session.view.piano.key_height);
         let row = rig.rect(&format!("piano.keys.key{key}"));
         let view = &rig.app().piano;
         pos2(row.right() + (tick as f32 - view.scroll()) * view.px_per_tick(), row.center().y)

@@ -32,6 +32,11 @@ fn alt_wheel_sets_a_tracks_height_one_undo_step_a_turn_and_a_short_track_keeps_o
     rig.send("ui.scroll", json!({"x": row.x, "y": row.y, "dy": -40.0}));
     assert_eq!(heights(&rig)[0], 42.0, "no Alt, no height");
     rig.send("ui.scroll", json!({"x": row.x, "y": row.y, "dy": 400.0}));
+    eprintln!(
+        "DIAG alt_wheel_sets_a_tracks_height_one_undo_step_a_turn_and_a_short_track_keeps_one_line: before shift: {:?} name {name:?} track2 now {:?}",
+        &heights(&rig)[..4],
+        rig.rect("playlist.track2.name").center()
+    );
     // Alt+Shift: every track, to the height of the one under the pointer and a notch more; held to the least.
     rig.send("ui.scroll", json!({"x": name.x, "y": name.y, "dy": 40.0, "alt": true, "shift": true}));
     assert!(heights(&rig).iter().all(|h| *h == 54.0), "{:?}", heights(&rig));
