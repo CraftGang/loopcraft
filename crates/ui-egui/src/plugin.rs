@@ -220,9 +220,11 @@ fn presets(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, t
         .show(ui);
     // What was picked: a preset to load, or one of the user's to rename or delete, or to save one.
     let (mut chosen, mut renamed, mut deleted, mut save) = (None::<String>, None::<String>, None::<String>, false);
-    let _ = Menu::new("Presets").automation_key(format!("{tag}.presets.menu")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+    // Each entry is keyed under the menu's own key, as every menu's entries are.
+    let menu = format!("{tag}.presets.menu");
+    let _ = Menu::new("Presets").automation_key(menu.clone()).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
         for name in &factory {
-            if MenuItem::new(*name).automation_key(widgets::menu_id(name)).show(ui).ran {
+            if MenuItem::new(*name).automation_key(format!("{menu}.{}", widgets::menu_id(name))).show(ui).ran {
                 chosen = Some(name.to_string());
             }
         }
@@ -232,14 +234,14 @@ fn presets(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, t
         // The engine keeps the listing and refreshes it when a preset is saved, renamed or deleted.
         let own = userpresets::of(kind);
         for (n, name) in own.iter().enumerate() {
-            let _ = Menu::submenu_row_keyed(ui, name.clone(), format!("own{n}"), true, None, |ui, _| {
-                if MenuItem::new("Load").automation_key(format!("own{n}.load")).show(ui).ran {
+            let _ = Menu::submenu_row_keyed(ui, name.clone(), format!("{menu}.own{n}"), true, None, |ui, _| {
+                if MenuItem::new("Load").automation_key(format!("{menu}.own{n}.load")).show(ui).ran {
                     chosen = Some(name.clone());
                 }
-                if MenuItem::new("Rename…").automation_key(format!("own{n}.rename")).show(ui).ran {
+                if MenuItem::new("Rename…").automation_key(format!("{menu}.own{n}.rename")).show(ui).ran {
                     renamed = Some(name.clone());
                 }
-                if MenuItem::new("Delete").automation_key(format!("own{n}.delete")).show(ui).ran {
+                if MenuItem::new("Delete").automation_key(format!("{menu}.own{n}.delete")).show(ui).ran {
                     deleted = Some(name.clone());
                 }
             });
@@ -247,7 +249,7 @@ fn presets(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, t
         if !own.is_empty() {
             Divider::horizontal().show(ui);
         }
-        save |= MenuItem::new("Save preset…").automation_key("save").show(ui).ran;
+        save |= MenuItem::new("Save preset…").automation_key(format!("{menu}.save")).show(ui).ran;
     });
     let (_, here) = param_command(place);
     if let Some(name) = chosen {
