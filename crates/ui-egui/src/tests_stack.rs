@@ -54,7 +54,11 @@ pub(crate) fn diag_probe(at: &str) {
 /// DIAG: reports a phase of the test unconditionally.
 fn diag_phase(at: &str) {
     use std::io::Write as _;
-    let depth = DIAG_BASE.with(std::cell::Cell::get).saturating_sub(diag_here());
+    let base = DIAG_BASE.with(std::cell::Cell::get);
+    if base == 0 {
+        return;
+    }
+    let depth = base.saturating_sub(diag_here());
     let _ = writeln!(std::io::stderr(), "DIAG a_frame_with_every_window_open_fits_a_small_stack: phase {at} (at {} KB)", depth / 1024);
 }
 
@@ -62,7 +66,7 @@ fn diag_phase(at: &str) {
 fn a_frame_with_every_window_open_fits_a_small_stack() {
     let work = || {
         DIAG_BASE.with(|base| base.set(diag_here()));
-        diag_phase("start");
+        diag_phase(&format!("start, base {:#x}", DIAG_BASE.with(std::cell::Cell::get)));
         scratch_data();
         let build = || {
             let mut session = Session::default();

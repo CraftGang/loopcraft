@@ -48,7 +48,9 @@ pub(crate) fn sandbox(name: &str) -> std::path::PathBuf {
 /// The app in the harness with its control channel, its file service and the window size it was
 /// given.
 pub(crate) struct Rig {
-    pub h: Harness<'static, LoopcraftApp>,
+    /// Boxed: the harness holds the app (some 13 KB), and a rig held by value would keep that much
+    /// of every frame's stack in its caller's.
+    pub h: Box<Harness<'static, LoopcraftApp>>,
     tx: Sender<ControlRequest>,
     files: Arc<ScriptedFiles>,
     size: Vec2,
@@ -73,7 +75,9 @@ impl Rig {
         let given: Arc<dyn craft::host::Files> = files.clone();
         let size = vec2(1400.0, 900.0);
         let harness = Harness::builder().with_size(size).with_step_dt(step);
+        crate::tests_stack::diag_probe("rig windows");
         let h = harness.build_eframe(move |cc| {
+            crate::tests_stack::diag_probe("rig app create");
             // The tree is kept from the first frame on, so every read below has one.
             WindowHost::of(&cc.egui_ctx).keep_access_tree();
             let mut app = host(LoopcraftApp::new(session).install(cc).expect("the framework installs on a fresh context"));
@@ -81,7 +85,7 @@ impl Rig {
             app.attach_files(given);
             app
         });
-        let mut rig = Rig { h, tx, files, size };
+        let mut rig = Rig { h: Box::new(h), tx, files, size };
         rig.frames(3);
         rig
     }
@@ -98,6 +102,7 @@ impl Rig {
             let mut raw = std::mem::take(self.h.input_mut());
             self.h.state_mut().before_input(&ctx, &mut raw);
             *self.h.input_mut() = raw;
+            crate::tests_stack::diag_probe("rig step");
             self.h.step();
         }
     }

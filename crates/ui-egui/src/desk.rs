@@ -56,6 +56,8 @@ const LANE_RANGE: std::ops::RangeInclusive<f32> = -48.0..=6.0;
 /// The desk bar: in the title bar with custom chrome, else in the shell's options bar the hub shows
 /// it in (`ui`). Called once per pass by the hub.
 pub(crate) fn desk_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
+    #[cfg(test)]
+    crate::tests_stack::diag_probe("desk_bar");
     if app.chrome {
         // The title bar owns the window's drag, its double-click maximise and the captions at its end;
         // its Close is only reported, so the app's exit path asks about unsaved changes.
