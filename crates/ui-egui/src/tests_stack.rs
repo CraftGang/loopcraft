@@ -27,7 +27,7 @@ fn diag_here() -> usize {
     std::hint::black_box(&here) as *const u8 as usize
 }
 
-/// DIAG: records the depth at `at` and prints it the first time and whenever it grows by 1 KB.
+/// DIAG: records the depth at `at` and prints it the first time and whenever it grows by 512 B.
 #[inline(never)]
 pub(crate) fn diag_probe(at: &str) {
     let base = DIAG_BASE.with(std::cell::Cell::get);
@@ -38,7 +38,7 @@ pub(crate) fn diag_probe(at: &str) {
     let grew = DIAG_DEEPEST.with(|deepest| {
         let mut deepest = deepest.borrow_mut();
         let was = deepest.get(at).copied();
-        if was.is_none_or(|was| depth >= was + 1024) {
+        if was.is_none_or(|was| depth >= was + 512) {
             deepest.insert(at.to_string(), depth);
             true
         } else {
@@ -47,7 +47,7 @@ pub(crate) fn diag_probe(at: &str) {
     });
     if grew {
         use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), "DIAG a_frame_with_every_window_open_fits_a_small_stack: {at}: {} KB", depth / 1024);
+        let _ = writeln!(std::io::stderr(), "DIAG a_frame_with_every_window_open_fits_a_small_stack: {at}: {:.1} KB", depth as f64 / 1024.0);
     }
 }
 
@@ -83,14 +83,10 @@ fn a_frame_with_every_window_open_fits_a_small_stack() {
         let session = build();
         let channels = session.project.channels.clone();
         // The same demo with nothing open: what a full frame is measured against.
-        diag_phase("built");
         let mut empty = Rig::hosted(build(), 0.25, LoopcraftApp::with_custom_chrome);
-        diag_phase("empty rig made");
         empty.frames(3);
-        diag_phase("empty frames drawn");
         let baseline = empty.nodes();
         let mut rig = Rig::hosted(session, 0.25, LoopcraftApp::with_custom_chrome);
-        diag_phase("full rig made");
         let app = rig.h.state_mut();
         for (command, params) in [
             ("transport.mode", json!({"mode": "song"})),
@@ -114,12 +110,14 @@ fn a_frame_with_every_window_open_fits_a_small_stack() {
         (tools.generators, tools.effects, tools.performance, tools.toolbars, tools.log) = (true, true, true, true, true);
         (view.remote_control, view.touch_controller, view.about) = (true, true, true);
         let mut most = 0;
+        diag_phase(&format!("empty desk drawn, {baseline} nodes"));
         for tab in prefs::Tab::ALL {
             rig.h.state_mut().session.view.settings = Some(tab);
             diag_phase(&format!("settings tab {tab:?}"));
             rig.frames(3);
             most = most.max(rig.nodes());
         }
+        diag_phase(&format!("full frames drawn, {most} nodes, {} plugin windows", rig.app().plugin_windows.len()));
         (baseline, most, rig.app().plugin_windows.len(), channels.len() + 8)
     };
     let thread = std::thread::Builder::new().name("a frame of every window on a 256 KB stack".into()).stack_size(STACK);

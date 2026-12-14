@@ -42,6 +42,7 @@ use serde_json::{Value, json};
 
 use crate::glyphs::Icon;
 use crate::toolbar::{WARN, cents};
+use crate::widgets::built_apart;
 use crate::{LoopcraftApp, gesture, menus, mixer, patterns};
 
 /// The sweep of the desk's dials, in degrees: production's knob travel.
@@ -71,9 +72,13 @@ pub(crate) fn desk_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
 fn rows(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Two rows: `NonZeroU8::MIN` is one, and one more makes the second.
     let two = NonZeroU8::MIN.saturating_add(1);
-    Bar::new("Desk", BarKind::Tool).rows(two).show(ui, |ui, _| {
-        Row::new().fill_width().show(ui, |ui, _| row_one(app, ui));
-        Row::new().fill_width().show(ui, |ui, _| row_two(app, ui));
+    #[cfg(test)]
+    crate::tests_stack::diag_probe("desk rows");
+    built_apart(|| Bar::new("Desk", BarKind::Tool).rows(two)).show(ui, |ui, _| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("desk bar body");
+        built_apart(|| Row::new().fill_width()).show(ui, |ui, _| row_one(app, ui));
+        built_apart(|| Row::new().fill_width()).show(ui, |ui, _| row_two(app, ui));
     });
 }
 
@@ -84,12 +89,15 @@ fn group(ui: &mut Ui, id: &str, rank: Option<u8>, body: impl FnMut(&mut Ui)) {
         return;
     }
     let mut body = body;
-    let row = Row::new();
-    let row = match rank {
-        Some(rank) => row.fit_rank(rank),
-        None => row,
-    };
-    row.show(ui, |ui, _| body(ui));
+    let row = built_apart(|| match rank {
+        Some(rank) => Row::new().fit_rank(rank),
+        None => Row::new(),
+    });
+    row.show(ui, |ui, _| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("desk group body");
+        body(ui)
+    });
 }
 
 /// `params` with the engine's undo merge key, when the edit has one (a one-step `Set` has none).
@@ -157,7 +165,7 @@ fn project_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let title = if title.is_empty() { "New project".to_owned() } else { title.clone() };
     let file = format!("[{file}]{dirty}");
     Row::new().show(ui, |ui, _| {
-        Stack::new().surface(SurfaceKind::Sunken).show(ui, |ui, _| {
+        built_apart(|| Stack::new().surface(SurfaceKind::Sunken)).show(ui, |ui, _| {
             Text::new(file.clone()).shade(Shade::Faint).automation_key("project.file").show(ui);
             Text::new(title.clone()).automation_key("project.title").show(ui);
         });
@@ -234,7 +242,7 @@ fn position(app: &mut LoopcraftApp, ui: &mut Ui) {
     let bars = app.session.project.bars();
     let metre = if app.session.song_mode { *bars.at(tick) } else { bars.base };
     let time = format!("{}:{:02}:{:02}", metre.bar_of(tick) + 1, metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
-    Stack::new().surface(SurfaceKind::Sunken).show(ui, |ui, _| {
+    built_apart(|| Stack::new().surface(SurfaceKind::Sunken)).show(ui, |ui, _| {
         Text::new("B:S:T").shade(Shade::Faint).show(ui);
         Text::new(time.clone())
             .tone(Tone::Accent)
@@ -271,7 +279,7 @@ fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
         .show(ui);
     // Left over right, each as long as its peak reads on the lanes' scale.
     let [left, right] = app.meters.first().copied().unwrap_or_default();
-    Stack::new().surface(SurfaceKind::Sunken).show(ui, |ui, _| {
+    built_apart(|| Stack::new().surface(SurfaceKind::Sunken)).show(ui, |ui, _| {
         for (name, key, level) in [("Left", "monitor.peak.left", left), ("Right", "monitor.peak.right", right)] {
             LevelMeter::new(name, 20.0 * level.max(1e-6).log10()).axis(Axis::X).range(LANE_RANGE).zones(MeterZones::new(0.0, 0.0)).automation_key(key).show(ui);
         }
@@ -293,7 +301,7 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let summary = format!("Load {:.0}%, memory {memory}, dropouts {dropouts}, voices {voices}, {rate} Hz, {fps} fps", used * 100.0);
     let reading = if details { format!("{voices} voices, {rate} Hz, {fps} fps") } else { format!("{:.0}%", used * 100.0) };
     let mut toggled = false;
-    Stack::new().surface(SurfaceKind::Sunken).show(ui, |ui, _| {
+    built_apart(|| Stack::new().surface(SurfaceKind::Sunken)).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             LevelMeter::new("Load", used).range(0.0..=1.0).zones(MeterZones::new(WARN, 1.0)).axis(Axis::Y).automation_key("monitor.load.bar").show(ui);
 
@@ -306,7 +314,9 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
             if !details {
                 Text::new(memory.clone()).shade(Shade::Faint).automation_key("monitor.memory").show(ui);
                 // The graph leaves first when the row is short: it ranks below the monitor.
-                Row::new().fit_rank(0).show(ui, |ui, _| {
+                built_apart(|| Row::new().fit_rank(0)).show(ui, |ui, _| {
+                    #[cfg(test)]
+                    crate::tests_stack::diag_probe("desk load graph body");
                     LoadHistory::new("Load", app.load_meter.readings()).warn_above(WARN).automation_key("monitor.graph").show(ui);
                 });
             }
@@ -327,7 +337,7 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     group(ui, "volume", Some(3), |ui| {
         master_volume(app, ui);
         // The pitch ranks below its group, so it leaves before the volume does.
-        Row::new().fit_rank(2).show(ui, |ui, _| master_pitch(app, ui));
+        built_apart(|| Row::new().fit_rank(2)).show(ui, |ui, _| master_pitch(app, ui));
     });
     group(ui, "seek", Some(0), |ui| seek(app, ui));
     group(ui, "modes", Some(1), |ui| {

@@ -1230,28 +1230,16 @@ impl LoopcraftApp {
         dock::Desk::show(self, ui);
         export::show(self, ui);
         midiimport::show(self, ui);
-        #[cfg(test)]
-        tests_stack::diag_probe("desk_body before pickers");
         pickers::show(self, ui);
         workspace::show(self, ui);
-        #[cfg(test)]
-        tests_stack::diag_probe("desk_body before composer");
         composer::show(self, ui);
         pianotools::show(self, ui);
-        #[cfg(test)]
-        tests_stack::diag_probe("desk_body before audioedit");
         audioedit::show(self, ui);
-        #[cfg(test)]
-        tests_stack::diag_probe("desk_body before autoedit");
         autoedit::show(self, ui);
         welcome::show(self, ui);
         jobs::show(self, ui);
-        #[cfg(test)]
-        tests_stack::diag_probe("desk_body before dialogs");
         // Also runs the updater, and sends the close and the link it asks for.
         dialogs::show(self, ui);
-        #[cfg(test)]
-        tests_stack::diag_probe("desk_body before settle");
         // Last: the desk reads this pass's front-to-back report of the floating windows, which
         // must follow every window above, and resolves Escape, closing the unfocused editors and
         // the window keys' toggles from it.
@@ -1265,11 +1253,13 @@ impl LoopcraftApp {
         tests_stack::diag_probe("frame");
         self.typing_keyboard(ui.ctx());
         let chrome = self.chrome;
-        let shown = AppShell::new(WindowKey::main())
-            .title_bar_if(chrome, |_| None, |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui))
-            .options_bar(!chrome, |_| None, |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui))
-            .body(|ui, _, app: &mut LoopcraftApp| app.desk_body(ui))
-            .show(ui, self);
+        let shell = widgets::built_apart(|| {
+            AppShell::new(WindowKey::main())
+                .title_bar_if(chrome, |_| None, |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui))
+                .options_bar(!chrome, |_| None, |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui))
+                .body(|ui, _, app: &mut LoopcraftApp| app.desk_body(ui))
+        });
+        let shown = shell.show(ui, self);
         // The OS files dropped on the window that no panel took (`AppShellOutput::dropped_files`,
         // `shell/app_shell.rs:534`): a pass reports only its own drop, so a pass run again opens
         // nothing twice.

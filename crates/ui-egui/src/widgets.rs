@@ -74,6 +74,16 @@ pub fn color_menu(ui: &mut Ui, menu: &str, current: Rgb) -> Option<String> {
     picked
 }
 
+/// `build`'s value, built in a frame of its own. Each call of a builder chain returns a new copy of
+/// the component, and a container's copy is some 1.6 KB; built in the statement that shows it, every
+/// copy stays in the caller's frame until the statement ends, so while the container's body and
+/// everything nested in it run. Built here, the caller holds the finished value alone. A container
+/// whose body nests further containers is built this way.
+#[inline(never)]
+pub(crate) fn built_apart<T>(build: impl FnOnce() -> T) -> T {
+    build()
+}
+
 /// A tool window as all of them are: modeless (the workspace behind it stays live), titled `title`,
 /// keyed `key` for agents, open while `open` is, with a close action in its title row, and not
 /// resizable. Its body scrolls when it is taller than the room the window has, so on a large

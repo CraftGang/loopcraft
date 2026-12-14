@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use crate::dialogs::Then;
 use crate::glyphs::Icon;
 use crate::payload::DragPayload;
+use crate::widgets::built_apart;
 use crate::{FileDialog, LoopcraftApp, PluginTarget, gesture, mixer, widgets};
 
 /// The lengths the header's length control steps through, in bars; 0 follows the notes.
@@ -361,8 +362,12 @@ impl RackView {
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let view = RackView::of(app);
     let body = Stack::new().show(ui, |ui, _| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("rack stack body");
         let mut acts = Vec::new();
         let grid = RackGrid::new(view.steps as usize).show(ui, |ui, _| {
+            #[cfg(test)]
+            crate::tests_stack::diag_probe("rack grid body");
             let mut acts = Vec::new();
             for &i in &view.rows {
                 if let Some(ch) = view.project.channels.get(i) {
@@ -383,9 +388,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 /// One row of the rack: channel `i`'s controls, then its steps or its notes' miniature.
 fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
-    let shown = Row::new().align(RowAlign::Center).show(ui, |ui, _| {
+    #[cfg(test)]
+    crate::tests_stack::diag_probe("rack row");
+    let shown = built_apart(|| Row::new().align(RowAlign::Center)).show(ui, |ui, _| {
         #[cfg(test)]
-        crate::tests_stack::diag_probe("rack row");
+        crate::tests_stack::diag_probe("rack row body");
         let mut acts = Vec::new();
         let id = |what: &str| format!("rack.{i}.{what}");
         // To a screen reader every control of a row leads with the channel's name.
@@ -669,7 +676,7 @@ fn row_menu(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, menu: &str) ->
 
 /// The graph editor: what the bars edit, then a bar per step of the selected channel.
 fn graph(ui: &mut Ui, view: &RackView) -> Vec<Act> {
-    let shown = Row::new().align(RowAlign::Center).show(ui, |ui, _| {
+    let shown = built_apart(|| Row::new().align(RowAlign::Center)).show(ui, |ui, _| {
         let mut acts = Vec::new();
         let kind = view.kind;
         // The entries stand for the kinds by their place in `Graph::ALL`.

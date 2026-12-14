@@ -214,7 +214,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let layout = app.session.view.mixer_layout;
     let desk =
         Desk { project: &project, selected, channel: app.session.channel, held: &app.mixer.held, meters: &app.meters, width: strip_width(layout), acts: &acts };
-    Row::new().sizing(Sizing::Fill).gap(Gap::None).show(ui, |ui, _| {
+    widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::None)).show(ui, |ui, _| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("mixer row body");
         strips(ui, &desk, reveal);
         effects(ui, &desk, layout, &mut search);
     });
@@ -329,6 +331,8 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
         strip_menu(ui, desk, i, &out.response, &id("mute.menu"));
     };
     let pan_region = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("mixer strip pan region");
         let out = with_env(
             ui,
             |overrides| {
@@ -369,6 +373,8 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
         }
     };
     let fader = |ui: &mut Ui| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("mixer strip fader");
         let out = Fader::new(format!("{name}, volume"), Bind::given(gain_db(volume)), FLOOR_DB..=top_db())
             .automation_key(id("volume"))
             .scale(SliderScale::custom(db_position, db_at))
@@ -403,21 +409,23 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     };
     let routing = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| send(ui, desk, i);
 
-    let out = ChannelStrip::new(format!("Mixer track {number}"), name.clone())
-        .automation_key(format!("mixer.{i}"))
-        .layout(StripLayout::Desk)
-        .width(width)
-        .name_turn(turn)
-        .selected(desk.selected == i)
-        .head(move |ui, _| {
-            Text::new(head_number.clone()).show(ui);
-        })
-        .switches(switches)
-        .pan(pan_region)
-        .value(value)
-        .fader_meter(fader_meter(fader, bridge))
-        .routing(routing)
-        .show(ui);
+    let channel_strip = widgets::built_apart(|| {
+        ChannelStrip::new(format!("Mixer track {number}"), name.clone())
+            .automation_key(format!("mixer.{i}"))
+            .layout(StripLayout::Desk)
+            .width(width)
+            .name_turn(turn)
+            .selected(desk.selected == i)
+            .head(move |ui, _| {
+                Text::new(head_number.clone()).show(ui);
+            })
+            .switches(switches)
+            .pan(pan_region)
+            .value(value)
+            .fader_meter(fader_meter(fader, bridge))
+            .routing(routing)
+    });
+    let out = channel_strip.show(ui);
     match out.head_clicks {
         1 => desk.exec("mixer.select", json!({"insert": i})),
         2 => desk.act(Act::Rename(i)),
@@ -555,7 +563,9 @@ fn send(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     }
     let (level, keyed) = src.sends.iter().find(|s| s.to == i).map_or((0.0, false), |s| (s.level, s.sidechain));
     let kind = if keyed { "Sidechain" } else { "Send" };
-    Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+    widgets::built_apart(|| Row::new().gap(Gap::Tight)).show(ui, |ui, _| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("mixer strip send row body");
         let out = with_env(
             ui,
             |overrides| {
@@ -638,8 +648,10 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
     let insert = desk.selected;
     let Some(ins) = desk.project.mixer.get(insert) else { return };
     let count = ins.effects.len();
-    Stack::new().sizing(Sizing::RoleWidth(LeastWidth::DockColumn)).gap(Gap::Tight).show(ui, |ui, _| {
-        Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+    widgets::built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::DockColumn)).gap(Gap::Tight)).show(ui, |ui, _| {
+        #[cfg(test)]
+        crate::tests_stack::diag_probe("mixer effects body");
+        widgets::built_apart(|| Row::new().fill_width().gap(Gap::Tight)).show(ui, |ui, _| {
             Text::new(format!("Mixer – {}", name_of(desk.project, insert))).show(ui);
             let add = IconButton::new(IconSpec::svg(IconId::new("plus")))
                 .label("Add a mixer track after this one")
@@ -671,16 +683,18 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                 overrides.values.set(DialSize::Icon);
             },
             |ui| {
-                List::<usize>::new("Effects")
-                    .select(SelectMode::None)
-                    .header(false)
-                    .natural_height(true)
-                    .columns(columns.clone())
-                    .activate(ActivateOn::Click)
-                    .menu_on_click(true)
-                    .reorder(ReorderRule::new())
-                    .automation_key("mixer.effects")
-                    .show_items(ui, &source, &mut |&s, icx| {
+                let list = widgets::built_apart(|| {
+                    List::<usize>::new("Effects")
+                        .select(SelectMode::None)
+                        .header(false)
+                        .natural_height(true)
+                        .columns(columns.clone())
+                        .activate(ActivateOn::Click)
+                        .menu_on_click(true)
+                        .reorder(ReorderRule::new())
+                        .automation_key("mixer.effects")
+                });
+                list.show_items(ui, &source, &mut |&s, icx| {
                         let key = format!("mixer.slot{s}");
                         let Some(fx) = ins.effects.get(s) else {
                             return ListRow::new(format!("Slot {}", s + 1)).automation_key(key).cells(icx.cells()).state(icx.row.clone());
