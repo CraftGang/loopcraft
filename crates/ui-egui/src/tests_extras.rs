@@ -266,15 +266,53 @@ fn a_right_button_drag_takes_the_clip_on_top_and_escape_leaves_the_release_no_cl
     rig.run("edit.undo", json!({}));
     assert_eq!(clips(&rig), all);
 
-    // A sweep let go and a right-click on another clip in the same frame: both take their clip.
+    // Both sweeps whole in one frame, press to release: the same, an undo step each.
+    frames(
+        &mut rig,
+        vec![vec![
+            moved(start),
+            right(start, true),
+            moved(a.center()),
+            right(a.center(), false),
+            moved(next),
+            right(next, true),
+            moved(b.center()),
+            right(b.center(), false),
+        ]],
+    );
+    assert_eq!((clips(&rig), history(&rig)), (vec![(0, 0), (0, 64), (1, 2304)], before + 2), "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig), [(0, 0), (0, 64), (1, 1536), (1, 2304)]);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig), all);
+
+    // A sweep let go and a right-click on another clip in the same frame, the pointer then moving
+    // on over a third: the sweep and the right-click take their clips, the third stays.
     frames(
         &mut rig,
         vec![
             vec![moved(start), right(start, true)],
-            vec![moved(a.center()), right(a.center(), false), moved(c.center()), right(c.center(), true), right(c.center(), false)],
+            vec![moved(a.center()), right(a.center(), false), moved(c.center()), right(c.center(), true), right(c.center(), false), moved(b.center())],
         ],
     );
     assert_eq!(clips(&rig), [(0, 0), (0, 64), (1, 1536)], "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig), all);
+
+    // A sweep let go and a click on a later clip's menu button in the same frame: the menu is that
+    // clip's, at its place after the sweep (its Mute mutes it, not the clip after it).
+    let button = rig.rect("playlist.clip3.menu").center();
+    let left =
+        |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frames(
+        &mut rig,
+        vec![vec![moved(start), right(start, true)], vec![moved(a.center()), right(a.center(), false), moved(button), left(button, true), left(button, false)]],
+    );
+    assert_eq!(clips(&rig), [(0, 0), (0, 64), (1, 1536), (1, 2304)], "{}", rig.app().status);
+    rig.click("playlist.menu.mute");
+    let muted: Vec<_> = rig.app().session.project.clips.iter().filter(|c| c.muted).map(|c| (c.track, c.start)).collect();
+    assert_eq!(muted, [(1, 1536)], "{}", rig.app().status);
 }
 
 #[test]

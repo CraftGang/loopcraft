@@ -1095,14 +1095,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // tool's press there is the handle's.
     let deleting = tool == Tool::Delete && !ctrl && !menu_open;
     let on_handle = |at: Pos2| fade_handles.iter().any(|(.., h)| h.contains(at)) || gain_handles.iter().any(|(_, h)| h.contains(at));
-    let pressed = |button| widgets::Sweep::pressed_on(ui, &resp, button).map(|at| (button, at));
-    let grid_press = pressed(PointerButton::Secondary)
-        .filter(|_| !alt && !ctrl && !menu_open)
-        .or_else(|| pressed(PointerButton::Primary).filter(|(_, at)| deleting && !on_handle(*at)));
-    if let Some((button, at)) = grid_press {
+    let sweeps = |press: &widgets::Press| match press.button {
+        PointerButton::Secondary => !alt && !ctrl && !menu_open,
+        _ => deleting && !on_handle(press.at),
+    };
+    for press in widgets::Sweep::presses_on(ui, &resp, &[PointerButton::Secondary, PointerButton::Primary]).into_iter().filter(sweeps) {
         app.gesture += 1;
         let key = app.drag_key("erase");
-        app.playlist.sweep.press(ui, button, at, key);
+        app.playlist.sweep.press(ui, press, key);
     }
     let (mut swept_off, mut took) = (Vec::new(), false);
     for swept in app.playlist.sweep.take(ui) {
@@ -1124,8 +1124,26 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let clicked = resp.clicked() && !swept_off.contains(&PointerButton::Primary);
     let right_clicked = resp.secondary_clicked() && !swept_off.contains(&PointerButton::Secondary);
     let swept_off = !swept_off.is_empty();
-    // A click after a sweep in the same frame goes by the clips the sweep left.
+    // The controls drawn on the clips (menu buttons, fade and gain handles) name them by their
+    // places before a sweep in this frame, and keep those names for it: what they do goes by
+    // where each clip is now, and one it took has none.
+    let place: Option<Vec<Option<usize>>> = took.then(|| {
+        let (now, mut j) = (&app.session.project.clips, 0);
+        let place = |c: &loopcraft_project::Clip| {
+            let kept = now.get(j) == Some(c);
+            let at = kept.then_some(j);
+            j += usize::from(kept);
+            at
+        };
+        project.clips.iter().map(place).collect()
+    });
+    let now_at = |i: usize| place.as_ref().map_or(Some(i), |place| place.get(i).copied().flatten());
+    // A click after a sweep in the same frame goes by the clips the sweep left, and what it picks
+    // (a selection, a clip's menu) holds for them.
     let project = if took { app.session.project.clone() } else { project.clone() };
+    if took {
+        app.playlist.held.keep(&project);
+    }
     let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| shown(c) && clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
     // An automation clip is drawn in, not moved about: under the pencil the hint says how.
     if tool == Tool::Draw && resp.hover_pos().and_then(clip_at).is_some_and(|(.., clip)| matches!(clip.source, ClipSource::Automation { .. })) {
@@ -1274,11 +1292,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.playlist.drag = None;
     }
     // A click with the delete tool takes the clip under it; its drags are swept with the right button's, below.
-    if let Some((i, ..)) = resp.interact_pointer_pos().filter(|_| deleting && clicked).and_then(clip_at) {
+    if let Some((i, ..)) = widgets::released_at(ui, &resp, PointerButton::Primary).filter(|_| deleting && clicked).and_then(clip_at) {
         app.playlist.selected.clear();
         app.exec("playlist.removeClips", json!({"clips": [i]}));
     }
-    if let Some(pos) = resp.interact_pointer_pos().filter(|_| clicked && !menu_open) {
+    if let Some(pos) = widgets::released_at(ui, &resp, PointerButton::Primary).filter(|_| clicked && !menu_open) {
         // A second click in quick succession (a third counts the click before the pair with it). Only
         // the click before it can have added the point it takes back.
         let twice = resp.double_clicked() || resp.triple_clicked();
@@ -1353,7 +1371,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     // The clip menu opens from a clip's menu button or with Alt+right-click.
     let (mut opened, mut point_menu) = (None, None);
-    if let Some(pos) = resp.interact_pointer_pos().filter(|_| right_clicked) {
+    if let Some(pos) = widgets::released_at(ui, &resp, PointerButton::Secondary).filter(|_| right_clicked) {
         if alt {
             opened = clip_at(pos).map(|(i, ..)| (i, nearest(pos.x)));
         } else if let Some((_, automation, hit)) = point_at(pos) {
@@ -1373,6 +1391,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let id = format!("playlist.clip{i}.menu");
         if widgets::hit(app, ui, &id, button, Sense::click(), "Clip menu: mute, duplicate, slice, make unique, group, consolidate to audio, select alike; an audio clip's gain, fades, pitch and stretch, crossfade, chop and strip silence")
             .clicked()
+            && let Some(i) = now_at(i)
         {
             opened = Some((i, app.transport.tick as u32));
         }
@@ -1384,6 +1403,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(if alt { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal });
         }
+        let Some(i) = now_at(i) else { continue };
         if let (Some(pos), Some(c)) = (resp.interact_pointer_pos().filter(|_| resp.dragged_by(PointerButton::Primary)), project.clips.get(i)) {
             let mut params = json!({"clip": i, "drag": app.drag_key(name)});
             if alt {
@@ -1405,6 +1425,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if resp.dragged_by(PointerButton::Secondary) {
             continue;
         }
+        let Some(i) = now_at(i) else { continue };
         let Some(gain) = project.clips.get(i).map(|c| c.audio.gain).filter(|_| resp.hovered() || resp.dragged() || resp.double_clicked()) else { continue };
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         // The level it is at, over the handle.

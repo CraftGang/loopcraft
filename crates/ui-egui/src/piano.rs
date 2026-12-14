@@ -1055,13 +1055,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // A drag of the delete tool, or of the right button with any tool, deletes every note the
     // pointer's path crosses until the button is let go: one undo step.
     let deleting = tool == Tool::Delete && !ctrl;
-    let pressed = |button| widgets::Sweep::pressed_on(ui, &resp, button).map(|at| (button, at));
-    let button = pressed(PointerButton::Secondary).or_else(|| pressed(PointerButton::Primary).filter(|_| deleting));
-    if let Some((button, at)) = button.filter(|_| !ctrl && !resp.context_menu_opened()) {
+    let buttons: &[PointerButton] = if deleting { &[PointerButton::Secondary, PointerButton::Primary] } else { &[PointerButton::Secondary] };
+    for press in widgets::Sweep::presses_on(ui, &resp, buttons).into_iter().filter(|_| !ctrl && !resp.context_menu_opened()) {
         // A gesture of its own from the press on, before any drag is seen.
         app.gesture += 1;
         let key = app.drag_key("erase");
-        app.piano.sweep.press(ui, button, at, key);
+        app.piano.sweep.press(ui, press, key);
     }
     // The sweep takes the notes its path crossed this frame where the grid shows them, before any
     // click is acted on: a click its release makes was the sweep, and does nothing more.
@@ -1085,8 +1084,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let clicked = resp.clicked() && !swept_off.contains(&PointerButton::Primary);
     let right_clicked = resp.secondary_clicked() && !swept_off.contains(&PointerButton::Secondary);
     let swept_off = !swept_off.is_empty();
-    // A click after a sweep in the same frame goes by the notes the sweep left.
+    // A click after a sweep in the same frame goes by the notes the sweep left, and the selection
+    // it makes holds for them.
     let now = app.session.project.clone();
+    if took {
+        app.piano.held.keep(&now);
+    }
     let notes: &Vec<Note> = if took { now.patterns.get(pattern).and_then(|pat| pat.notes.get(&ch.id)).unwrap_or(&no_notes) } else { notes };
     let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));
     // A ghost note that can be grabbed: unlocked, and with none of this channel's notes over it.
@@ -1269,7 +1272,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if resp.drag_stopped() {
         app.piano.drag = None;
     }
-    let on_note = resp.interact_pointer_pos().filter(|_| right_clicked).and_then(note_at).map(|(i, _)| i);
+    let on_note = widgets::released_at(ui, &resp, PointerButton::Secondary).filter(|_| right_clicked).and_then(note_at).map(|(i, _)| i);
     if let Some(i) = on_note {
         // Right-clicking one of several selected notes deletes them all.
         let group = app.piano.group(i);
@@ -1755,11 +1758,22 @@ mod tests {
         h.state_mut().exec("edit.undo", json!({}));
         assert_eq!(notes(&h), all);
 
-        // A sweep let go and a right-click on another note in the same frame: the sweep takes the
-        // note on D, the right-click the note it is on.
-        let on_last = cell(&h, 720.0, 60);
+        // Both sweeps whole in one frame, press to release: the same, an undo step each.
+        frame(&mut h, vec![moved(start), right(start, true), moved(end), right(end, false), moved(next), right(next, true), moved(last), right(last, false)]);
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(0, 192, 60), (96, 192, 60), (700, 48, 60)]);
+        assert_eq!(h.state().session.history().0.len(), before + 2);
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), [(0, 192, 60), (96, 192, 60), (500, 48, 60), (700, 48, 60)]);
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), all);
+
+        // A sweep let go and a right-click on another note in the same frame, the pointer then
+        // moving on over a third: the sweep takes the note on D, the right-click the note it was
+        // let go on, and the third stays.
+        let (on_last, over_third) = (cell(&h, 720.0, 60), cell(&h, 520.0, 60));
         frame(&mut h, vec![moved(start), right(start, true)]);
-        frame(&mut h, vec![moved(end), right(end, false), moved(on_last), right(on_last, true), right(on_last, false)]);
+        frame(&mut h, vec![moved(end), right(end, false), moved(on_last), right(on_last, true), right(on_last, false), moved(over_third)]);
         h.run_steps(2);
         assert_eq!(notes(&h), [(0, 192, 60), (96, 192, 60), (500, 48, 60)]);
         h.state_mut().exec("edit.undo", json!({}));

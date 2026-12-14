@@ -672,8 +672,17 @@ pub fn tool_cursor(ui: &Ui, pos: Pos2, tool: Tool) {
 #[derive(Clone, Default)]
 pub struct Sweep {
     held: Option<Held>,
-    /// Pressed this frame while `held` still was.
-    next: Option<Held>,
+    /// Pressed this frame after `held`, in order.
+    next: Vec<Held>,
+}
+
+/// A press that may start a sweep: [`Sweep::presses_on`].
+#[derive(Clone, Copy)]
+pub struct Press {
+    pub button: egui::PointerButton,
+    pub at: Pos2,
+    /// How many presses of the button came before it in the frame.
+    nth: usize,
 }
 
 #[derive(Clone)]
@@ -690,6 +699,8 @@ struct Held {
     drag: bool,
     /// This frame's events up to the press came before it.
     before_press: bool,
+    /// Presses of the button in the frame before its own.
+    before: usize,
     /// Escape called it off.
     off: bool,
     /// The pointer left the window since `at`: the path goes on from where it comes back.
@@ -710,24 +721,35 @@ pub struct Swept {
 }
 
 impl Sweep {
-    /// Where `button` went down this frame on the control of `resp`: inside it, with nothing of
-    /// another layer over it, where the press itself was (wherever the pointer went after it).
-    pub fn pressed_on(ui: &Ui, resp: &Response, button: egui::PointerButton) -> Option<Pos2> {
-        let at = ui.input(|i| {
-            i.raw.events.iter().find_map(|e| match e {
-                egui::Event::PointerButton { pos, button: which, pressed: true, .. } if *which == button => Some(*pos),
-                _ => None,
-            })
-        })?;
-        (resp.interact_rect.contains(at) && ui.ctx().layer_id_at(at) == Some(resp.layer_id)).then_some(at)
+    /// Where `buttons` went down this frame on the control of `resp`, in order: inside it, with
+    /// nothing of another layer over it, where each press itself was (wherever the pointer went
+    /// after it).
+    pub fn presses_on(ui: &Ui, resp: &Response, buttons: &[egui::PointerButton]) -> Vec<Press> {
+        let mut seen = Vec::new();
+        let presses: Vec<Press> = ui.input(|i| {
+            i.raw
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::PointerButton { pos, button, pressed: true, .. } if buttons.contains(button) => {
+                        let nth = seen.iter().filter(|seen| *seen == button).count();
+                        seen.push(*button);
+                        Some(Press { button: *button, at: *pos, nth })
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
+        presses.into_iter().filter(|p| resp.interact_rect.contains(p.at) && ui.ctx().layer_id_at(p.at) == Some(resp.layer_id)).collect()
     }
 
-    /// Takes hold of this frame's press of `button` at `origin`; everything it sweeps is undone as one under `key`.
-    pub fn press(&mut self, ui: &Ui, button: egui::PointerButton, origin: Pos2, key: String) {
+    /// Takes hold of this frame's `press`; everything it sweeps is undone as one under `key`.
+    pub fn press(&mut self, ui: &Ui, press: Press, key: String) {
         let since = ui.input(|i| i.pointer.press_start_time().unwrap_or(i.time));
-        let held = Held { button, key, origin, since, at: origin, path: Vec::new(), drag: false, before_press: true, off: false, lost: false };
-        if self.held.is_some() {
-            self.next = Some(held);
+        let Press { button, at: origin, nth } = press;
+        let held = Held { button, key, origin, since, at: origin, path: Vec::new(), drag: false, before_press: true, before: nth, off: false, lost: false };
+        if self.held.is_some() || !self.next.is_empty() {
+            self.next.push(held);
         } else {
             self.held = Some(held);
         }
@@ -739,8 +761,8 @@ impl Sweep {
         self.held.as_ref().filter(|held| held.drag && !held.off && !held.lost).map(|held| held.at)
     }
 
-    /// For each sweep this frame (the one held from before through its release, then one pressed
-    /// after it), the stretches of the pointer's path not yet handed out, in order through every
+    /// For each sweep this frame (the one held from before through its release, then each pressed
+    /// after it in turn), the stretches of the pointer's path not yet handed out, in order through every
     /// sample up to where the button was let go, once the press is a drag (from the press on) and
     /// until Escape. None while nothing is to be swept or said. Call once a frame, before the
     /// clicks of the controls the sweep began on are acted on (see [`Swept::done`]).
@@ -750,11 +772,25 @@ impl Sweep {
             swept.extend(follow(ui, held, &mut self.held));
         }
         // A press while a sweep is held starts one only once that one is let go.
-        if let Some(next) = self.next.take().filter(|_| self.held.is_none()) {
-            swept.extend(follow(ui, next, &mut self.held));
+        for next in std::mem::take(&mut self.next) {
+            if self.held.is_none() {
+                swept.extend(follow(ui, next, &mut self.held));
+            }
         }
         swept
     }
+}
+
+/// Where `button` was last let go this frame, the place of a click of it this frame even when the
+/// pointer moved on in the same frame; else where the pointer is on `resp`.
+pub fn released_at(ui: &Ui, resp: &Response, button: egui::PointerButton) -> Option<Pos2> {
+    let released = ui.input(|i| {
+        i.raw.events.iter().rev().find_map(|e| match e {
+            egui::Event::PointerButton { pos, button: which, pressed: false, .. } if *which == button => Some(*pos),
+            _ => None,
+        })
+    });
+    released.or_else(|| resp.interact_pointer_pos())
 }
 
 /// Follows `held` through this frame's events, as they came whatever the frame's controls
@@ -775,7 +811,13 @@ fn follow(ui: &Ui, mut held: Held, keep: &mut Option<Held>) -> Option<Swept> {
     let (let_go, again) = ui.input(|i| {
         for (k, event) in i.raw.events.iter().enumerate() {
             match event {
-                egui::Event::PointerButton { button, pressed: true, .. } if held.before_press && *button == held.button => held.before_press = false,
+                egui::Event::PointerButton { button, pressed: true, .. } if held.before_press && *button == held.button => {
+                    // Its own press, past those of the sweeps before it in the frame.
+                    match held.before.checked_sub(1) {
+                        Some(left) => held.before = left,
+                        None => held.before_press = false,
+                    }
+                }
                 _ if held.before_press => {}
                 egui::Event::PointerMoved(to) => step(&mut held, *to),
                 egui::Event::PointerGone => held.lost = true,
