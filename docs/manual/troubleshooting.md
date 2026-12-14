@@ -68,8 +68,16 @@ allowance to the most the system grants it as it starts. If a big sample library
 - Start LoopCraft from a terminal. A line `loopcraft: open-files limit not raised as asked` means the
   raise failed, or could not be confirmed.
 - `ulimit -Hn` in that terminal shows the hard limit LoopCraft started with; it cannot go past it.
-  Raise it in the system's settings (`/etc/security/limits.conf` or the systemd `DefaultLimitNOFILE`
-  on Linux, `kern.maxfilesperproc` on FreeBSD and macOS) and start LoopCraft again.
+  Raise it in the system's settings and start LoopCraft again:
+  - Linux: `/etc/security/limits.conf` or the systemd `DefaultLimitNOFILE`.
+  - FreeBSD: the hard limit a login inherits comes from its login class. Raise `openfiles-max` for
+    that class (`default` unless the account was given another) in `/etc/login.conf`, rebuild the
+    login capability database with `cap_mkdb /etc/login.conf` as root, then log out and in again so
+    a new login session picks it up. Separately, the kernel caps every process at
+    `kern.maxfilesperproc` (`sysctl kern.maxfilesperproc`); when that is lower than the limit you
+    want, raise it too (`sysctl kern.maxfilesperproc=…`, and in `/etc/sysctl.conf` to keep it).
+    Raising the kernel cap alone leaves a low login-class limit as it was.
+  - macOS: `kern.maxfilesperproc`.
 
 ## Names show as boxes
 
