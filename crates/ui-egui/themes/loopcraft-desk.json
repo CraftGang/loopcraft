@@ -50,7 +50,7 @@
     "surface.panel": "#f1f3f7",
     "surface.raised": "#e5e9ef",
     "surface.sunken": "#dee2e9",
-    "text.muted": "#58606e",
+    "text.muted": "#545c6a",
     "text.normal": "#1b1f27"
   },
   "dark": {

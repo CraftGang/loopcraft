@@ -267,7 +267,7 @@ fn read_outs_are_told_small_controls_answer_around_their_drawing_and_an_automati
     let pattern = clips.iter().position(|clip| matches!(clip.source, loopcraft_project::ClipSource::Pattern { .. }));
     let (Some(curve), Some(pattern)) = (curve, pattern) else { panic!("both clips are in the playlist: {clips:?}") };
     let mut hover = |clip: usize| {
-        rig.h.event(Event::PointerMoved(rig.rect(&format!("playlist.clip{clip}")).center()));
+        rig.h.event(Event::PointerMoved(rig.rect(&format!("playlist.clip.{clip}")).center()));
         rig.frames(3);
         hint(&rig)
     };

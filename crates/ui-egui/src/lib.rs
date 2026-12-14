@@ -1167,7 +1167,8 @@ impl LoopcraftApp {
             (K::U, 23),
             (K::I, 24),
         ];
-        if !self.session.typing_keyboard {
+        // A field being typed in keeps its keys.
+        if !self.session.typing_keyboard || ctx.text_edit_focused() {
             return;
         }
         let events: Vec<(K, bool)> = craft::ui::runtime::keys::unclaimed_events(ctx)
@@ -1621,6 +1622,13 @@ mod tests {
 
         // As out of the browser: a SoundFont is no sample to decode. (The file is not there: the channel waits for it.)
         rig.send("ui.drop", json!({"paths": ["Grand Piano.SF2"]}));
+        let before = rig.app().session.project.channels.len();
+        rig.frames(3);
+        eprintln!(
+            "DIAG a_dropped_soundfont_gets_its_player_and_a_dropped_project_asks_about_unsaved_work: channels {before} then {}, status {:?}",
+            rig.app().session.project.channels.len(),
+            rig.app().status
+        );
         let added = rig.app().session.project.channels.last().cloned().unwrap();
         assert_eq!(
             (added.plugin.kind, added.name.as_str(), added.plugin.sample.as_str()),

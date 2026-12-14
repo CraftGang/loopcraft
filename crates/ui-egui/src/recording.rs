@@ -75,6 +75,8 @@ pub(crate) struct State {
     /// drawn); and what the last one found, in seconds.
     pub measuring: Option<f64>,
     pub analysis: Option<std::thread::JoinHandle<Result<f64, String>>>,
+    /// The time of the frame that started the analysis.
+    analysing_since: f64,
     pub measured: Option<Result<f64, String>>,
 }
 
@@ -208,7 +210,8 @@ impl LoopcraftApp {
     /// the chosen input channel heard, on a thread of its own, and what it finds is taken up in
     /// a frame after.
     fn end_measurement(&mut self) {
-        if self.rec.analysis.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+        // Taken up in a frame after the one that started it: a pass the frame reruns is the same frame.
+        if self.rec.analysis.as_ref().is_some_and(std::thread::JoinHandle::is_finished) && self.now > self.rec.analysing_since {
             let done = self.rec.analysis.take().map(|job| job.join().unwrap_or_else(|_| Err("The measurement failed".into())));
             self.rec.measured = done;
         }
@@ -232,7 +235,7 @@ impl LoopcraftApp {
             })
         };
         match std::thread::Builder::new().name("lc-round-trip".into()).spawn(find) {
-            Ok(job) => self.rec.analysis = Some(job),
+            Ok(job) => (self.rec.analysis, self.rec.analysing_since) = (Some(job), self.now),
             Err(e) => self.rec.measured = Some(Err(format!("The measurement could not run: {e}"))),
         }
     }
@@ -457,7 +460,7 @@ mod tests {
         assert_eq!(stacked, [(96, 2, true, true), (96, 2, true, true), (96, 2, true, true), (96, 2, false, true)]);
         // The clip menu of the one on top makes the next take the one that plays (round to the
         // first), and lets the others go.
-        let (top, fourth) = (format!("playlist.clip{}", clips + 3), project.clips[clips + 3].source.clone());
+        let (top, fourth) = (format!("playlist.clip.{}", clips + 3), project.clips[clips + 3].source.clone());
         rig.run("playlist.zoomSelection", json!({"clips": [clips + 3]}));
         rig.click(&format!("{top}.menu"));
         rig.click("playlist.menu.nextTake");
