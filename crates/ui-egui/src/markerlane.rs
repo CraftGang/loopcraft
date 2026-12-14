@@ -87,6 +87,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, marks
     let targets = song_targets(project, app.session.view.snap, free);
     let out = MarkerStrip::new("Markers", &markers).gestures(MarkerGestures::Point).marker_keys("playlist").snap(&targets).tooltip(HINT).show(ui);
     let at = |id: MarkerId| usize::try_from(id.0).ok().and_then(|i| Some((i, project.markers.get(i)?)));
+    #[cfg(test)]
+    if !out.edits.is_empty() {
+        eprintln!("DIAG a_marker_tab_jumps_the_playhead_and_drags_on_the_grid_in_one_undo_step: edits {:?} tick {}", out.edits, app.transport.tick);
+    }
     for edit in &out.edits {
         match edit {
             MarkerEdit::Pressed(id) => {

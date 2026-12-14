@@ -68,6 +68,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     let lane = ClipLane::new(&[]).tool(None).lines(&no_clip_line, Some(line)).automation_key("playlist.tempo").tooltip(LANE_HINT).show(ui);
 
     // The lane's menu, at the time it was opened at: the lane holds it while the menu is open.
+    #[cfg(test)]
+    if lane.events.context.is_some() || lane.context_held.is_some() {
+        eprintln!(
+            "DIAG the_lane_shows_adds_moves_and_changes_signatures_and_adds_tempo_changes: context {:?} held {:?}",
+            lane.events.context.as_ref().map(|c| &c.0),
+            lane.context_held
+        );
+    }
     let Some((_, Some(at))) = &lane.context_held else { return };
     let at = grid::app_tick(*at).max(0.0) as Tick;
     Menu::context("Tempo", &lane.response).show(ui, |ui, _| {

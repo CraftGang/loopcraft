@@ -1043,14 +1043,7 @@ mod tests {
         // Ctrl+Z with focus in the editor steps back in its own edits; its redo key steps on.
         rig.click("audioedit.wave");
         let steps = rig.app().session.history().0.len();
-        eprintln!("DIAG the_editor_selects_by_dragging_and_its_keys_edit_the_selection_until_applied: focused {:?} steps {steps}", rig.focused());
-        rig.key("Ctrl+Z");
-        eprintln!(
-            "DIAG the_editor_selects_by_dragging_and_its_keys_edit_the_selection_until_applied: after steps {} edits {:?} status {:?}",
-            rig.app().session.history().0.len(),
-            editor(&rig).edits,
-            rig.app().status
-        );
+        rig.send("ui.key", json!({"key": "Z", "ctrl": true}));
         assert_eq!((rig.app().session.editor_audio().unwrap().frames(), editor(&rig).undone.len()), (8000, 1));
         assert_eq!(rig.app().session.history().0.len(), steps, "the project's undo is untouched");
         rig.click("audioedit.redo");
