@@ -1068,11 +1068,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     // The sweep takes the notes its path crossed this frame where the grid shows them, before any
     // click is acted on: a click its release makes was the sweep, and does nothing more.
+    // Where notes overlap, the one on top is the one crossed.
     let mut swept_off = false;
-    if let Some(swept) = app.piano.sweep.take(ui) {
-        swept_off = swept.done;
-        let crossed = |n: &Note| swept.path.iter().any(|stretch| widgets::crosses_shown(ui.ctx(), resp.layer_id, *stretch, note_rect(n).intersect(grid)));
-        let gone: Vec<usize> = notes.iter().enumerate().filter(|(_, n)| crossed(n)).map(|(i, _)| i).collect();
+    for swept in app.piano.sweep.take(ui) {
+        swept_off |= swept.done;
+        let rects: Vec<Rect> = notes.iter().map(|n| note_rect(n).intersect(grid)).collect();
+        let gone = widgets::swept_over(ui.ctx(), resp.layer_id, &swept.path, &rects);
         if !gone.is_empty() {
             app.piano.selected.clear();
             app.exec("note.removeMany", json!({"channel": channel, "indexes": gone, "drag": swept.key}));
@@ -1675,6 +1676,71 @@ mod tests {
         frame(&mut h, vec![right(end, false)]);
         h.run_steps(2);
         assert_eq!((notes(&h).len(), h.state().session.history().0.len()), (3, before));
+    }
+
+    #[test]
+    fn a_sweep_takes_the_note_on_top_and_only_the_path_its_own_press_and_the_pointer_saw() {
+        let mut h = harness();
+        // The second note on C lies over the end of the first.
+        for (start, key, len) in [(0, 60, 192), (96, 60, 192), (300, 62, 48), (500, 60, 48)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": len}));
+        }
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(0, 192, 60), (96, 192, 60), (300, 48, 62), (500, 48, 60)]);
+        let frame = |h: &mut Harness<'_, LoopcraftApp>, events: Vec<egui::Event>| {
+            h.input_mut().events.extend(events);
+            h.step();
+        };
+        let right = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        let moved = egui::Event::PointerMoved;
+
+        // A movement within the overlap: the note on top goes, the one under it, out of sight
+        // there, stays. (Once the one on top is gone, the one under it shows, and a further
+        // movement over it would take it.)
+        let (from, to) = (cell(&h, 100.0, 60), cell(&h, 188.0, 60));
+        drag_with(&mut h, from, to, PointerButton::Secondary, 1);
+        assert_eq!(notes(&h), [(0, 192, 60), (300, 48, 62), (500, 48, 60)]);
+        h.state_mut().exec("edit.undo", json!({}));
+
+        // Pressed on a selected note and called off by Escape before it is a drag: letting go
+        // where it was pressed is no right-click, which would have taken the selection.
+        h.state_mut().piano.selected = vec![2, 3];
+        h.run_steps(1);
+        let on = cell(&h, 310.0, 62);
+        let escape = egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        frame(&mut h, vec![moved(on), right(on, true)]);
+        frame(&mut h, vec![escape]);
+        frame(&mut h, vec![right(on, false)]);
+        h.run_steps(2);
+        assert_eq!(notes(&h).len(), 4);
+        h.state_mut().piano.selected.clear();
+
+        // One sweep let go and the next pressed in the same frame: the first takes what its last
+        // stretch crosses (the note on D), the second is an undo step of its own.
+        let before = h.state().session.history().0.len();
+        let (start, end) = (cell(&h, 280.0, 62), cell(&h, 360.0, 62));
+        let (next, last) = (cell(&h, 480.0, 60), cell(&h, 560.0, 60));
+        frame(&mut h, vec![moved(start), right(start, true)]);
+        frame(&mut h, vec![moved(end), right(end, false), moved(next), right(next, true)]);
+        frame(&mut h, vec![moved(last), right(last, false)]);
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(0, 192, 60), (96, 192, 60)]);
+        assert_eq!(h.state().session.history().0.len(), before + 2);
+        h.state_mut().exec("edit.undo", json!({}));
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h).len(), 4);
+
+        // Out of the window with the button held and back elsewhere: what lies between where the
+        // pointer left and where it came back stays.
+        let before = h.state().session.history().0.len();
+        let (start, left_at, back, end) = (cell(&h, 620.0, 60), cell(&h, 600.0, 60), cell(&h, 450.0, 60), cell(&h, 440.0, 60));
+        frame(&mut h, vec![moved(start), right(start, true)]);
+        frame(&mut h, vec![moved(left_at)]);
+        frame(&mut h, vec![egui::Event::PointerGone]);
+        frame(&mut h, vec![moved(back)]);
+        frame(&mut h, vec![moved(end), right(end, false)]);
+        h.run_steps(2);
+        assert_eq!((notes(&h).len(), h.state().session.history().0.len()), (4, before));
     }
 
     #[test]

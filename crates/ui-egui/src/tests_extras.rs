@@ -202,6 +202,38 @@ fn a_right_button_drag_leaves_the_clips_a_window_over_the_playlist_covers() {
 }
 
 #[test]
+fn a_right_button_drag_takes_the_clip_on_top_and_escape_leaves_the_release_no_click() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    // The second clip is drawn over the end of the first.
+    for start in [0, 64] {
+        rig.run("playlist.addClip", json!({"track": 0, "start": start}));
+    }
+    let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start)).collect::<Vec<_>>();
+    let (under, over) = (rig.rect("playlist.clip0"), rig.rect("playlist.clip1"));
+    assert!(over.left() + 30.0 < under.right(), "they overlap");
+    // A movement within the overlap takes the clip on top; the one under it, out of sight there, stays.
+    let (from, to) = (pos2(over.left() + 4.0, over.center().y), pos2(under.right() - 4.0, over.center().y));
+    rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [to.x, to.y], "steps": 1, "button": "secondary"}));
+    assert_eq!(clips(&rig), [(0, 0)], "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig), [(0, 0), (0, 64)]);
+
+    // Pressed on a selected clip and called off by Escape before it is a drag: letting go where
+    // it was pressed is no right-click, which would have taken the selection.
+    rig.h.state_mut().playlist.selected = vec![0, 1];
+    let at = under.left_center() + vec2(10.0, 0.0);
+    let right =
+        |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+    let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    for events in [vec![egui::Event::PointerMoved(at), right(at, true)], vec![escape], vec![right(at, false)]] {
+        rig.h.input_mut().events.extend(events);
+        rig.h.step();
+    }
+    rig.frames(3);
+    assert_eq!(clips(&rig).len(), 2, "{}", rig.app().status);
+}
+
+#[test]
 fn a_marker_tab_jumps_the_playhead_and_drags_on_the_grid_in_one_undo_step() {
     let mut rig = Rig::with(Session::default(), STEP);
     assert!(!rig.has("playlist.marker0"), "no markers, no lane");

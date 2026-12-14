@@ -1118,13 +1118,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.playlist.sweep.press(ui, button, at, key);
     }
     let mut swept_off = false;
-    if let Some(swept) = app.playlist.sweep.take(ui) {
-        swept_off = swept.done;
-        // Only where the grid shows a clip: not behind the track headers, nor under a window over the playlist.
-        let crossed = |c: &loopcraft_project::Clip| {
-            swept.path.iter().any(|stretch| widgets::crosses_shown(ui.ctx(), resp.layer_id, *stretch, clip_rect(c).intersect(grid)))
-        };
-        let gone: Vec<usize> = project.clips.iter().enumerate().filter(|(_, c)| shown(c) && crossed(c)).map(|(i, _)| i).collect();
+    for swept in app.playlist.sweep.take(ui) {
+        swept_off |= swept.done;
+        // Only where the grid shows a clip: not behind the track headers, nor under a window over
+        // the playlist, nor under a later clip drawn over it.
+        let rects: Vec<Rect> = project.clips.iter().map(|c| if shown(c) { clip_rect(c).intersect(grid) } else { Rect::NOTHING }).collect();
+        let gone = widgets::swept_over(ui.ctx(), resp.layer_id, &swept.path, &rects);
         if !gone.is_empty() {
             app.playlist.selected.clear();
             app.exec("playlist.removeClips", json!({"clips": gone, "drag": swept.key}));
