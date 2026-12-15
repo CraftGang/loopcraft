@@ -161,7 +161,9 @@ pub enum Menu {
 struct Entry {
     id: Id,
     layer: LayerId,
-    /// Its top left corner: the entries of a menu are walked as they are read, not as they were registered.
+    /// Its top left corner: the entries of a menu are walked as they are read, not as they were
+    /// registered. One in a scroll area stands at the area's corner instead, so that scrolling
+    /// does not move it among the others; the stable sort keeps those in the order they were laid out.
     at: egui::Pos2,
     kind: Menu,
     letter: Option<char>,
@@ -590,8 +592,13 @@ impl Focus {
 
     /// An entry of the menu bar or of an open menu was laid out as `resp`, lettered `label`.
     pub fn entry(&mut self, resp: &Response, label: &str, kind: Menu) {
+        self.entry_at(resp, label, kind, resp.rect.min);
+    }
+
+    /// [`Self::entry`] for an entry read at `at` rather than where it is drawn (see [`Entry::at`]).
+    pub fn entry_at(&mut self, resp: &Response, label: &str, kind: Menu, at: egui::Pos2) {
         let letter = label.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_ascii_uppercase());
-        self.entries.push(Entry { id: resp.id, layer: resp.layer_id, at: resp.rect.min, kind, letter, enabled: resp.enabled() });
+        self.entries.push(Entry { id: resp.id, layer: resp.layer_id, at, kind, letter, enabled: resp.enabled() });
     }
 
     /// Opens the menu of the bar's title `title` with the keyboard on its first entry, closing
@@ -1260,6 +1267,22 @@ mod tests {
         let app = rig.app();
         let shown = app.last_widgets.iter().rposition(|(id, _)| id == "menu.add.installed.59").is_some_and(|n| !app.last_clipped.contains(&n));
         assert!(shown, "the entry the keyboard is on is in sight");
+        // Scrolled, the list keeps its place: Home is the menu's first entry, Up from the first
+        // installed instrument the last built-in one, Down from the last built-in one back to it.
+        press(&mut rig, none, Key::Home);
+        let first = at(&rig);
+        assert!(!first.starts_with("menu.add.installed"), "{first}");
+        press(&mut rig, none, Key::End);
+        for _ in 0..59 {
+            press(&mut rig, none, Key::ArrowUp);
+        }
+        assert_eq!(at(&rig), "menu.add.installed.0");
+        press(&mut rig, none, Key::ArrowUp);
+        let built_in = at(&rig);
+        assert!(!built_in.starts_with("menu.add.installed") && built_in != first, "{built_in}");
+        press(&mut rig, none, Key::ArrowDown);
+        assert_eq!(at(&rig), "menu.add.installed.0");
+        press(&mut rig, none, Key::End);
         let channels = rig.app().session.project.channels.len();
         press(&mut rig, none, Key::Enter);
         let project = &rig.app().session.project;
