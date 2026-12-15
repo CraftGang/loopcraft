@@ -1240,7 +1240,7 @@ impl LoopcraftApp {
 
     fn show_missing_file(&mut self, ctx: &egui::Context) {
         let mut missing = std::mem::take(&mut self.session.missing_files);
-        let Some((from, file)) = missing.first_key_value() else { return };
+        let Some((from, file)) = missing.iter_mut().next() else { return };
         let id = egui::Id::new(("missing-file", from));
         self.focus.dialog(id);
         let mut selected = None;
@@ -1255,9 +1255,9 @@ impl LoopcraftApp {
                     ui.add(egui::Label::new(format!("Could not load replacement: {error}")).wrap());
                 });
             }
-            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.5).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("relink-page", file.current_page)).max_height(ctx.content_rect().height() * 0.5).show(ui, |ui| {
                 ui.add(egui::Label::new(from).wrap());
-                for (i, file) in file.candidates.iter().enumerate() {
+                for (i, file) in file.page(file.current_page).iter().enumerate() {
                     let button = ui.add(egui::Button::new(file.as_str()).wrap());
                     self.focus.control(ui, &button);
                     self.register_in(ui, &format!("relink.match{i}"), button.rect);
@@ -1265,10 +1265,27 @@ impl LoopcraftApp {
                         button.request_focus();
                     }
                     if button.clicked() {
-                        selected = Some(file);
+                        selected = Some(json!({"from": from, "to": file}));
                     }
                 }
             });
+            if file.pages() > 1 {
+                ui.horizontal(|ui| {
+                    let previous = ui.add_enabled(file.current_page > 0, egui::Button::new("Previous"));
+                    self.focus.control(ui, &previous);
+                    self.register("relink.previous", previous.rect);
+                    if previous.clicked() {
+                        file.current_page -= 1;
+                    }
+                    ui.label(format!("Page {} of {}", file.current_page + 1, file.pages()));
+                    let next = ui.add_enabled(file.current_page + 1 < file.pages(), egui::Button::new("Next"));
+                    self.focus.control(ui, &next);
+                    self.register("relink.next", next.rect);
+                    if next.clicked() {
+                        file.current_page += 1;
+                    }
+                });
+            }
             let skip = ui.button("Keep original path");
             self.focus.control(ui, &skip);
             self.register("relink.skip", skip.rect);
@@ -1280,7 +1297,7 @@ impl LoopcraftApp {
             missing.pop_first();
             None
         } else {
-            selected.map(|to| json!({"from": from, "to": to}))
+            selected
         };
         self.session.missing_files = missing;
         if let Some(params) = choice

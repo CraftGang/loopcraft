@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use loopcraft_project::PluginKind;
 use serde::{Deserialize, Serialize};
@@ -49,7 +50,7 @@ pub const COMMANDS: &[Command] = &[
         Ok(Value::Null)
     }),
     cmd("tools.browserFind", "Browser find", "Tools/Browser find", "Ctrl+F", "query?", find),
-    cmd("file.relink", "Relink missing file", "", "", "from (the path the project plays), to (the file to play instead)", relink),
+    cmd("file.relink", "Relink missing file", "", "", "from (the saved path), to (replacement file) or page (zero-based candidate page)", relink),
 ];
 
 /// Entries returned for one folder; a bigger folder is cut off there and says so.
@@ -219,14 +220,28 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
 /// of a missing file's name that the browser's folders hold.
 fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let from = text(p, "from").filter(|f| !f.is_empty()).ok_or_else(|| Error::BadParam("'from' (the path the project plays) is required".into()))?;
+    if p.get("page").is_some() {
+        if p.get("to").is_some() {
+            return Err(Error::BadParam("choose either 'page' or 'to'".into()));
+        }
+        let page = index(p, "page", 0)?;
+        let file = s.missing_files.get(from).ok_or_else(|| Error::NotFound(format!("no pending replacements for {from}")))?;
+        return Ok(json!({"page": page, "pages": file.pages(), "matches": file.page(page)}));
+    }
     let to = text(p, "to")
         .filter(|t| t.len() <= loopcraft_project::MAX_PATH)
         .ok_or_else(|| Error::BadParam("'to' (the path of the file to play instead) is required".into()))?;
     if !Path::new(to).is_file() {
         return Err(Error::NotFound(format!("file {to}")));
     }
+    let impulse = s.project.plugins().any(|p| p.kind == PluginKind::Convolution && p.files().any(|f| f == from));
     s.relink(from, to)?;
-    Ok(json!({"warnings": s.load_samples()}))
+    let mut warnings = s.load_samples();
+    if impulse {
+        let rate = s.with_renderer(|r| r.sample_rate()) as u32;
+        warnings.extend(s.impulse_warning(to, rate));
+    }
+    Ok(json!({"warnings": warnings}))
 }
 
 /// A part of the plugin database the browser can be asked to open on.
@@ -289,7 +304,7 @@ struct Walk {
 /// Where the files a project plays at `paths` may have gone, now they are not there: for each,
 /// the files of its name (any case) under the added folders, nearest the top first, each once.
 /// The folders are walked once for them all. A notice explains why the list may be incomplete.
-pub(crate) fn moved(paths: &[&str]) -> (BTreeMap<String, Vec<String>>, Option<&'static str>) {
+pub(crate) fn moved(paths: &[&str]) -> (BTreeMap<String, Arc<Vec<String>>>, Option<&'static str>) {
     // (A project saved on another system may use either separator.)
     let name = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase();
     let names: std::collections::HashSet<String> = paths.iter().map(|p| name(p)).collect();
@@ -303,13 +318,16 @@ pub(crate) fn moved(paths: &[&str]) -> (BTreeMap<String, Vec<String>>, Option<&'
     } else {
         None
     };
-    let mut by_name = BTreeMap::<String, Vec<String>>::new();
+    let mut by_name = BTreeMap::<String, Arc<Vec<String>>>::new();
     for file in found.files {
         let Some(path) = file["path"].as_str() else { continue };
         if path.len() > loopcraft_project::MAX_PATH {
             notice.get_or_insert("Browser search incomplete: some paths are too long");
-        } else if seen.insert(std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))) {
-            by_name.entry(name(path)).or_default().push(path.to_string());
+        } else {
+            let name = name(path);
+            if seen.insert((name.clone(), std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)))) {
+                Arc::make_mut(by_name.entry(name).or_default()).push(path.to_string());
+            }
         }
     }
     let mut matches = BTreeMap::new();
@@ -582,7 +600,8 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::write(deep.join("kick.wav"), &wav).unwrap();
         let opened = s.execute("file.open", &json!({"path": project})).unwrap();
-        assert_eq!(opened["matches"][&old], json!([a]));
+        assert_eq!(opened["matches"][&old], 1);
+        assert_eq!(s.execute("file.relink", &json!({"from": old, "page": 0})).unwrap()["matches"], json!([a]));
         assert!(warnings(opened)[0].contains("incomplete"));
         assert!(samples(&s) == [old.clone(), old.clone()] && !s.dirty);
         std::fs::remove_dir_all(dir.join("Other/d")).unwrap();
@@ -594,7 +613,9 @@ mod tests {
         std::fs::write(&b, &wav).unwrap();
         let said = warnings(s.execute("file.open", &json!({"path": project})).unwrap());
         assert!(said.len() == 1 && said[0].starts_with(&format!("{old}: ")) && said[0].contains("file.relink"), "{said:?}");
-        assert!(said[0].contains(&a) && said[0].contains(&b), "{said:?}");
+        let page = s.execute("file.relink", &json!({"from": old, "page": 0})).unwrap();
+        let choices = page["matches"].as_array().unwrap();
+        assert!(choices.contains(&json!(a)) && choices.contains(&json!(b)));
         assert!(samples(&s) == [old.clone(), old.clone()] && !s.dirty);
         let error = s.execute("file.relink", &json!({"from": old, "to": a})).unwrap_err();
         assert!(error.to_string().contains(&a));
@@ -610,6 +631,93 @@ mod tests {
         }
         s.execute("browser.removeFolder", &json!({"path": at("Other")})).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_paths_share_candidate_storage_and_page_the_last_match() {
+        use loopcraft_project::{Channel, Plugin, Project};
+
+        let dir = std::env::temp_dir().join(format!("loopcraft-recovery-pages-{}", std::process::id()));
+        let audio = loopcraft_dsp::AudioBuffer { sample_rate: 48000, channels: vec![vec![0.0; 128]] };
+        let wav = loopcraft_audiofile::encode_wav(&audio, loopcraft_audiofile::WavFormat::Pcm16);
+        let packs = dir.join("packs");
+        for i in 0..65 {
+            let pack = packs.join(i.to_string());
+            std::fs::create_dir_all(&pack).unwrap();
+            std::fs::write(pack.join("kick.wav"), &wav).unwrap();
+        }
+        let mut project = Project::default();
+        for i in 0..100 {
+            let mut plugin = Plugin::new(PluginKind::Sampler);
+            plugin.sample = dir.join("gone").join(i.to_string()).join("kick.wav").to_str().unwrap().to_owned();
+            project.add_channel(Channel { plugin, ..Channel::default() }).unwrap();
+        }
+        let from = project.channels.last().unwrap().plugin.sample.clone();
+        let mut s = Session::new(project);
+        let saved = s.execute("file.save", &json!({"path": dir.join("test")})).unwrap();
+        s.execute("browser.addFolder", &json!({"path": packs})).unwrap();
+        let opened = s.execute("file.open", &json!({"path": saved["path"]})).unwrap();
+        let counts = opened["matches"].as_object().unwrap();
+        assert_eq!(counts.len(), 100);
+        assert!(counts.values().all(|n| n == &json!(65)));
+        assert!(opened["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).all(|w| !w.contains(packs.to_str().unwrap())));
+        let candidates = &s.missing_files[&from].candidates;
+        assert!(s.missing_files.values().all(|file| Arc::ptr_eq(candidates, &file.candidates)));
+        let first = s.execute("file.relink", &json!({"from": from, "page": 0})).unwrap();
+        let pages = first["pages"].as_u64().unwrap();
+        assert!(pages > 1 && first["matches"].as_array().unwrap().len() < 65);
+        let last = s.execute("file.relink", &json!({"from": from, "page": pages - 1})).unwrap();
+        let to = last["matches"].as_array().unwrap().last().unwrap();
+        assert!(s.execute("file.relink", &json!({"from": from, "page": -1})).is_err());
+        assert!(s.execute("file.relink", &json!({"from": from, "page": 0, "to": to})).is_err());
+        assert_eq!(s.execute("file.relink", &json!({"from": from, "page": pages})).unwrap()["matches"], json!([]));
+        s.execute("file.relink", &json!({"from": from, "to": to})).unwrap();
+        assert_eq!(s.project.channels.last().unwrap().plugin.sample, to.as_str().unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn choosing_a_silent_impulse_reports_the_reverb_fallback() {
+        let dir = std::env::temp_dir().join(format!("loopcraft-relinked-impulse-{}", std::process::id()));
+        let from = dir.join("old").join("hall.wav");
+        let mut s = Session::default();
+        s.execute("mixer.addEffect", &json!({"insert": 1, "kind": "convolution"})).unwrap();
+        s.execute("mixer.effect", &json!({"insert": 1, "slot": 0, "sample": from})).unwrap();
+        for (pack, value) in [("silent", 0.0), ("echo", 0.5)] {
+            let folder = dir.join(pack);
+            std::fs::create_dir_all(&folder).unwrap();
+            let impulse = loopcraft_dsp::AudioBuffer { sample_rate: 48000, channels: vec![vec![value; 128]] };
+            std::fs::write(folder.join("hall.wav"), loopcraft_audiofile::encode_wav(&impulse, loopcraft_audiofile::WavFormat::Pcm16)).unwrap();
+        }
+        let saved = s.execute("file.save", &json!({"path": dir.join("project")})).unwrap();
+        s.execute("browser.addFolder", &json!({"path": dir})).unwrap();
+        let opened = s.execute("file.open", &json!({"path": saved["path"]})).unwrap();
+        assert_eq!(opened["matches"][from.to_str().unwrap()], 2);
+        let to = dir.join("silent").join("hall.wav");
+        let result = s.execute("file.relink", &json!({"from": from, "to": to})).unwrap();
+        let warnings = result["warnings"].as_array().unwrap();
+        assert!(warnings.iter().filter_map(Value::as_str).any(|w| w.contains(to.to_str().unwrap()) && w.contains("synthesised space")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn differently_named_symlinks_are_candidates_for_each_name() {
+        let dir = std::env::temp_dir().join(format!("loopcraft-recovery-alias-{}", std::process::id()));
+        let pack = dir.join("pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        let (kick, drum) = (pack.join("kick.wav"), pack.join("drum.wav"));
+        std::fs::write(&kick, b"sample").unwrap();
+        std::os::unix::fs::symlink(&kick, &drum).unwrap();
+        let mut s = Session::default();
+        for root in [&dir, &pack] {
+            s.execute("browser.addFolder", &json!({"path": root})).unwrap();
+        }
+        let (found, notice) = moved(&["old/kick.wav", "old/drum.wav"]);
+        assert!(notice.is_none());
+        assert_eq!(found["old/kick.wav"].as_slice(), [kick.to_str().unwrap()]);
+        assert_eq!(found["old/drum.wav"].as_slice(), [drum.to_str().unwrap()]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

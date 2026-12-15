@@ -118,10 +118,10 @@ fn choose_a_moved_sample_on_startup_and_reopen() {
     std::fs::remove_dir(&offline).unwrap();
     let opened = startup.run("file.open", json!({"path": project}));
     startup.h.get_by_label("Browser search incomplete: some folders or files could not be read");
-    let candidates = opened["matches"][old.to_str().unwrap()].as_array().unwrap();
-    assert_eq!(candidates.len(), 17);
-    assert_eq!(candidates.last(), Some(&json!(intended)));
-    startup.click("relink.match16");
+    assert_eq!(opened["matches"][old.to_str().unwrap()], 17);
+    startup.click("relink.next");
+    startup.h.get_by_role_and_label(Role::Button, intended.to_str().unwrap()).click_accesskit();
+    startup.frames(4);
     check(&startup.app().session, &intended);
     startup.run("file.save", json!({}));
     startup.run("browser.removeFolder", json!({"path": dir}));

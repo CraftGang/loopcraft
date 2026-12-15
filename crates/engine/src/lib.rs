@@ -321,15 +321,24 @@ fn prune(project: &mut Arc<Project>) {
 const UNDO_LIMIT: usize = 200;
 pub const DEFAULT_SAMPLE_RATE: f32 = 48000.0;
 
-/// Pending recovery for one saved path. The command result lists candidates, with failures in its warnings.
-#[derive(Serialize)]
-#[serde(transparent)]
+/// Pending recovery for one saved path. Paths with the same basename share their candidates.
 pub struct MissingFile {
-    pub candidates: Vec<String>,
-    #[serde(skip)]
+    candidates: Arc<Vec<String>>,
     pub search_notice: Option<&'static str>,
-    #[serde(skip)]
     pub error: Option<String>,
+    pub current_page: usize,
+}
+
+impl MissingFile {
+    const PAGE_SIZE: usize = 16;
+
+    pub fn pages(&self) -> usize {
+        self.candidates.len().div_ceil(Self::PAGE_SIZE)
+    }
+
+    pub fn page(&self, page: usize) -> &[String] {
+        self.candidates.chunks(Self::PAGE_SIZE).nth(page).unwrap_or_default()
+    }
 }
 
 pub struct Session {
@@ -567,11 +576,11 @@ impl Session {
                 },
                 files => {
                     let reason = search_notice.unwrap_or("multiple matches");
-                    format!("{path}: missing; {reason}, choose one with file.relink: {}", files.join(", "))
+                    format!("{path}: missing; {reason}, use file.relink to choose among {} candidates", files.len())
                 }
             };
             if !candidates.is_empty() {
-                self.missing_files.insert(path.clone(), MissingFile { candidates, search_notice, error });
+                self.missing_files.insert(path.clone(), MissingFile { candidates, search_notice, error, current_page: 0 });
             }
             warnings.insert(path, warning);
         }
@@ -648,17 +657,18 @@ impl Session {
         let rate = self.with_renderer(|r| r.sample_rate()) as u32;
         for path in plugins.iter().filter(|p| p.kind == PluginKind::Convolution).flat_map(Plugin::files) {
             let told = format!("{path}: ");
-            let why = self.bank.get(path).and_then(|audio| {
-                loopcraft_audio::unplayable_impulse(audio)
-                    .or_else(|| loopcraft_audio::impulse_rate_problem(audio.sample_rate, rate).map(|why| format!("{why}; the synthesised space plays")))
-            });
-            if let Some(why) = why
-                && !problems.iter().any(|p| p.starts_with(&told))
-            {
-                problems.push(format!("{told}{why}"));
+            if !problems.iter().any(|p| p.starts_with(&told)) {
+                problems.extend(self.impulse_warning(path, rate));
             }
         }
         problems
+    }
+
+    fn impulse_warning(&self, path: &str, rate: u32) -> Option<String> {
+        let audio = self.bank.get(path)?;
+        let why = loopcraft_audio::unplayable_impulse(audio)
+            .or_else(|| loopcraft_audio::impulse_rate_problem(audio.sample_rate, rate).map(|why| format!("{why}; the synthesised space plays")))?;
+        Some(format!("{path}: {why}"))
     }
 
     /// Registers decoded audio under `name` (the web app and tests have no file system).
