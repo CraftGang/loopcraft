@@ -795,6 +795,8 @@ impl Instance {
                         min,
                         max,
                         default: if default.is_finite() { default.clamp(min, max) } else { min },
+                        // What the processor is handed is the controller's own 0..1, however it maps to the units.
+                        normal_default: if info.defaultNormalizedValue.is_finite() { info.defaultNormalizedValue.clamp(0.0, 1.0) } else { 0.0 },
                         steps: u32::try_from(info.stepCount).unwrap_or(0),
                         automatable: info.flags & flag::kCanAutomate != 0 && info.flags & flag::kIsReadOnly == 0,
                     };

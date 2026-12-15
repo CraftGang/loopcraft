@@ -544,12 +544,15 @@ impl Instance {
                     if !(min.is_finite() && max.is_finite() && min <= max) {
                         return None;
                     }
+                    let default = if info.default_value.is_finite() { info.default_value.clamp(min, max) } else { min };
                     let param = Param {
                         id: info.id,
                         name: String::from_utf8_lossy(&name).into_owned(),
                         min,
                         max,
-                        default: if info.default_value.is_finite() { info.default_value.clamp(min, max) } else { min },
+                        default,
+                        // CLAP's values are its units: a change's 0..1 is laid evenly across them ([`plain`]).
+                        normal_default: if max > min { (default - min) / (max - min) } else { 0.0 },
                         // A stepped parameter takes whole values (CLAP), one a step.
                         steps: if info.flags & CLAP_PARAM_IS_STEPPED != 0 { (max - min).round().clamp(1.0, f64::from(u32::MAX)) as u32 } else { 0 },
                         automatable: info.flags & CLAP_PARAM_IS_AUTOMATABLE != 0 && info.flags & CLAP_PARAM_IS_READONLY == 0,

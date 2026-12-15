@@ -570,6 +570,75 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_installed_plugins_window_makes_an_automation_clip_of_a_parameter_picked_there() {
+        use loopcraft_audio::hosted::{self, Loader, Note, Param, Transport};
+        use loopcraft_project::{ClipSource, Target};
+        /// A plugin of more parameters than a menu has room for (from 100 on), the second of
+        /// which automation cannot drive.
+        struct Knobs;
+        impl hosted::Plugin for Knobs {
+            fn process(&mut self, _: &[Note], _: &Transport, _: &mut [f32], _: &mut [f32]) {}
+            fn params(&self) -> Vec<Param> {
+                let param = |id, name: &str, automatable| Param {
+                    id,
+                    name: name.into(),
+                    min: 0.0,
+                    max: 10.0,
+                    default: 2.5,
+                    normal_default: 0.25,
+                    steps: 0,
+                    automatable,
+                };
+                let more = (100..160).map(|id| param(id, "Knob", true));
+                [param(3, "Cutoff", true), param(8, "Meter", false), param(12, "Drive", true)].into_iter().chain(more).collect()
+            }
+        }
+        struct Stand;
+        impl Loader for Stand {
+            fn load(&self, _: &loopcraft_project::Hosted, _: &[u8], _: f32, _: usize) -> Result<Box<dyn hosted::Plugin>, String> {
+                Ok(Box::new(Knobs))
+            }
+        }
+        // The only test of this process that loads plugins: the others see none loaded, as before.
+        hosted::set_loader(Box::new(Stand));
+        installed();
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = crate::rig::Rig::with(session, 0.25);
+        rig.run("plugin.addInstalled", json!({"plugin": 0}));
+        let id = rig.app().session.project.channels.last().unwrap().id;
+        rig.h.state_mut().open_plugin(PluginTarget::Channel(id));
+        // Its parameters are listed once its copy is loaded, by another thread.
+        let channel = rig.app().session.project.channels.len() - 1;
+        let automate = format!("plugin.Channel({channel}).automate");
+        for _ in 0..500 {
+            rig.frames(1);
+            if rig.has(&automate) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // The second listed is Drive: Meter is left out.
+        rig.click(&automate);
+        rig.click(&format!("{automate}.1"));
+        let project = &rig.app().session.project;
+        let curve = project.automation.last().unwrap();
+        assert_eq!((curve.name.as_str(), &curve.target), ("Keys Drive", &Target::ChannelPluginParam { channel: id, id: 12 }));
+        assert!(curve.points.iter().all(|point| point.value == 0.25), "it starts at the parameter's default: {:?}", curve.points);
+        let index = project.automation.len() - 1;
+        assert!(project.clips.iter().any(|clip| clip.source == ClipSource::Automation { index }), "and lies on the playlist");
+        // The last of a list longer than the menu has room for is scrolled to, and picked.
+        rig.click(&automate);
+        let last = format!("{automate}.61");
+        assert!(rig.rect(&last).top() - rig.rect(&format!("{automate}.0")).top() > 320.0, "the list runs past the menu's room");
+        rig.click(&last);
+        let project = &rig.app().session.project;
+        assert_eq!(project.automation.last().unwrap().target, Target::ChannelPluginParam { channel: id, id: 159 });
+        let index = project.automation.len() - 1;
+        assert!(project.clips.iter().any(|clip| clip.source == ClipSource::Automation { index }), "and lies on the playlist");
+    }
+
+    #[test]
     fn the_add_menus_offer_installed_instruments() {
         installed();
         let mut session = Session::default();

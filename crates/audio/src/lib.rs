@@ -510,6 +510,8 @@ pub struct Renderer {
     pdc: Pdc,
     /// The project as automation and its Peak Controllers have it; `None` for a project without either.
     live: Option<Live>,
+    /// What automation sends installed plugins in the block being rendered ([`Live::sent`]).
+    sent: hosted::Sent,
     /// The scratch of a block: a buffer and a sidechain bus per insert, the routing order (in
     /// `waiting`, [`ROUTED`] marks an insert that is in the order) and what the playhead passes.
     mix: Scratch,
@@ -721,6 +723,7 @@ impl Renderer {
             fx: Vec::new(),
             pdc: Pdc::default(),
             live: None,
+            sent: hosted::Sent::default(),
             mix: Scratch::default(),
             peaks: Vec::new(),
             held: Vec::new(),
@@ -2002,8 +2005,20 @@ impl Renderer {
         // Its copy of the project is taken for the block, so that the rest can change while it is read.
         let (project, mut live) = (self.project.clone(), self.live.take());
         let song = (self.mode == PlayMode::Song).then_some(self.pos);
-        let automated = live.as_mut().is_some_and(|live| live.automate(&project, song, &self.fx));
+        let playing = self.playing;
+        let automated = live.as_mut().is_some_and(|live| {
+            live.playing = playing;
+            live.automate(&project, song, &self.fx)
+        });
+        // What it sends installed plugins is theirs for this block: each takes its share as it
+        // processes it ([`hosted::Sent`]).
+        if let Some(live) = live.as_mut() {
+            std::mem::swap(&mut self.sent, &mut live.sent);
+        }
         let unstaged = self.block(out, &project, live.as_ref().filter(|_| automated).map_or(&project, |live| &live.project));
+        if let Some(live) = live.as_mut() {
+            std::mem::swap(&mut self.sent, &mut live.sent);
+        }
         self.live = live;
         let allocations = unstaged + std::mem::take(&mut self.spare.made) + u32::from(self.held() != held);
         self.load.allocations = self.load.allocations.saturating_add(allocations);
@@ -2094,6 +2109,12 @@ impl Renderer {
             let shared = ch.plugin.hosted.as_deref().and_then(|h| self.hosts.get(h.uid));
             let played = match shared.map(|shared| shared.try_lock()) {
                 Some(Ok(mut plugin)) => {
+                    // (Only for the plugin they were meant for: not to one the channel named before
+                    // under the same uid, which plays on until the new one is loaded.)
+                    let sent = ch.plugin.hosted.as_deref().filter(|h| self.hosts.plays(h)).map_or(&[][..], |h| self.sent.of(h.uid));
+                    if !sent.is_empty() {
+                        plugin.automate(sent);
+                    }
                     let [l, r] = &mut self.hosted_out;
                     for side in [&mut *l, &mut *r] {
                         side.clear();
@@ -2503,12 +2524,12 @@ impl Renderer {
         }
 
         self.fx.resize_with(inserts, FxChain::default);
-        let (impulses, hosts, transports) = (&*self.impulses, &*self.hosts, &self.transports[..]);
+        let (impulses, hosts, sent, transports) = (&*self.impulses, &*self.hosts, &self.sent, &self.transports[..]);
         let mut unstaged = 0;
         let mut strip = |index: usize, buf: &mut [Vec<f32>; 2], key: &[Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
             let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
-            unstaged += u32::from(fx.process_at(&ins.effects, l, r, key, impulses, hosts, transports, self.sample_rate, tempo, song));
+            unstaged += u32::from(fx.process_at(&ins.effects, l, r, key, impulses, hosts, sent, transports, self.sample_rate, tempo, song));
             let (pl, pr) = pan_gains(ins.pan);
             let gain = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
             *peak = [0.0; 2];

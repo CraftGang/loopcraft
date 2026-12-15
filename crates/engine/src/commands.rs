@@ -211,7 +211,7 @@ pub const CORE: &[Command] = &[
         "New automation clip",
         "",
         "",
-        "target ({type: channel-volume|channel-pan|channel-param|insert-volume|insert-pan|effect-mix|effect-param|tempo, channel (id) | insert, slot?, param? (index)}; tempo spans 10–522 BPM; a stretched audio clip under it follows the curve), name?, points? ([[tick, value 0–1], …]; else flat, a new target at its present value), place? (also put it on the first free playlist track)",
+        "target ({type: channel-volume|channel-pan|channel-param|insert-volume|insert-pan|effect-mix|effect-param|channel-plugin-param|effect-plugin-param|tempo, channel (id) | insert, slot?, param? (index), id? (an installed plugin's parameter id)}; tempo spans 10–522 BPM; a stretched audio clip under it follows the curve), name?, points? ([[tick, value 0–1], …]; else flat, a new target at its present value), place? (also put it on the first free playlist track)",
         automation_add,
     ),
     cmd("automation.points", "Set automation points", "", "", "automation, points ([[tick, value 0–1], …])", automation_points),
@@ -545,7 +545,8 @@ pub(crate) fn remove_channels(s: &mut Session, gone: &[u32]) {
         | Target::ChannelPan { channel }
         | Target::ChannelParam { channel, .. }
         | Target::ChannelPitch { channel }
-        | Target::ChannelSetting { channel, .. } => Some(*channel),
+        | Target::ChannelSetting { channel, .. }
+        | Target::ChannelPluginParam { channel, .. } => Some(*channel),
         _ => None,
     };
     crate::routing::retarget(s, |target| named(target).is_none_or(|id| !gone.contains(&id)));
@@ -1284,7 +1285,8 @@ fn automation_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Automatio
 /// What `target` is called, and where it stands on its curve scale (0–1) for the targets a new
 /// clip starts at the standing of (the levels and pans of channels and mixer tracks and the effect
 /// settings start at 0.8 instead, as they always did); an error when the project has no such thing.
-pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(String, Option<f32>)> {
+/// An installed plugin's parameter is checked against `hosts`, the copies loaded for `project`.
+pub(crate) fn describe_target(project: &Project, hosts: &loopcraft_audio::Hosts, target: &Target) -> Result<(String, Option<f32>)> {
     let channel = |id: u32| project.channels.iter().find(|c| c.id == id).ok_or_else(|| Error::NotFound(format!("channel id {id}")));
     let param_of = |kind: PluginKind, param: usize| kind.params().get(param).ok_or_else(|| missing("parameter", param));
     let insert_name = |i: usize| {
@@ -1296,6 +1298,22 @@ pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(Str
     };
     let slot = |i: usize, sl: usize| project.mixer.get(i).and_then(|m| m.effects.get(sl)).ok_or_else(|| missing("effect slot", sl));
     let standing = project.automation_level(target);
+    // A parameter of an installed plugin: named and checked by what its loaded copy says it has
+    // (none at all, for one that lists none), and a new clip starts at its default. A plugin no
+    // copy of which is loaded (not yet, or it would not load) is taken at its word.
+    let plugin_param = |plugin: &Plugin, id: u32| -> Result<(String, Option<f32>)> {
+        let hosted = plugin.hosted.as_deref().ok_or_else(|| Error::BadParam("only an installed plugin has parameters named by id".into()))?;
+        let Some(params) = hosts.params_of(hosted) else {
+            return Ok((format!("{} parameter {id}", hosted.name), None));
+        };
+        let param = params.iter().find(|param| param.id == id).ok_or_else(|| missing("parameter", id as usize))?;
+        if !param.automatable {
+            return Err(Error::BadParam(format!("{} '{}' cannot be automated", hosted.name, param.name)));
+        }
+        // As the plugin's own 0..1 puts it, which a curve hands it as it is.
+        let default = if param.normal_default.is_finite() { param.normal_default.clamp(0.0, 1.0) as f32 } else { 0.0 };
+        Ok((format!("{} {}", hosted.name, param.name), Some(default)))
+    };
     Ok(match target {
         Target::ChannelVolume { channel: id } => (format!("{} volume", channel(*id)?.name), standing),
         Target::ChannelPan { channel: id } => (format!("{} pan", channel(*id)?.name), standing),
@@ -1319,6 +1337,8 @@ pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(Str
         }
         Target::EffectEnabled { insert, slot: sl } => (format!("{} on/off", slot(*insert, *sl)?.plugin.kind.label()), standing),
         Target::ChannelPitch { channel: id } => (format!("{} pitch", channel(*id)?.name), standing),
+        Target::ChannelPluginParam { channel: ch, id } => plugin_param(&channel(*ch)?.plugin, *id)?,
+        Target::EffectPluginParam { insert, slot: sl, id } => plugin_param(&slot(*insert, *sl)?.plugin, *id)?,
         Target::ChannelSetting { channel: id, setting } => {
             let field = ChannelSettings::FIELDS.get(*setting).ok_or_else(|| missing("channel setting", *setting))?;
             if field.whole {
@@ -1327,6 +1347,11 @@ pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(Str
             (format!("{} {}", channel(*id)?.name, field.desc.name), standing)
         }
     })
+}
+
+/// [`describe_target`] against the copies `s` has loaded.
+pub(crate) fn describe(s: &Session, target: &Target) -> Result<(String, Option<f32>)> {
+    describe_target(&s.project, &s.with_renderer(|r| r.hosts()), target)
 }
 
 /// The target a command names in `target`. A channel setting may go by its id (`porta`).
@@ -1346,10 +1371,10 @@ pub(crate) fn parse_target(p: &Value) -> Result<Target> {
 
 pub(crate) fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
     let target = parse_target(p)?;
-    let project = &s.project;
     // The clip's name, and the level a new one lies at: where the control stands now, so that
     // making the clip changes nothing yet.
-    let (described, level) = describe_target(project, &target)?;
+    let (described, level) = describe(s, &target)?;
+    let project = &s.project;
     let level = level.unwrap_or(0.8);
     // The song in whole bars, four at least.
     let bars = project.bars();
