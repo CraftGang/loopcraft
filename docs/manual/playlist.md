@@ -188,18 +188,22 @@ The header row sits above the group's first track:
 
 - The arrow at its left folds the group: its tracks go out of sight, and the row shows where their
   clips lie. Their clips go on playing, out of reach of edits: they drop out of the selection,
-  **Ctrl+A** and the keyboard cursor pass them by, nothing is placed on the row, and the members
-  of a clip group on folded tracks stay where they are when the rest is moved or deleted. The
-  arrow again unfolds it.
+  **Ctrl+A** and the keyboard cursor pass them by, and the members of a clip group on folded
+  tracks stay where they are when the rest is moved or deleted. Nothing lands on the row or on
+  the folded tracks: a click, a drop or a paint stroke over the row lays nothing, a clip dragged
+  over it keeps its track and moves only in time, a paste with the pointer over it goes to the
+  copied clips' own tracks, and a move or a paste that would take one of several clips onto a
+  folded track is refused. The arrow again unfolds it.
 - The light at its right mutes every track of the group, whatever each is set to itself; again
   brings them back. A muted group is left out of an export and the MIDI output as a muted track
   is. **Solo** on one of its tracks lets that track be heard; the group is muted again when the
-  solo ends.
+  solo ends, or once another track is unmuted by hand.
 - Double-click its name to rename it. Right-click it for **Rename…**, **Color…** and **Ungroup**,
   which leaves the tracks where they are.
 
 A group's tracks stay together. A track inserted or moved between two of them joins the group; one
-moved away from them leaves it, and a group goes with its last track. Each arrangement has its own
+moved away from them leaves it, and a group goes with its last track. **Reset empty playlist
+tracks** leaves each track it resets in its group. Each arrangement has its own
 groups, and **Clone arrangement** copies them.
 
 ### Freezing a track

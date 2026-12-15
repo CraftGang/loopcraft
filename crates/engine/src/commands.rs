@@ -1163,8 +1163,9 @@ fn pattern_split(s: &mut Session, p: &Value) -> Result<Value> {
 fn playlist_reset_empty(s: &mut Session, _: &Value) -> Result<Value> {
     let used: Vec<usize> = s.project.clips.iter().map(|c| c.track).collect();
     for (i, track) in s.edit().tracks.iter_mut().enumerate() {
+        // (It stays in its group: one with tracks on either side would come apart.)
         if !used.contains(&i) {
-            *track = Track::default();
+            *track = Track { group: track.group, ..Track::default() };
         }
     }
     Ok(Value::Null)

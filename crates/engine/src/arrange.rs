@@ -80,7 +80,14 @@ const TIME: &str = "start?, end? (ticks; the time selection when omitted)";
 pub const COMMANDS: &[Command] = &[
     cmd("playlist.duplicateClip", "Duplicate clip", "", "", "clip (the copy follows it on the same track)", duplicate_clip),
     cmd("playlist.sliceClip", "Slice clip", "", "", "clip, tick (song position inside the clip)", slice_clip),
-    cmd("playlist.moveClips", "Move clips", "", "", "clips (indexes), dstart? (ticks), dtrack? (tracks); the group keeps its shape", move_clips),
+    cmd(
+        "playlist.moveClips",
+        "Move clips",
+        "",
+        "",
+        "clips (indexes), dstart? (ticks), dtrack? (tracks); the group keeps its shape. inSight? (as the playlist: a folded group's tracks are out of reach)",
+        move_clips,
+    ),
     cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes)", remove_clips),
     cmd("playlist.duplicateClips", "Duplicate clips", "", "", "clips (indexes; the copies follow the group's span)", duplicate_clips),
     cmd("playlist.muteClips", "Mute clips", "", "", "clips (indexes), muted? (toggles when omitted)", mute_clips),
@@ -116,7 +123,7 @@ pub const COMMANDS: &[Command] = &[
         "Paste clips",
         "",
         "",
-        "at? (ticks; the playhead when omitted), track? (where the topmost clip lands; its own when omitted)",
+        "at? (ticks; the playhead when omitted), track? (where the topmost clip lands; its own when omitted), inSight? (refused when a clip would land on a folded group's track)",
         paste_clips,
     ),
     cmd("playlist.insertTrack", "Insert track", "", "", "track (the new, empty track takes this place; later ones move down)", insert_track),
@@ -326,7 +333,7 @@ fn take_time(s: &mut Session, p: &Value, copy: bool, remove: bool) -> Result<Val
 /// keep their places below it, as far as there are tracks. Returns the new clips' indexes. A clip
 /// whose pattern, audio or automation clip is gone since it was copied is left out; with all of
 /// them gone, nothing is pasted and the command says so.
-fn place(s: &mut Session, at: Tick, top: Option<usize>) -> Result<Vec<usize>> {
+fn place(s: &mut Session, at: Tick, top: Option<usize>, p: &Value) -> Result<Vec<usize>> {
     let first = s.clips.clips.iter().map(|c| c.track).min().unwrap_or(0);
     let last = s.project.tracks.len().saturating_sub(1);
     let then = s.clips.from.as_ref().unwrap_or(&s.project);
@@ -345,6 +352,7 @@ fn place(s: &mut Session, at: Tick, top: Option<usize>) -> Result<Vec<usize>> {
     }
     for clip in &copies {
         fits_track(&s.project, clip.track, &clip.source)?;
+        in_sight_of(s, p, clip.track)?;
     }
     let clips = &mut s.edit().clips;
     let from = clips.len();
@@ -365,7 +373,7 @@ fn paste_time(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let at = tick(p, "at").or(s.view.arrange.time.map(|time| time.0)).unwrap_or_else(|| playhead(s));
     ripple(s.edit(), at, at, len);
-    let clips = place(s, at, None)?;
+    let clips = place(s, at, None, p)?;
     let end = at.saturating_add(len).min(MAX_TICK);
     s.view.arrange.time = Some((at, end));
     Ok(json!({"start": at, "end": end, "clips": clips}))
@@ -381,7 +389,7 @@ fn insert_silence(s: &mut Session, p: &Value) -> Result<Value> {
 fn select_clips_in_time(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = time_range(s, p)?;
     let inside = s.project.clips.iter().enumerate().filter(|(_, c)| c.start < to && c.end() > from).map(|(i, _)| i).collect();
-    let clips = crate::workspace::grouped(&s.project, inside);
+    let clips = crate::workspace::grouped(&s.project, inside, in_sight(p));
     s.view.composer.select = Some(clips.clone());
     Ok(json!({"clips": clips}))
 }
@@ -403,7 +411,7 @@ fn paste_clips(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam("no clips are copied: cut or copy some first".into()));
     }
     let top = p.get("track").filter(|track| !track.is_null()).map(|_| track_at(s, p)).transpose()?;
-    let clips = place(s, tick(p, "at").unwrap_or_else(|| playhead(s)), top)?;
+    let clips = place(s, tick(p, "at").unwrap_or_else(|| playhead(s)), top, p)?;
     Ok(json!({"clips": clips}))
 }
 
@@ -576,7 +584,22 @@ pub(crate) fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
         .collect::<Result<Vec<_>>>()?;
     clips.sort_unstable();
     clips.dedup();
-    Ok(crate::workspace::grouped(&s.project, clips))
+    Ok(crate::workspace::grouped(&s.project, clips, in_sight(p)))
+}
+
+/// `inSight`: the command acts as the playlist shows the tracks. A member of a clip group on a
+/// track folded away in its track group is left out unless named itself, and nothing lands on
+/// such a track.
+pub(crate) fn in_sight(p: &Value) -> bool {
+    p.get("inSight").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Refused, with `inSight`, for a clip landing on a track folded away in its group.
+fn in_sight_of(s: &Session, p: &Value, track: usize) -> Result<()> {
+    if in_sight(p) && s.project.group_of(track).is_some_and(|g| g.folded) {
+        return Err(Error::BadParam(format!("track {track} is folded away in its group: unfold the group first")));
+    }
+    Ok(())
 }
 
 /// Moves a group of clips in time and across tracks. The group keeps its shape: it stops as a
@@ -594,7 +617,9 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     if dstart != 0 || dtrack != 0 {
         if dtrack != 0 {
             for clip in chosen() {
-                fits_track(&s.project, track(clip).saturating_add(dtrack).clamp(0, last) as usize, &clip.source)?;
+                let to = track(clip).saturating_add(dtrack).clamp(0, last) as usize;
+                fits_track(&s.project, to, &clip.source)?;
+                in_sight_of(s, p, to)?;
             }
         }
         let clips = &mut s.edit().clips;
@@ -1616,6 +1641,31 @@ mod tests {
         assert_eq!(run(&mut s, "playlist.soloTrack", json!({"track": 2}))["solo"], false, "again brings the others back");
         let outside: Vec<usize> = (0..s.project.tracks.len()).filter(|t| ![1, 2].contains(t)).collect();
         assert_eq!(audible(&s), outside, "and the group is muted again");
+
+        // A solo that a track unmuted by hand has ended no longer plays through the group's mute.
+        run(&mut s, "playlist.trackGroup", json!({"group": 1, "muted": false}));
+        run(&mut s, "playlist.soloTrack", json!({"track": 2}));
+        run(&mut s, "playlist.track", json!({"track": 0, "muted": false}));
+        run(&mut s, "playlist.trackGroup", json!({"group": 1, "muted": true}));
+        assert_eq!(audible(&s), [0]);
+    }
+
+    #[test]
+    fn resetting_empty_tracks_keeps_them_in_their_group_through_a_save() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"track": 1, "start": 0}));
+        run(&mut s, "playlist.addClip", json!({"track": 3, "start": 0}));
+        run(&mut s, "playlist.groupTracks", json!({"from": 1, "to": 3}));
+        run(&mut s, "playlist.trackGroup", json!({"group": 1, "muted": true}));
+        run(&mut s, "playlist.track", json!({"track": 2, "name": "Gap"}));
+        run(&mut s, "playlist.resetEmptyTracks", json!({}));
+        assert_eq!((s.project.tracks[2].name.as_str(), s.project.tracks[2].group), ("", 1), "reset, and still in the group");
+        // As a saved file opens again: one group, the tracks with clips both in it and muted with it.
+        let mut opened: Project = serde_json::from_str(&serde_json::to_string(&*s.project).unwrap()).unwrap();
+        opened.sanitise();
+        let groups: Vec<u32> = opened.tracks.iter().take(5).map(|t| t.group).collect();
+        assert_eq!((opened.track_groups.len(), groups), (1, vec![0, 1, 1, 1, 0]));
+        assert!(!opened.track_audible(1) && !opened.track_audible(3));
     }
 
     #[test]

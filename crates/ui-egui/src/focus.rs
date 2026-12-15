@@ -1856,6 +1856,48 @@ mod tests {
     }
 
     #[test]
+    fn nothing_the_keys_or_the_pointer_move_paste_or_paint_lands_on_a_folded_groups_tracks() {
+        let mut rig = rig();
+        let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start)).collect::<Vec<_>>();
+        // A clip on the first track and one on the fourth, the second and third folded away between them.
+        rig.run("playlist.addClip", json!({"track": 0, "start": 0}));
+        rig.run("playlist.addClip", json!({"track": 3, "start": 0}));
+        rig.run("playlist.groupTracks", json!({"from": 1, "to": 2}));
+        rig.run("playlist.trackGroup", json!({"group": 1, "folded": true}));
+        rig.h.get_by_label_contains("Playlist,").focus();
+        rig.frames(3);
+        // Alt+Down from the fourth track is a step to a track in sight, but would take the first
+        // track's clip onto a folded one: nothing moves.
+        (rig.h.state_mut().playlist.cursor, rig.h.state_mut().playlist.selected) = ((0, 3), vec![0, 1]);
+        press(&mut rig, Modifiers::ALT, Key::ArrowDown);
+        assert_eq!(clips(&rig), [(0, 0), (3, 0)]);
+
+        // Dragged onto the folded group's row (above the fourth track), a clip keeps its track and
+        // moves only in time.
+        rig.h.state_mut().playlist.selected.clear();
+        let (row, clip) = (rig.rect("playlist.group1.fold").center().y, rig.rect("playlist.clip1"));
+        rig.drag(clip.center(), egui::pos2(clip.center().x + clip.width(), row));
+        let moved = clips(&rig)[1];
+        assert!(moved.0 == 3 && moved.1 > 0, "{moved:?}");
+
+        // Pasted with the pointer over that row, the clip lands on its own track.
+        rig.run("playlist.copyClips", json!({"clips": [1]}));
+        rig.h.state_mut().playlist.selected.clear();
+        rig.send("ui.move", json!({"x": clip.center().x, "y": row}));
+        press(&mut rig, Modifiers::COMMAND, Key::V);
+        assert_eq!(clips(&rig).get(2).map(|c| c.0), Some(3), "{:?}", clips(&rig));
+
+        // A paint stroke from the fourth track up onto the row lays nothing there.
+        let laid = clips(&rig).len();
+        rig.click("playlist.tool.paint");
+        let at = egui::pos2(clip.left() + 2.5 * clip.width(), clip.center().y);
+        rig.drag(at, egui::pos2(at.x + 2.0 * clip.width(), row));
+        rig.click("playlist.tool.draw");
+        let painted = clips(&rig);
+        assert!(painted.len() > laid && painted.iter().filter(|c| c.0 != 3).count() == 1, "{painted:?}");
+    }
+
+    #[test]
     fn clips_are_placed_selected_moved_and_removed_with_the_playlists_cursor() {
         let mut rig = rig();
         let (none, shift, alt, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND);

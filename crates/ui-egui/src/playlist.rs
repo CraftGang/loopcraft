@@ -219,7 +219,7 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32
         app.playlist.cursor.1 = track;
         let clips = || project.clips.iter().enumerate().filter(|(_, clip)| !clip.frozen_original() && !hidden(clip.track));
         let under: Vec<usize> = clips().filter(|(_, clip)| clip.track == track && (clip.start..clip.end()).contains(&tick)).map(|(i, _)| i).collect();
-        let under = loopcraft_engine::workspace::grouped(&project, under);
+        let under = loopcraft_engine::workspace::grouped(&project, under, true);
         let group = if app.playlist.selected.is_empty() { under.clone() } else { app.playlist.selected.clone() };
         let across = i64::from(if modifiers.command { bar } else { step });
         let (dtick, dtrack) = match key {
@@ -237,7 +237,7 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32
             Key::Delete | Key::Backspace => {
                 app.playlist.selected.clear();
                 if !group.is_empty() {
-                    app.exec("playlist.removeClips", json!({"clips": group}));
+                    app.exec("playlist.removeClips", json!({"clips": group, "inSight": true}));
                 }
                 continue;
             }
@@ -261,7 +261,7 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32
         let next = if (0..=last_track).contains(&next) { next } else { track as i64 };
         let to = ((i64::from(tick) + dtick).clamp(0, i64::from(loopcraft_project::MAX_TICK)) as u32, next as usize);
         if modifiers.alt {
-            let by = json!({"clips": group, "dstart": i64::from(to.0) - i64::from(tick), "dtrack": to.1 as i64 - track as i64});
+            let by = json!({"clips": group, "dstart": i64::from(to.0) - i64::from(tick), "dtrack": to.1 as i64 - track as i64, "inSight": true});
             // (Clips that cannot go there stay, and the cursor with them.)
             if !group.is_empty() && app.clip_command("playlist.moveClips", by).is_none() {
                 continue;
@@ -271,7 +271,7 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32
             let from = *app.playlist.anchor.get_or_insert((tick, track));
             let (first, last, tracks) = (from.0.min(to.0), from.0.max(to.0).saturating_add(step), from.1.min(to.1)..=from.1.max(to.1));
             let inside = clips().filter(|(_, clip)| tracks.contains(&clip.track) && clip.start < last && clip.end() > first).map(|(i, _)| i).collect();
-            app.playlist.selected = loopcraft_engine::workspace::grouped(&project, inside);
+            app.playlist.selected = loopcraft_engine::workspace::grouped(&project, inside, true);
         } else if app.playlist.anchor.take().is_some() {
             app.playlist.selected.clear();
         }
@@ -289,7 +289,7 @@ fn fade_line(corner: f32, reach: f32, top: f32, floor: f32, shape: FadeCurve) ->
 
 /// What `playlist.crossfade` is asked to cross over: one clip with its neighbours, or several with each other.
 fn crossing(clips: &[usize]) -> Value {
-    if let [one] = clips { json!({"clip": one}) } else { json!({"clips": clips}) }
+    if let [one] = clips { json!({"clip": one}) } else { json!({"clips": clips, "inSight": true}) }
 }
 
 /// A row of the pattern picker: its colour as a tab at the left end; filled under the pointer;
@@ -670,7 +670,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let resp = widgets::strip_button(app, ui, &p, id, key, None, on, &widgets::shortcut_hint(label, command));
         p.text(key.center(), Align2::CENTER_CENTER, caption, font(10.5), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
         if resp.clicked() {
-            app.exec(command, json!({"clips": app.playlist.selected}));
+            app.exec(command, json!({"clips": app.playlist.selected, "inSight": true}));
         }
         app.dock.tools_end(key.right() + 4.0, strip.right());
     }
@@ -1333,7 +1333,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.hint = "Automation clip: click to add a point, drag a point, drag the middle of a stretch to bend it. Right-click a point for its menu; double-click opens the curve's editor".into();
     }
     // Picking a clip picks the group it is in.
-    let with_group = |clips: Vec<usize>| loopcraft_engine::workspace::grouped(&project, clips);
+    let with_group = |clips: Vec<usize>| loopcraft_engine::workspace::grouped(&project, clips, true);
     // What of an automation curve is under a position: (clip, automation clip, the point or handle).
     let point_at = |pos: Pos2| {
         let (i, cr, c) = clip_at(pos)?;
@@ -1397,20 +1397,24 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 }
             }
             Drag::Move { clip, grab } => {
-                let (start, track) = (nearest(pos.x - grab * ppt), track_of(pos.y));
+                // Over a group's header row (a folded group's overview included) the clips keep
+                // their tracks and only move in time.
+                let (start, lane) = (nearest(pos.x - grab * ppt), lane_of(pos.y));
                 let group = &app.playlist.selected;
                 match project.clips.get(clip) {
                     // A selected clip drags the whole selection by the same amount.
                     Some(c) if group.len() > 1 && group.contains(&clip) => {
-                        let (dstart, dtrack) = (i64::from(start) - i64::from(c.start), track as i64 - c.track as i64);
+                        let (dstart, dtrack) = (i64::from(start) - i64::from(c.start), lane.map_or(0, |track| track as i64 - c.track as i64));
                         if dstart != 0 || dtrack != 0 {
-                            let params = json!({"clips": group, "dstart": dstart, "dtrack": dtrack, "drag": key});
+                            let params = json!({"clips": group, "dstart": dstart, "dtrack": dtrack, "drag": key, "inSight": true});
                             app.clip_command("playlist.moveClips", params);
                         }
                     }
-                    _ => {
+                    Some(c) => {
+                        let track = lane.unwrap_or(c.track);
                         app.clip_command("playlist.setClip", json!({"clip": clip, "start": start, "track": track, "drag": key}));
                     }
+                    None => {}
                 }
             }
             Drag::Resize { clip, left } => {
@@ -1451,9 +1455,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 let inside = project.clips.iter().enumerate().filter(|(_, c)| shown(c) && clip_rect(c).intersects(band));
                 app.playlist.selected = with_group(inside.map(|(i, _)| i).collect());
             }
+            // Over a group's header row nothing is laid, and the stroke goes on from where it was
+            // once the pointer is back over a lane.
+            Drag::Paint { .. } if lane_of(pos.y).is_none() => {}
             Drag::Paint { origin, step, last } => {
                 // One clip per clip length on the pointer's track, for every step it crossed.
-                let (track, reached) = (track_of(pos.y), ((tick_of(pos.x) - origin as f32) / step as f32).floor() as i64);
+                let (track, reached) = (lane_of(pos.y).unwrap_or(last.0), ((tick_of(pos.x) - origin as f32) / step as f32).floor() as i64);
                 let (mut at, mut moved) = (last.1, track != last.0);
                 for _ in 0..PAINT_BURST {
                     if at != reached {
@@ -1480,7 +1487,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let swept =
         resp.interact_pointer_pos().filter(|_| tool == Tool::Delete && !ctrl && !menu_open && (resp.clicked() || resp.dragged_by(PointerButton::Primary)));
     if let Some((i, ..)) = swept.and_then(clip_at) {
-        let mut params = json!({"clips": [i]});
+        let mut params = json!({"clips": [i], "inSight": true});
         if !resp.clicked() {
             params["drag"] = json!(key);
         }
@@ -1506,7 +1513,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 }
             }
             (Tool::Mute, Some((i, ..))) => {
-                app.clip_command("playlist.muteClips", json!({"clips": [i]}));
+                app.clip_command("playlist.muteClips", json!({"clips": [i], "inSight": true}));
             }
             (Tool::Select, hit) => app.playlist.selected = with_group(hit.map(|(i, ..)| i).into_iter().collect()),
             (Tool::Draw | Tool::Paint, Some((i, cr, c))) => {
@@ -1566,7 +1573,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         } else if let Some((i, ..)) = clip_at(pos) {
             // Right-clicking one of several selected clips deletes them all.
             let group = std::mem::take(&mut app.playlist.selected);
-            app.exec("playlist.removeClips", json!({"clips": if group.contains(&i) { group } else { vec![i] }}));
+            app.exec("playlist.removeClips", json!({"clips": if group.contains(&i) { group } else { vec![i] }, "inSight": true}));
         }
     }
     for (i, button) in menu_buttons {
@@ -1647,10 +1654,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let mut subs: Vec<(&str, &str, egui::Response)> = Vec::new();
         let mut item = |ui: &mut Ui, id: &str, label: &str, enabled: bool| widgets::menu_item(app, ui, "playlist.menu", id, label, enabled);
         if item(ui, "mute", if clip.muted { "Unmute" } else { "Mute" }, true) {
-            action = Some(("playlist.muteClips", json!({"clips": group, "muted": !clip.muted})));
+            action = Some(("playlist.muteClips", json!({"clips": group, "muted": !clip.muted, "inSight": true})));
         }
         if item(ui, "duplicate", "Duplicate", true) {
-            action = Some(("playlist.duplicateClips", json!({"clips": group})));
+            action = Some(("playlist.duplicateClips", json!({"clips": group, "inSight": true})));
         }
         // Where the menu was opened when that is inside the clip, else under the playhead.
         let cut = [tick, playhead].into_iter().find(|at| *at > clip.start && *at < clip.end());
@@ -1658,14 +1665,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             action = Some(("playlist.sliceClip", json!({"clip": i, "tick": cut})));
         }
         if item(ui, "split", "Split selected at the playhead", true) {
-            action = Some(("playlist.split", json!({"clips": group, "tick": playhead})));
+            action = Some(("playlist.split", json!({"clips": group, "tick": playhead, "inSight": true})));
         }
         if matches!(clip.source, ClipSource::Pattern { .. } | ClipSource::Audio { .. }) && item(ui, "unique", "Make unique", clip.audio.frozen == 0) {
             action = Some(("playlist.makeUnique", json!({"clip": i})));
         }
         // The selection becomes one group; a grouped clip can leave with the rest of its group.
         if item(ui, "group", "Group", group.len() > 1) {
-            action = Some(("playlist.group", json!({"clips": group})));
+            action = Some(("playlist.group", json!({"clips": group, "inSight": true})));
         }
         if item(ui, "ungroup", "Ungroup", clip.group != 0) {
             action = Some(("playlist.ungroup", json!({"clips": [i]})));
@@ -1779,21 +1786,21 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 continue;
             }
             if !group.is_empty() {
-                app.exec(&format!("playlist.{clips}Clips"), json!({"clips": group}));
+                app.exec(&format!("playlist.{clips}Clips"), json!({"clips": group, "inSight": true}));
             } else if time.is_some() {
                 app.time_command(&format!("playlist.{of_time}Time"));
             }
         }
         // The copies follow the span the selection covers, and take the selection.
         if !group.is_empty() && (pressed(Modifiers::COMMAND, Key::D) || pressed(Modifiers::COMMAND, Key::B)) {
-            app.clip_command("playlist.duplicateClips", json!({"clips": group}));
+            app.clip_command("playlist.duplicateClips", json!({"clips": group, "inSight": true}));
         }
         // Ctrl+F crosses the selected clips over, Ctrl+E cuts them at the playhead.
         if !group.is_empty() && pressed(Modifiers::COMMAND, Key::F) {
             app.clip_command("playlist.crossfade", crossing(&group));
         }
         if !group.is_empty() && pressed(Modifiers::COMMAND, Key::E) {
-            app.clip_command("playlist.split", json!({"clips": group, "tick": playhead}));
+            app.clip_command("playlist.split", json!({"clips": group, "tick": playhead, "inSight": true}));
         }
         // With Shift the song opens up for what is pasted; without, the clips land at the
         // playhead, on the first selected clip's track or the one under the pointer.
@@ -1801,9 +1808,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.time_command("playlist.pasteTime");
         }
         if pressed(Modifiers::COMMAND, Key::V) {
-            let under = ui.input(|i| i.pointer.hover_pos()).filter(|pos| grid.contains(*pos)).map(|pos| track_of(pos.y));
+            let under = ui.input(|i| i.pointer.hover_pos()).filter(|pos| grid.contains(*pos)).and_then(|pos| lane_of(pos.y));
             let track = group.first().and_then(|first| project.clips.get(*first)).map(|c| c.track).or(under);
-            app.clip_command("playlist.pasteClips", json!({"at": app.transport.tick, "track": track}));
+            app.clip_command("playlist.pasteClips", json!({"at": app.transport.tick, "track": track, "inSight": true}));
         }
     }
     // (Alt turns the wheel to the tracks' heights.)

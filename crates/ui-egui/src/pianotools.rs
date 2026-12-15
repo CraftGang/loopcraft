@@ -144,6 +144,8 @@ pub(crate) const TOOLS: &[Tool] = &[
         fields: &[
             CLIPS,
             ("background", "", Input::Fixed),
+            // (As the playlist shows them: a folded group's clips are out of reach.)
+            ("inSight", "", Input::Fixed),
             ("tail", "Tail (seconds)", Input::Number(0.0, 60.0, 0.0, 0.5)),
             ("effects", "Through effects", Input::Switch),
         ],

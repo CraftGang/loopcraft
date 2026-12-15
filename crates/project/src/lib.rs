@@ -710,7 +710,8 @@ pub struct Track {
     #[serde(skip_serializing_if = "is_zero")]
     pub group: u32,
     /// Soloed (`playlist.soloTrack`): it sounds though its group is muted, and the group keeps its
-    /// mute for when the solo ends.
+    /// mute for when the solo ends. Only while the solo holds, every other track muted: a track
+    /// unmuted by hand ends it ([`Project::track_audible`]).
     #[serde(skip_serializing_if = "is_false")]
     pub soloed: bool,
 }
@@ -1089,10 +1090,15 @@ impl Project {
     }
 
     /// Track `track` sounds: it is not muted, and its group is not muted unless the track is
-    /// soloed. A track the project does not have mutes nothing (a clip on it plays).
+    /// soloed and its solo still holds (every other track muted). A track the project does not
+    /// have mutes nothing (a clip on it plays).
     pub fn track_audible(&self, track: usize) -> bool {
-        let soloed = self.tracks.get(track).is_some_and(|t| t.soloed);
-        !self.tracks.get(track).is_some_and(|t| t.muted) && (soloed || !self.group_of(track).is_some_and(|g| g.muted))
+        if self.tracks.get(track).is_some_and(|t| t.muted) {
+            return false;
+        }
+        // (Every other track is looked at only for a soloed track of a muted group.)
+        let soloed = || self.tracks.get(track).is_some_and(|t| t.soloed) && self.tracks.iter().enumerate().all(|(i, t)| i == track || t.muted);
+        !self.group_of(track).is_some_and(|g| g.muted) || soloed()
     }
 
     /// Makes arrangement `i` the current one: the playlist leaves what it holds with the one it
