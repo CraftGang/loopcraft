@@ -1346,7 +1346,10 @@ fn a_shifted_paste_goes_to_the_editor_it_came_over() {
     let stroke = |pressed| Event::Key { key: Key::V, physical_key: Some(Key::V), pressed, repeat: false, modifiers: held };
     native(&mut rig, vec![Event::PointerMoved(over), Event::ModifiersChanged(held), stroke(true), stroke(false), Event::ModifiersChanged(Modifiers::NONE)]);
     let project = &rig.app().session.project;
-    assert_eq!(project.clips.len(), 2, "the copied time was pasted ({})", rig.app().status);
+    let pastes: Vec<&str> = rig.app().session.history().0.into_iter().filter(|done| done.starts_with("Paste")).collect();
+    assert_eq!(pastes, ["Paste time"], "the copied time was pasted, once, and nothing else");
+    // Pasted at the playhead, the time moves the clip that was there a bar later.
+    assert!(project.clips.iter().any(|c| c.start == 16 * 384), "{:?}", project.clips.iter().map(|c| c.start).collect::<Vec<_>>());
     assert_eq!(project.patterns[0].notes, notes, "no notes were pasted");
 }
 
@@ -1370,8 +1373,10 @@ fn a_shifted_paste_and_a_paste_in_a_batch_are_two() {
         batch.extend([Event::Paste(crate::CLIPBOARD_TEXT.into()), released(Key::V, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
         native(&mut rig, batch);
         let (clips, pasted) = (rig.app().session.project.clips.len(), notes(&rig).len() - before);
-        // Over the playlist the paste puts the copied time's clip at the playhead; over the piano roll, the notes.
-        assert_eq!((clips, pasted), if moved { (2, before) } else { (3, 0) }, "moved {moved}: {:?}", rig.app().session.history().0);
+        let pastes: Vec<&str> = rig.app().session.history().0.into_iter().filter(|done| done.starts_with("Paste")).collect();
+        // Over the playlist the paste puts the copied clip at the playhead; over the piano roll, the notes.
+        let (want, then) = if moved { ((2, before), "Paste") } else { ((3, 0), "Paste clips") };
+        assert_eq!(((clips, pasted), pastes), (want, vec!["Paste time", then]), "moved {moved}");
     }
 }
 
