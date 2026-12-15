@@ -201,6 +201,7 @@ long"), so a screen reader speaks it. The rest is under
 - Times in the dialogs are in ticks: 96 to a quarter note, 24 to a sixteenth.
 - The keyboard's cursor writes plain notes: stamps, the scale snap, velocity and the event lane
   are the pointer's.
-- Arpeggiate works on chords; on single notes it changes nothing.
+- Arpeggiate works on chords; on a single note it changes nothing unless **Octaves** is 2 or more,
+  which gives it copies an octave up to run through.
 - Per-note filter settings, releases and portamento are not written to exported MIDI files.
 - Portamento notes glide on the built-in instruments; an installed plugin plays them as plain notes.
