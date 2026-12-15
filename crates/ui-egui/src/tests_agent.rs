@@ -645,6 +645,27 @@ fn ones_own_templates_are_listed_under_the_starters_and_ask_about_unsaved_work_f
 }
 
 #[test]
+fn a_long_list_of_ones_own_templates_scrolls_inside_a_short_window() {
+    let mut rig = Rig::sized(bare(), PACE, egui::vec2(1000.0, 420.0), 1.0, |app| app);
+    for n in 0..30 {
+        rig.run("transport.tempo", json!({"bpm": 60 + n}));
+        rig.run("file.saveAsTemplate", json!({"name": format!("Take {n:02}")}));
+    }
+    let sub = format!("menu.file.sub.{}", crate::widgets::menu_id("New from template"));
+    choose(&mut rig, &["menu.file", &sub]);
+    let window = rig.h.ctx.content_rect();
+    let first = rig.rect("menu.file.template.0");
+    assert!(window.contains(first.center()), "{first:?} in {window:?}");
+    // The last is out of sight, scrolled to and opened (once the unsaved tempo is let go).
+    assert!(rig.app().out_of_sight("menu.file.template.29"));
+    rig.click("menu.file.template.29");
+    if rig.has("confirm.dontsave") {
+        rig.click("confirm.dontsave");
+    }
+    assert_eq!(rig.app().session.project.tempo, 89.0, "{}", rig.app().status);
+}
+
+#[test]
 fn a_dropped_project_a_backup_and_a_recent_project_ask_about_unsaved_work_first() {
     let dir = sandbox("unsaved");
     let at = |name: &str| dir.join(name).to_string_lossy().into_owned();

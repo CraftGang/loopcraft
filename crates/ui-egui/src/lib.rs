@@ -1911,13 +1911,16 @@ impl LoopcraftApp {
         if !yours.is_empty() {
             ui.separator();
         }
-        let mut chosen = None;
-        for (n, name) in yours.into_iter().enumerate() {
-            if widgets::menu_entry(self, ui, "menu.file.template", &n.to_string(), &name, widgets::MenuRow::new(name.as_str()), true) {
-                chosen = Some(name);
+        // However many there are, they scroll inside the window.
+        widgets::menu_scroll(ui, "menu.file.templates", |ui| {
+            let mut chosen = None;
+            for (n, name) in yours.into_iter().enumerate() {
+                if widgets::menu_entry(self, ui, "menu.file.template", &n.to_string(), &name, widgets::MenuRow::new(name.as_str()), true) {
+                    chosen = Some(name);
+                }
             }
-        }
-        chosen
+            chosen
+        })
     }
 
     /// The main menu: each bar entry is `menu.<name>`, a command in it `menu.<command id>`, a

@@ -49,7 +49,7 @@ pub const CORE: &[Command] = &[
         "Empty project",
         "File/New from template/Empty",
         "",
-        "template? (basic, empty, a starter or one of yours: see file.templates), own? (true: only one of yours by that name, even basic or empty)",
+        "template? (basic, empty, a starter or one of yours: see file.templates), own? (true: only the one of yours whose file is named exactly that, as file.templates lists it, even basic or empty)",
         file_new_from_template,
     )),
     no_history(cmd("file.open", "Open…", "File/Open…", "Ctrl+O", "path", file_open)),
@@ -1034,7 +1034,7 @@ fn file_new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     // A template of the user's, as File ▸ New from template lists them: whatever its name, never a built-in one.
     if flag(p, "own") == Some(true) {
         let yours = crate::bounce::templates();
-        let project = crate::bounce::template(name).ok_or_else(|| {
+        let project = crate::bounce::own_template(name).ok_or_else(|| {
             Error::NotFound(format!("template of yours '{name}' (yours are: {})", if yours.is_empty() { "none".into() } else { yours.join(", ") }))
         })?;
         s.replace_project(project, None);

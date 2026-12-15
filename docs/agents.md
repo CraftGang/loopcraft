@@ -59,6 +59,14 @@ wrap) and `tail` seconds, `normalize` (peak in dBFS), `split` (single, tracks, c
 returns fed by sends. Set `include_master` to false to omit the full mix. In the app, File ▸ Export opens a dialog over the same options
 (`view.export` in `inspect`; its controls are `export.*`).
 
+### Templates
+
+`file.saveAsTemplate {"name"}` keeps the project as a template of the user's. `file.templates`
+lists the built-in names, then the user's templates by file name. `file.newFromTemplate {"template"}` opens a built-in starter by its id, or
+else a template of the user's by that name; with `"own": true` it opens only the user's template
+whose file is named exactly that (as `file.templates` lists it), even one called `basic` or
+`empty`. That is what the File menu runs for one of them.
+
 ### MIDI files
 
 ```sh
@@ -429,6 +437,7 @@ Menus and lists are controls while they are open:
 | The rows of a drop-down | `<control>.<n>`, from 0: `piano.channel.2`, `pattern.picker.1` |
 | The main menu bar | `menu.file`, `menu.edit`, `menu.add`, `menu.patterns`, `menu.view`, `menu.options`, `menu.tools`, `menu.help` |
 | A command in the main menu | `menu.<command id>`: `menu.file.save` |
+| A template under File ▸ New from template | A starter is `menu.file.newFromTemplate.<id>` (`menu.file.newFromTemplate.mixing`); one of the user's own is `menu.file.template.<n>`, from 0 in the order they follow the built-in names in `file.templates`, after a click on `menu.file.sub.newFromTemplate` |
 | A submenu of the main menu | `menu.<name>.sub.<submenu>`: `menu.file.sub.export` |
 | An instrument in the Add menu, a link in the Help menu | `menu.add.<kind>`, `menu.help.<link>` |
 | The menu of a clip on the playlist's grid, and of an automation point | `playlist.menu.<item>`, `playlist.point.<item>` |

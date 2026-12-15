@@ -429,6 +429,14 @@ pub fn templates() -> Vec<String> {
     names
 }
 
+/// The user template whose file is named exactly `stem` (one of [`templates`]), unlike
+/// [`template`], which cleans the name first as saving does.
+pub fn own_template(stem: &str) -> Option<Project> {
+    // Only a name the folder lists: no other path is read.
+    let listed = templates().into_iter().find(|name| name == stem)?;
+    serde_json::from_slice(&crate::read_file(templates_dir()?.join(format!("{listed}.{PROJECT_EXTENSION}"))).ok()?).ok()
+}
+
 /// A user template by name, if there is one.
 pub fn template(name: &str) -> Option<Project> {
     serde_json::from_slice(&crate::read_file(templates_dir()?.join(format!("{}.{PROJECT_EXTENSION}", safe_name(name)))).ok()?).ok()
@@ -636,5 +644,21 @@ mod tests {
         assert!(fresh.execute("file.newFromTemplate", &json!({"template": "Mixing", "own": true})).is_err(), "a starter is not one of yours");
         assert!(fresh.execute("file.newFromTemplate", &json!({"template": "no such template", "own": true})).is_err());
         assert_eq!(fresh.project, Session::default().project, "and a refusal leaves the project as it was");
+
+        // `own` takes a file's own name, as file.templates lists it, not the name cleaned as saving
+        // cleans it: two files that clean to the same name each open as themselves.
+        let dir = templates_dir().unwrap();
+        for (stem, bpm) in [("Live.Take", 101.0), ("Live_Take", 102.0)] {
+            std::fs::write(dir.join(format!("{stem}.{PROJECT_EXTENSION}")), serde_json::to_vec(&Project { tempo: bpm, ..Project::default() }).unwrap())
+                .unwrap();
+        }
+        let opened = |stem: &str| {
+            let mut fresh = Session::default();
+            fresh.execute("file.newFromTemplate", &json!({"template": stem, "own": true})).ok().map(|_| fresh.project.tempo)
+        };
+        assert_eq!((opened("Live.Take"), opened("Live_Take")), (Some(101.0), Some(102.0)));
+        std::fs::remove_file(dir.join(format!("Live_Take.{PROJECT_EXTENSION}"))).unwrap();
+        assert_eq!(opened("Live.Take"), Some(101.0), "and alone");
+        assert_eq!((opened("Live_Take"), opened("../Live.Take")), (None, None), "only a file the folder lists");
     }
 }
