@@ -1,11 +1,13 @@
 //! The piano roll for the selected channel in the selected pattern. The strip along the top picks
-//! the tool (draw, paint, delete, mute, select, slice), the channel being edited, the scale to
+//! the tool (draw, paint, delete, mute, select, slice), whether the notes drawn are slide or
+//! portamento notes, the channel being edited, the scale to
 //! highlight (and to snap to), whether the other channels' notes show through as ghosts (and can
 //! be grabbed), the chord or scale run the draw tool stamps, the view and the note tools. With the
 //! draw tool, click to add a note, drag to move, drag the right edge to resize; double-click or
 //! Alt+click a note for its properties. Right-click deletes a note, or opens the note tools on empty space;
 //! drag on the ruler selects a stretch of time for them. The lane at the bottom edits velocity,
-//! pan or fine pitch. Muted notes are hollow, slide notes carry a ramp.
+//! pan or fine pitch. Muted notes are hollow, slide notes carry a ramp, portamento notes a tab
+//! in the corner they start at.
 //!
 //! What is switched on here beyond the tool in hand is `Session::view.piano` (so `inspect` shows
 //! it); the tools that take numbers open the dialog in [`crate::pianotools`].
@@ -371,7 +373,11 @@ fn grid_command(app: &mut LoopcraftApp, command: &str, far: bool, (channel, patt
         params["indexes"] = json!(app.piano.selected);
     }
     match command {
-        _ if writes => params["len"] = json!(app.piano.note_len),
+        _ if writes => {
+            // A note written is of the kind the draw mode says.
+            let draw = &app.session.view.piano;
+            (params["len"], params["slide"], params["porta"]) = (json!(app.piano.note_len), json!(draw.slide), json!(draw.porta));
+        }
         "pianoRoll.moveUp" | "pianoRoll.moveDown" => params["semitones"] = json!(if far { 12 } else { 1 }),
         "pianoRoll.moveLeft" | "pianoRoll.moveRight" => params["grid"] = json!(if far { bar } else { step }),
         _ => params["grid"] = json!(step),
@@ -506,6 +512,13 @@ fn cycled(resp: &Response, at: usize, len: usize) -> Option<usize> {
     Some((at + step) % len.max(1))
 }
 
+/// A [`caption_key`] that turns something on and off: to a screen reader, a button pressed or not.
+fn switch_key(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, caption: &str, on: bool, hint: &str) -> Response {
+    let resp = caption_key(app, ui, p, id, rect, caption, on, hint);
+    widgets::access(app, ui, resp.id, |node| node.set_toggled(on.into()));
+    resp
+}
+
 /// A key of the tool strip with a caption, lit while `on`.
 fn caption_key(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, caption: &str, on: bool, hint: &str) -> Response {
     let resp = widgets::strip_button(app, ui, p, id, rect, None, on, hint);
@@ -579,7 +592,9 @@ fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
         pick = dialog_item(&mut item, ui, id, keys).or(pick);
     }
     ui.separator();
-    for (id, label, command) in [("mute", "Mute or unmute", "note.mute"), ("slide", "Slide on or off", "note.slide")] {
+    for (id, label, command) in
+        [("mute", "Mute or unmute", "note.mute"), ("slide", "Slide on or off", "note.slide"), ("porta", "Portamento on or off", "note.porta")]
+    {
         if item(ui, id, label) {
             pick = Some(Pick::Run(command, json!({})));
         }
@@ -620,7 +635,7 @@ fn open_props(app: &mut LoopcraftApp, notes: &[Note]) {
     };
     match one {
         Some(n) => {
-            let own = json!({"velocity": n.vel, "pan": n.pan, "fine": n.fine, "cutoff": n.cutoff, "resonance": n.resonance, "start": n.start, "len": n.len, "muted": n.muted, "slide": n.slide});
+            let own = json!({"velocity": n.vel, "pan": n.pan, "fine": n.fine, "cutoff": n.cutoff, "resonance": n.resonance, "start": n.start, "len": n.len, "muted": n.muted, "slide": n.slide, "porta": n.porta});
             pianotools::open(app, PROPS, &own);
         }
         None => pianotools::open(app, PROPS_MANY, &Value::Null),
@@ -762,6 +777,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if widgets::strip_button(app, ui, &p, &format!("piano.tool.{name}"), r, Some(widgets::tool_icon(tool)), active, hint).clicked() {
             app.session.view.piano.tool = tool;
         }
+    }
+    // The kind of note drawn: one of the two, or plain notes with both off.
+    let hint = "Slide: the notes drawn and painted glide the notes sounding under them to their pitch, and start no sound";
+    if switch_key(app, ui, &p, "piano.slide", cell(36.0), "Slide", set.slide, hint).clicked() {
+        let piano = &mut app.session.view.piano;
+        (piano.slide, piano.porta) = (!set.slide, false);
+    }
+    let hint = "Portamento: the notes drawn and painted glide in from the note played before them, over the channel's Porta time";
+    if switch_key(app, ui, &p, "piano.porta", cell(36.0), "Porta", set.porta, hint).clicked() {
+        let piano = &mut app.session.view.piano;
+        (piano.porta, piano.slide) = (!set.porta, false);
     }
     cell(8.0);
     let names: Vec<&str> = project.channels.iter().map(|c| c.name.as_str()).collect();
@@ -1035,7 +1061,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // A note of a kit goes by its pad's name, to the eye and to a screen reader.
         let name = || crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
         focus::item(app, ui, egui::Id::new(("piano.note", i)), nr.intersect(grid), || {
-            (format!("{}, {}", name(), focus::place(n.start, n.len, project.bar_ticks())), app.piano.selected.contains(&i))
+            let porta = if n.porta { ", portamento" } else { "" };
+            (format!("{}, {}{porta}", name(), focus::place(n.start, n.len, project.bar_ticks())), app.piano.selected.contains(&i))
         });
         if resize_group.contains(&i) {
             g.rect_stroke(nr, 3.0, line(color.gamma_multiply(0.4)), egui::StrokeKind::Inside);
@@ -1063,6 +1090,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             // A ramp at the note's end: this one bends the notes it meets.
             let (right, mid, s) = (nr.right() - 3.0, nr.center().y, 3.5);
             inside.add(Shape::convex_polygon(vec![pos2(right - 2.0 * s, mid + s), pos2(right, mid - s), pos2(right, mid + s)], ink, Stroke::NONE));
+        }
+        if n.porta {
+            // A tab in the note's top corner where it starts: this one glides in from the note before.
+            let (left, top, s) = (nr.left() + 1.0, nr.top() + 1.0, (key_h * 0.5).clamp(4.0, 7.0));
+            inside.add(Shape::convex_polygon(vec![pos2(left, top), pos2(left + s, top), pos2(left, top + s)], ink, Stroke::NONE));
         }
     }
     let reach = lane.x_range().expand(4.0);
@@ -1316,7 +1348,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             (_, None) => {
                 let (start, pitch) = (snap(tick_of(origin.x), snap_to), in_key(key_of(origin.y)));
                 let painting = tool == Tool::Paint && resp.drag_started();
-                let mut params = json!({"channel": channel, "start": start, "key": pitch, "len": app.piano.note_len});
+                let mut params = json!({"channel": channel, "start": start, "key": pitch, "len": app.piano.note_len, "slide": set.slide, "porta": set.porta});
                 if painting {
                     // The whole run is one undo step.
                     params["drag"] = json!(key);
@@ -1399,7 +1431,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     };
                     let start = i64::from(origin).saturating_add(at.saturating_mul(step));
                     if start >= 0 {
-                        app.exec("note.add", json!({"channel": channel, "start": start, "key": pitch, "len": len, "drag": key}));
+                        app.exec(
+                            "note.add",
+                            json!({"channel": channel, "start": start, "key": pitch, "len": len, "slide": set.slide, "porta": set.porta, "drag": key}),
+                        );
                     }
                 }
                 app.piano.drag = Some(Drag::Paint { origin, lo, hi });
@@ -1824,10 +1859,11 @@ mod tests {
         click(&mut h, "piano.dialog.velocity.less");
         click(&mut h, "piano.dialog.len.more");
         click(&mut h, "piano.dialog.slide.1");
+        click(&mut h, "piano.dialog.porta.1");
         click(&mut h, "piano.dialog.go");
         let session = &h.state().session;
         let note = &session.project.patterns[0].notes[&session.project.channels[0].id][1];
-        assert_eq!((note.vel, note.len, note.slide), (0.73, 54, true));
+        assert_eq!((note.vel, note.len, note.slide, note.porta), (0.73, 54, true, true));
         assert_eq!((session.view.piano.dialog.is_none(), session.history().0.last()), (true, Some(&"Note properties")));
 
         // With a stretch of time selected (and no notes), the tools and Select all keep to it.
@@ -1872,6 +1908,46 @@ mod tests {
         h.state_mut().exec("note.add", json!({"start": 960, "key": 72}));
         h.run_steps(1);
         assert!(notes(&h).len() == 3 && h.state().piano.selected.is_empty());
+    }
+
+    #[test]
+    fn the_slide_and_porta_switches_draw_their_notes_and_the_tools_menu_flips_them() {
+        let mut h = harness();
+        let kinds = |h: &Harness<'_, LoopcraftApp>| {
+            let session = &h.state().session;
+            session.project.patterns[0].notes[&session.project.channels[0].id].iter().map(|n| (n.slide, n.porta)).collect::<Vec<_>>()
+        };
+        let porta = |h: &Harness<'_, LoopcraftApp>| kinds(h).iter().map(|k| k.1).collect::<Vec<_>>();
+        click(&mut h, "piano.porta");
+        assert!(h.state().session.view.piano.porta);
+        click_cell(&mut h, 100.0, 60, Modifiers::NONE);
+        // Painted notes too, every one of the run.
+        click(&mut h, "piano.tool.paint");
+        let (from, to) = (cell(&h, 200.0, 62), cell(&h, 300.0, 62));
+        drag(&mut h, from, to);
+        let painted = porta(&h);
+        assert!(painted.len() > 2 && painted.iter().all(|on| *on), "{painted:?}");
+        click(&mut h, "piano.tool.draw");
+        click(&mut h, "piano.porta");
+        click_cell(&mut h, 500.0, 64, Modifiers::NONE);
+        assert_eq!(porta(&h).last(), Some(&false), "switched off, plain notes again");
+        // The note tools flip the selection.
+        h.state_mut().piano.selected = vec![0];
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.porta");
+        assert_eq!(porta(&h).first(), Some(&false));
+        assert_eq!(h.state().session.history().0.last(), Some(&"Portamento notes"));
+        // Slide, next to Porta, draws slide notes; the two take over from each other.
+        h.state_mut().piano.selected.clear();
+        click(&mut h, "piano.porta");
+        click(&mut h, "piano.slide");
+        let set = &h.state().session.view.piano;
+        assert!(set.slide && !set.porta, "one kind of note at a time");
+        click_cell(&mut h, 700.0, 66, Modifiers::NONE);
+        assert_eq!(kinds(&h).last(), Some(&(true, false)));
+        click(&mut h, "piano.porta");
+        let set = &h.state().session.view.piano;
+        assert!(!set.slide && set.porta);
     }
 
     #[test]

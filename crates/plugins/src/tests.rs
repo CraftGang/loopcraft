@@ -1,6 +1,7 @@
 //! The host against stand-in CLAP plugins compiled into the tests: an instrument that holds each
 //! note's velocity as a level and keeps a gain as its state, an effect that halves its input, and
-//! an effect that crashes the first time it is played.
+//! an effect that crashes the first time it is played. Each has an editor that only floats and,
+//! as strict plugins do, is made once until it is destroyed.
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
@@ -14,6 +15,7 @@ use clap_sys::events::{
     CLAP_EVENT_NOTE_ON, CLAP_EVENT_TRANSPORT, CLAP_TRANSPORT_HAS_BEATS_TIMELINE, CLAP_TRANSPORT_HAS_SECONDS_TIMELINE, CLAP_TRANSPORT_HAS_TEMPO,
     CLAP_TRANSPORT_HAS_TIME_SIGNATURE, CLAP_TRANSPORT_IS_PLAYING, clap_event_note, clap_event_transport,
 };
+use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_gui_resize_hints, clap_host_gui, clap_plugin_gui, clap_window};
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
@@ -59,9 +61,19 @@ struct Stand {
     which: usize,
     held: Vec<(i16, f32)>,
     gain: f32,
+    /// Its editor was made and not destroyed yet.
+    editor: bool,
+    /// It let go of its editor's resources itself, as `closed(true)` tells the host.
+    released: bool,
+    /// The times its editor was hidden after it let go of it.
+    hidden_released: u32,
+    /// It refuses to show its editor.
+    refuses_show: bool,
 }
 
 static DESTROYED: AtomicU32 = AtomicU32::new(0);
+/// The times a stand-in was destroyed while its editor still existed.
+static DESTROYED_WITH_EDITOR: AtomicU32 = AtomicU32::new(0);
 /// The times a stand-in was told to stop processing on a thread its host says is not the audio thread.
 static STOPPED_OFF_THREAD: AtomicU32 = AtomicU32::new(0);
 
@@ -86,6 +98,9 @@ unsafe extern "C" fn activate(_: *const clap_plugin, _: f64, _: u32, _: u32) -> 
 }
 unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
     DESTROYED.fetch_add(1, Ordering::SeqCst);
+    if unsafe { stand(plugin) }.editor {
+        DESTROYED_WITH_EDITOR.fetch_add(1, Ordering::SeqCst);
+    }
     drop(unsafe { Box::from_raw((*plugin).plugin_data.cast::<Stand>()) });
 }
 
@@ -157,8 +172,91 @@ unsafe extern "C" fn restore(plugin: *const clap_plugin, stream: *const clap_ist
 
 static STATE: clap_plugin_state = clap_plugin_state { save: Some(save), load: Some(restore) };
 
+thread_local! {
+    /// The plugin whose editor was last shown on this thread, and its host.
+    static SHOWN: Cell<(*const clap_plugin, *const clap_host)> = const { Cell::new((ptr::null(), ptr::null())) };
+}
+
+unsafe extern "C" fn floats_only(_: *const clap_plugin, _: *const c_char, floating: bool) -> bool {
+    floating
+}
+unsafe extern "C" fn no_preferred_api(_: *const clap_plugin, _: *mut *const c_char, _: *mut bool) -> bool {
+    false
+}
+/// Refuses a second editor while the first is not destroyed.
+unsafe extern "C" fn create_editor(plugin: *const clap_plugin, _: *const c_char, floating: bool) -> bool {
+    let s = unsafe { stand(plugin) };
+    if s.editor || !floating {
+        return false;
+    }
+    s.editor = true;
+    true
+}
+unsafe extern "C" fn destroy_editor(plugin: *const clap_plugin) {
+    let s = unsafe { stand(plugin) };
+    s.editor = false;
+    s.released = false;
+}
+unsafe extern "C" fn hide_editor(plugin: *const clap_plugin) -> bool {
+    let s = unsafe { stand(plugin) };
+    if s.released {
+        s.hidden_released += 1;
+    }
+    true
+}
+unsafe extern "C" fn no_scale(_: *const clap_plugin, _: f64) -> bool {
+    false
+}
+unsafe extern "C" fn no_size(_: *const clap_plugin, _: *mut u32, _: *mut u32) -> bool {
+    false
+}
+unsafe extern "C" fn no_resize(_: *const clap_plugin) -> bool {
+    false
+}
+
+unsafe extern "C" fn no_hints(_: *const clap_plugin, _: *mut clap_gui_resize_hints) -> bool {
+    false
+}
+unsafe extern "C" fn no_set_size(_: *const clap_plugin, _: u32, _: u32) -> bool {
+    false
+}
+unsafe extern "C" fn no_window(_: *const clap_plugin, _: *const clap_window) -> bool {
+    false
+}
+unsafe extern "C" fn no_title(_: *const clap_plugin, _: *const c_char) {}
+unsafe extern "C" fn show_editor(plugin: *const clap_plugin) -> bool {
+    let s = unsafe { stand(plugin) };
+    SHOWN.set((plugin, s.host));
+    s.editor && !s.refuses_show
+}
+
+static GUI: clap_plugin_gui = clap_plugin_gui {
+    is_api_supported: Some(floats_only),
+    get_preferred_api: Some(no_preferred_api),
+    create: Some(create_editor),
+    destroy: Some(destroy_editor),
+    set_scale: Some(no_scale),
+    get_size: Some(no_size),
+    can_resize: Some(no_resize),
+    get_resize_hints: Some(no_hints),
+    adjust_size: Some(no_size),
+    set_size: Some(no_set_size),
+    set_parent: Some(no_window),
+    set_transient: Some(no_window),
+    suggest_title: Some(no_title),
+    show: Some(show_editor),
+    hide: Some(hide_editor),
+};
+
 unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *const c_void {
-    if unsafe { CStr::from_ptr(id) } == CLAP_EXT_STATE { (&raw const STATE).cast() } else { ptr::null() }
+    let id = unsafe { CStr::from_ptr(id) };
+    if id == CLAP_EXT_STATE {
+        (&raw const STATE).cast()
+    } else if id == CLAP_EXT_GUI {
+        (&raw const GUI).cast()
+    } else {
+        ptr::null()
+    }
 }
 
 unsafe extern "C" fn count(_: *const clap_plugin_factory) -> u32 {
@@ -189,6 +287,10 @@ unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_hos
         which,
         held: Vec::new(),
         gain: 0.5,
+        editor: false,
+        released: false,
+        hidden_released: 0,
+        refuses_show: false,
     }));
     unsafe {
         (*stand).plugin.plugin_data = stand.cast();
@@ -325,4 +427,57 @@ fn the_render_plays_an_installed_instrument_through_the_host() {
     p.patterns[0].notes.insert(id, vec![Placed { start: 0, len: STEP, vel: 1.0, ..Placed::default() }]);
     let out = render_offline(Arc::new(p), Arc::new(SampleBank::new()), 8000, PlayMode::Pattern(0), 0.0);
     assert!((out.channels[0][10] - 0.5).abs() < 1e-6, "{}", out.channels[0][10]);
+}
+
+/// Closes the editor last shown on this thread from its side, as the user closing its window
+/// does; `destroyed` when the plugin let go of the editor itself.
+fn close_from_its_side(destroyed: bool) {
+    let (plugin, host) = SHOWN.get();
+    unsafe { stand(plugin) }.released = destroyed;
+    let gui = unsafe { (*host).get_extension.map(|get| get(host, CLAP_EXT_GUI.as_ptr())) }.unwrap_or(ptr::null()).cast::<clap_host_gui>();
+    unsafe { (*gui).closed.unwrap()(host, destroyed) };
+}
+
+#[test]
+fn a_floating_editor_is_made_once_until_it_is_closed() {
+    let _lib = library();
+    let half = load("test.half", &[]);
+    let instance = clap::instance(half.handle()).unwrap();
+    instance.open_editor("Half").unwrap();
+    assert!(instance.editor_open(), "a floating editor counts as shown");
+    // A second click brings it forward: the stand-in would refuse to make a second one.
+    instance.open_editor("Half").unwrap();
+    assert!(instance.editor_open());
+    // The plugin let go of its editor as the user closed its window: the host acknowledges that
+    // with `destroy`, and does not hide what is gone.
+    close_from_its_side(true);
+    instance.idle();
+    assert!(!instance.editor_open());
+    let s = unsafe { stand(SHOWN.get().0) };
+    assert!(!s.editor, "the host destroyed the editor it was told was closed");
+    assert_eq!(s.hidden_released, 0, "an editor the plugin destroyed was hidden");
+    // Shown again, then closed with the editor kept: it is hidden and destroyed.
+    instance.open_editor("Half").unwrap();
+    assert!(instance.editor_open());
+    close_from_its_side(false);
+    instance.idle();
+    assert!(!instance.editor_open() && !unsafe { stand(SHOWN.get().0) }.editor);
+    // A shown editor that will not come forward again says so.
+    instance.open_editor("Half").unwrap();
+    unsafe { stand(SHOWN.get().0) }.refuses_show = true;
+    assert!(instance.open_editor("Half").is_err(), "a show the plugin refused was reported as done");
+    unsafe { stand(SHOWN.get().0) }.refuses_show = false;
+    instance.close_editor();
+    assert!(!instance.editor_open());
+    assert!(!unsafe { stand(SHOWN.get().0) }.editor);
+}
+
+#[test]
+fn a_copy_that_goes_with_its_floating_editor_shown_takes_the_editor_down_first() {
+    let _lib = library();
+    let before = DESTROYED_WITH_EDITOR.load(Ordering::SeqCst);
+    let half = load("test.half", &[]);
+    clap::instance(half.handle()).unwrap().open_editor("Half").unwrap();
+    drop(half);
+    assert_eq!(DESTROYED_WITH_EDITOR.load(Ordering::SeqCst), before, "the plugin was destroyed with its editor still made");
 }

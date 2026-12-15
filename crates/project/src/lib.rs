@@ -64,11 +64,15 @@ pub struct Note {
     /// A slide note starts no sound of its own: it glides the notes its channel is holding to
     /// its key over its length.
     pub slide: bool,
+    /// A portamento note starts at the pitch of the note its channel played before it and glides
+    /// to its own key over the channel's porta time. Left out of the file when off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub porta: bool,
 }
 
 impl Default for Note {
     fn default() -> Self {
-        Note { start: 0, len: STEP, key: ROOT_KEY, vel: 0.78, pan: 0.0, fine: 0.0, cutoff: 0.0, resonance: 0.0, muted: false, slide: false }
+        Note { start: 0, len: STEP, key: ROOT_KEY, vel: 0.78, pan: 0.0, fine: 0.0, cutoff: 0.0, resonance: 0.0, muted: false, slide: false, porta: false }
     }
 }
 
@@ -330,6 +334,10 @@ pub struct Marker {
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// What an automation clip drives. Curve values are 0..1 and map onto the target's own range
@@ -1155,6 +1163,18 @@ mod tests {
         }
         assert_eq!(serde_json::from_str::<Pattern>(r#"{"name": "Old"}"#).unwrap().bars, 0);
         assert!(!p.patterns[0].step_on(1, 0) && !p.patterns[0].step_on(9, 0));
+    }
+
+    #[test]
+    fn a_note_writes_its_portamento_flag_only_when_it_is_on() {
+        let plain = serde_json::to_value(Note::default()).unwrap();
+        assert!(plain.get("porta").is_none() && plain.get("slide").is_some(), "{plain}");
+        let flagged = Note { porta: true, ..Note::default() };
+        let json = serde_json::to_string(&flagged).unwrap();
+        assert!(json.contains("\"porta\":true"));
+        assert_eq!(serde_json::from_str::<Note>(&json).unwrap(), flagged);
+        // A note from before the flag is a plain one.
+        assert!(!serde_json::from_str::<Note>(r#"{"start": 0, "len": 24, "key": 60, "slide": true}"#).unwrap().porta);
     }
 
     #[test]

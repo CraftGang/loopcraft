@@ -1522,6 +1522,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: 
                         resonance: 0.0,
                         len: f64::from(n.len.max(1)),
                         seed,
+                        porta: false,
                     };
                     channel::expand(&project.channels, ch, &played, &chord, &mut events);
                 } else {
@@ -1535,6 +1536,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: 
                         cutoff: 0.0,
                         resonance: 0.0,
                         len: f64::from(n.len.max(1)),
+                        porta: false,
                     });
                 }
                 for e in &events {

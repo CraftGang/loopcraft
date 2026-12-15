@@ -201,6 +201,11 @@ struct HostData {
     callback: AtomicBool,
     /// Its editor asked for this size.
     resize: Mutex<Option<(u32, u32)>>,
+    /// Its editor was closed from its side (`gui.closed`), as the user closed a floating one.
+    closed: AtomicBool,
+    /// And the plugin destroyed it itself (`was_destroyed`): it is only acknowledged with
+    /// `destroy`, never hidden.
+    destroyed: AtomicBool,
 }
 
 static HOST_NAME: &CStr = c"LoopCraft";
@@ -276,7 +281,17 @@ unsafe extern "C" fn gui_yes(_host: *const clap_host) -> bool {
     true
 }
 
-unsafe extern "C" fn gui_closed(_host: *const clap_host, _destroyed: bool) {}
+/// The editor was closed from its side: it is taken down on the main thread's next idle. One the
+/// plugin destroyed itself is only acknowledged there, with `destroy` (CLAP: `was_destroyed`).
+unsafe extern "C" fn gui_closed(host: *const clap_host, destroyed: bool) {
+    // SAFETY: the plugin calls back with the host it was given.
+    let data = unsafe { data(host) };
+    if destroyed {
+        data.destroyed.store(true, Ordering::Release);
+    }
+    data.closed.store(true, Ordering::Release);
+    crate::wake();
+}
 
 static GUI: clap_host_gui = clap_host_gui {
     resize_hints_changed: Some(host_nothing),
@@ -314,6 +329,8 @@ pub struct Instance {
     latency: AtomicU32,
     /// Its editor, while it shows (main thread).
     pub(crate) editor: Mutex<Option<crate::editor::Window>>,
+    /// Its editor was made floating, in a window of its own, and not destroyed yet (main thread).
+    floating: AtomicBool,
 }
 
 // SAFETY: CLAP has a copy called from the main thread and the audio thread; which call is made on
@@ -395,6 +412,7 @@ impl Instance {
             active: AtomicBool::new(false),
             latency: AtomicU32::new(0),
             editor: Mutex::new(None),
+            floating: AtomicBool::new(false),
         };
         if !ok {
             return Err(format!("{} would not start", made.name));
@@ -516,6 +534,10 @@ impl Instance {
             // SAFETY: what it asked for, on the main thread.
             let _ = self.call(|plugin| unsafe { (*plugin).on_main_thread.inspect(|f| f(plugin)) });
         }
+        // Closed from its side, or a floating one stopped by a crash: the editor goes.
+        if self.data.closed.swap(false, Ordering::AcqRel) || (self.floating.load(Ordering::Acquire) && self.crash().is_some()) {
+            self.close_editor();
+        }
         let resize = self.data.resize.lock().unwrap_or_else(PoisonError::into_inner).take();
         let mut editor = self.editor.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(window) = editor.as_mut() {
@@ -572,8 +594,16 @@ impl Instance {
             self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().inspect(|window| window.raise());
             return Ok(());
         }
-        self.close_editor();
         let gui = self.gui;
+        // A floating editor that shows is asked to the front, not made again: CLAP makes one
+        // editor until it is destroyed.
+        if self.floating.load(Ordering::Acquire) && !self.data.closed.load(Ordering::Acquire) {
+            // SAFETY: its own editor extension, on the main thread, while the editor exists.
+            let shown = self.call(|plugin| unsafe { (*gui).show.is_some_and(|f| f(plugin)) })?;
+            return if shown { Ok(()) } else { Err(format!("{} would not show its editor", self.name)) };
+        }
+        self.close_editor();
+        self.data.closed.store(false, Ordering::Release);
         if gui.is_null() {
             return Err(format!("{} has no editor", self.name));
         }
@@ -602,6 +632,7 @@ impl Instance {
                 destroy();
                 return Err(format!("{} would not show its editor", self.name));
             }
+            self.floating.store(true, Ordering::Release);
             return Ok(());
         }
         let (mut width, mut height) = (640u32, 480u32);
@@ -636,16 +667,25 @@ impl Instance {
     }
 
     pub fn editor_open(&self) -> bool {
-        self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|window| !window.closed())
+        self.floating.load(Ordering::Acquire) || self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|window| !window.closed())
     }
 
-    /// Takes its editor down, and the window it was in. Main thread.
+    /// Takes its editor down, and the window of ours it was in if it was embedded. Main thread.
     pub fn close_editor(&self) {
-        let Some(_window) = self.editor.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+        let window = self.editor.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let floating = self.floating.swap(false, Ordering::AcqRel);
+        if window.is_none() && !floating {
+            return;
+        }
+        // One the plugin destroyed itself is not hidden: its resources are gone.
+        let destroyed = self.data.destroyed.swap(false, Ordering::AcqRel);
         let gui = self.gui;
-        // SAFETY: its own editor extension, on the main thread, while the editor exists.
+        // SAFETY: its own editor extension, on the main thread, while the editor exists (or to
+        // acknowledge one the plugin destroyed).
         let _ = self.call(|plugin| unsafe {
-            (*gui).hide.map(|f| f(plugin));
+            if !destroyed {
+                (*gui).hide.map(|f| f(plugin));
+            }
             (*gui).destroy.inspect(|f| f(plugin));
         });
     }

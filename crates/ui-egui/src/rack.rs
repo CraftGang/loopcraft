@@ -228,6 +228,7 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
                     resonance: 0.0,
                     len: f64::from(n.len.max(1)),
                     seed,
+                    porta: false,
                 };
                 events.clear();
                 expand(channels, row, &played, &chord, &mut events);

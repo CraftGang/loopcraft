@@ -533,8 +533,10 @@ fn run(s: &mut Session, id: &str, p: Value) -> Value {
 fn large(rng: &mut Rng) -> Session {
     let mut s = Session::default();
     let mut fx = 0;
-    // Its own copy of the tone: the runs beside this one may write over the shared seed files.
-    let tone = root().join("large-tone.wav");
+    // Its own copy of the tone: the runs beside this one may write over the shared seed files,
+    // and each large session made beside this one writes a copy of its own.
+    static COPIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tone = root().join(format!("large-tone-{}.wav", COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     if let Some((_, bytes)) = seeds().into_iter().find(|(name, _)| *name == "tone.wav") {
         std::fs::write(&tone, bytes).unwrap();
     }

@@ -1118,6 +1118,17 @@ mod tests {
         rig.run("view.pianoRoll", json!({"open": true}));
         rig.h.get_by_label("Piano roll, 1 notes of Kick in Pattern 1, 0 selected");
         rig.h.get_by_role_and_label(Role::ListItem, "C5, bar 1 step 5, 1 step");
+        // The kinds of note drawn are keys that say whether they are on; a portamento note says it is one.
+        assert_eq!(toggled(&rig, Role::Button, "Portamento"), Some(Toggled::False));
+        click(&mut rig, Role::Button, "Portamento");
+        assert!(rig.app().session.view.piano.porta && toggled(&rig, Role::Button, "Portamento") == Some(Toggled::True));
+        rig.run("note.porta", json!({"indexes": [0]}));
+        rig.h.get_by_role_and_label(Role::ListItem, "C5, bar 1 step 5, 1 step, portamento");
+        // The keys that open a menu are no switches.
+        for menu in ["View", "Note tools"] {
+            let told: Vec<_> = rig.h.query_all_by_role_and_label(Role::Button, menu).map(|node| node.accesskit_node().toggled()).collect();
+            assert!(!told.is_empty() && told.iter().all(Option::is_none), "{menu}: {told:?}");
+        }
         rig.run("playlist.addClip", json!({"track": 1, "start": 0}));
         rig.h.state_mut().dock.top_tab = crate::Panel::Playlist;
         rig.frames(3);
@@ -1555,6 +1566,35 @@ mod tests {
         assert!(rig.app().piano.selected.is_empty());
         press(&mut rig, none, Key::Delete);
         assert_eq!(notes_of(&rig, 1), [(TICKS, 60, TICKS)]);
+    }
+
+    #[test]
+    fn insert_and_enter_write_the_kind_of_note_the_draw_mode_says() {
+        let mut rig = rig();
+        let none = Modifiers::NONE;
+        rig.run("view.pianoRoll", json!({"open": true}));
+        rig.h.get_by_label_contains("Piano roll,").focus();
+        rig.frames(3);
+        let kinds = |rig: &Rig| {
+            let project = &rig.app().session.project;
+            project.patterns[0].notes.get(&project.channels[0].id).into_iter().flatten().map(|n| (n.start, n.slide, n.porta)).collect::<Vec<_>>()
+        };
+        // (What the channel had is left as it is.)
+        let kit = kinds(&rig);
+        rig.h.state_mut().session.view.piano.porta = true;
+        press(&mut rig, none, Key::Insert);
+        (rig.h.state_mut().session.view.piano.porta, rig.h.state_mut().session.view.piano.slide) = (false, true);
+        press(&mut rig, none, Key::ArrowRight);
+        press(&mut rig, none, Key::ArrowRight);
+        press(&mut rig, none, Key::Enter);
+        let written: Vec<_> = kinds(&rig).into_iter().filter(|k| !kit.contains(k)).collect();
+        assert_eq!(written, [(0, false, true), (2 * TICKS, true, false)]);
+        // On a note, Enter selects it and writes nothing.
+        press(&mut rig, none, Key::ArrowLeft);
+        press(&mut rig, none, Key::ArrowLeft);
+        press(&mut rig, none, Key::Enter);
+        assert_eq!(kinds(&rig).len(), kit.len() + 2);
+        assert_eq!(rig.app().piano.selected.len(), 1);
     }
 
     #[test]
