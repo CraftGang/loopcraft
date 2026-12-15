@@ -482,15 +482,33 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The tools in the title bar (the one in hand is view state: `inspect` shows it), then the follow toggle.
     let strip = app.dock.bar;
     let key_at = |slot: f32| Rect::from_center_size(pos2(strip.left() + 11.0 + 22.0 * slot, strip.center().y), vec2(21.0, 21.0));
+    // Keep the docked tabs and window keys clear. Continue the strip below them when it fills.
+    let mut right = strip.right() - app.dock.title_min - 4.0;
+    let mut title_end = strip.left();
+    let mut body_top = full.top();
+    let mut offset = egui::Vec2::ZERO;
+    let mut place = |key: Rect| {
+        if key.right() + offset.x > right {
+            offset = pos2(strip.left(), body_top + 2.0) - key.min;
+            body_top += key.height() + 4.0;
+            right = full.right() - 4.0;
+        }
+        let key = key.translate(offset);
+        if offset == egui::Vec2::ZERO {
+            title_end = key.right() + 4.0;
+        }
+        key
+    };
     for (slot, (tool, name, hint)) in TOOLS.into_iter().enumerate() {
         let active = app.session.view.arrange.tool == tool;
-        if widgets::strip_button(app, ui, &p, &format!("playlist.tool.{name}"), key_at(slot as f32), Some(widgets::tool_icon(tool)), active, hint).clicked() {
+        let key = place(key_at(slot as f32));
+        if widgets::strip_button(app, ui, &p, &format!("playlist.tool.{name}"), key, Some(widgets::tool_icon(tool)), active, hint).clicked() {
             app.session.view.arrange.tool = tool;
         }
     }
     let follow = app.session.record.auto_scroll;
     let hint = "Follow the playhead: scroll along while the song plays";
-    if widgets::strip_button(app, ui, &p, "playlist.follow", key_at(TOOLS.len() as f32 + 0.4), Some(Icon::Follow), follow, hint).clicked() {
+    if widgets::strip_button(app, ui, &p, "playlist.follow", place(key_at(TOOLS.len() as f32 + 0.4)), Some(Icon::Follow), follow, hint).clicked() {
         app.exec("options.autoScroll", json!({}));
     }
     // The zooms, then the switch of the tempo and signature lane: keys with a caption.
@@ -509,27 +527,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let keys = captioned.len() as f32;
     for (n, (id, caption, label, command, on)) in captioned.into_iter().enumerate() {
         let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * n as f32, 0.0), vec2(31.0, 21.0));
+        let key = place(key);
         let resp = widgets::strip_button(app, ui, &p, id, key, None, on, &widgets::shortcut_hint(label, command));
         p.text(key.center(), Align2::CENTER_CENTER, caption, font(10.5), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
         if resp.clicked() {
             app.exec(command, json!({"clips": app.playlist.selected}));
         }
-        app.dock.tools_end(key.right() + 4.0, strip.right());
     }
-    let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * keys + 6.0, 0.0), vec2(44.0, 21.0));
-    // (Where the bar has room for it: the window keys come first.)
-    if key.right() <= strip.right() {
-        arrangements(app, ui, &p, key, &project);
-        app.dock.tools_end(key.right() + 4.0, strip.right());
-    }
-    let key = Rect::from_min_size(key.right_top() + vec2(6.0, 0.0), vec2(84.0, 21.0));
-    let (key, rect) = if key.right() <= strip.right() {
-        app.dock.tools_end(key.right() + 4.0, strip.right());
-        (key, full)
-    } else {
-        let wrapped = Rect::from_min_size(pos2(strip.left(), full.top() + 2.0), key.size());
-        (wrapped, full.with_min_y(wrapped.bottom() + 2.0))
-    };
+    let arrangement = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * keys + 6.0, 0.0), vec2(44.0, 21.0));
+    let key = Rect::from_min_size(arrangement.right_top() + vec2(6.0, 0.0), vec2(84.0, 21.0));
+    arrangements(app, ui, &p, place(arrangement), &project);
+    let key = place(key);
+    app.dock.tools_end(title_end, strip.right());
+    let rect = full.with_min_y(body_top);
     let local = app.session.view.arrange.snap;
     crate::snap_picker(app, ui, "playlist.snap", key, local);
     let tool = app.session.view.arrange.tool;
@@ -1790,6 +1800,20 @@ mod tests {
         rig.click("playlist.snap");
         rig.click("playlist.snap.2");
         assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::Step));
+        rig.key("F7");
+        rig.click("panel.playlist.tab");
+        rig.h.set_size(vec2(1258.0, 768.0));
+        rig.frames(3);
+        let playlist = rig.rect("panel.playlist.tab");
+        let piano = rig.rect("panel.pianoRoll.tab");
+        assert!(playlist.right() <= piano.left() && piano.right() <= rig.rect("panel.playlist.float").left());
+        assert!(rig.rect("playlist.snap").top() >= playlist.bottom());
+        rig.click("playlist.snap");
+        rig.click("playlist.snap.3");
+        assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::Beat));
+        rig.click("panel.pianoRoll.tab");
+        assert!(rig.has("piano.snap"));
+        rig.click("panel.playlist.tab");
         rig.h.set_size(vec2(1024.0, 768.0));
         rig.frames(3);
         rig.click("playlist.snap");
