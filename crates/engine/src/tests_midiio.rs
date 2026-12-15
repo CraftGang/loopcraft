@@ -1126,6 +1126,13 @@ fn an_export_writes_what_is_written_or_what_is_heard() {
     let (out, smf) = read(&mut s, json!({"what": "pattern", "split": "single"}));
     assert_eq!((smf.format, smf.tracks.len(), smf.tracks[0].notes.len(), &out["tracks"]), (0, 1, 7, &json!(4)));
     assert_eq!(read(&mut s, json!({"what": "song"})).0["notes"], 0);
+    // file.export, the export dialog's command, takes both as options of its own: the same file.
+    for (expand, one_track) in [(false, false), (true, false), (false, true), (true, true)] {
+        run(&mut s, "file.export", json!({"path": path, "format": "midi", "mode": "pattern", "expand": expand, "one_track": one_track}));
+        let exported = std::fs::read(&path).unwrap();
+        read(&mut s, json!({"what": "pattern", "expand": expand, "split": if one_track { "single" } else { "byChannel" }}));
+        assert!(std::fs::read(&path).unwrap() == exported, "expand {expand}, one track {one_track}");
+    }
     for bad in [json!({"what": "loop"}), json!({"split": "tracks"}), json!({})] {
         assert!(s.execute("file.exportMidi", &bad).is_err() || bad.get("path").is_some(), "{bad}");
     }
