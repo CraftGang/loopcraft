@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use loopcraft_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, MarkerKind, Project, Tick, Track};
+use loopcraft_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, MarkerKind, Project, Tick, Track, TrackGroup, settle_groups};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -122,6 +122,23 @@ pub const COMMANDS: &[Command] = &[
     cmd("playlist.insertTrack", "Insert track", "", "", "track (the new, empty track takes this place; later ones move down)", insert_track),
     cmd("playlist.deleteTrack", "Delete track", "", "", "track (its clips go with it; later tracks move up)", delete_track),
     cmd("playlist.moveTrack", "Move track", "", "", "track, to (index; its clips move with it)", move_track),
+    cmd(
+        "playlist.groupTracks",
+        "Group tracks",
+        "",
+        "",
+        "from, to (the first and the last track of the run; a track in another group leaves it), name?, group? (id: the run joins that group, next to its tracks)",
+        group_tracks,
+    ),
+    cmd("playlist.ungroupTracks", "Ungroup tracks", "", "", "group (id; its tracks stay where they are)", ungroup_tracks),
+    cmd(
+        "playlist.trackGroup",
+        "Track group settings",
+        "",
+        "",
+        "group (id), name?, color? (#rrggbb), folded? (its tracks hidden; their clips still play), muted? (its tracks silent)",
+        track_group,
+    ),
     cmd("playlist.zoomFit", "Zoom to fit the song", "", "Ctrl+Shift+F", "", zoom_fit),
     cmd("playlist.zoomSelection", "Zoom to selection", "", "Ctrl+Shift+E", "clips? (indexes; the time selection when omitted)", zoom_selection),
     cmd(
@@ -413,7 +430,9 @@ fn insert_track(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("a playlist holds at most {MAX_TRACKS} tracks")));
     }
     let project = s.edit();
-    project.tracks.insert(i, Track::default());
+    // A track inserted inside a group's run joins it.
+    let group = joined(&project.tracks, i.checked_sub(1), Some(i));
+    project.tracks.insert(i, Track { group, ..Track::default() });
     retrack(project, |track| Some(if track >= i { track.saturating_add(1) } else { track }));
     Ok(json!({"track": i}))
 }
@@ -426,6 +445,8 @@ fn delete_track(s: &mut Session, p: &Value) -> Result<Value> {
     let project = s.edit();
     project.tracks.remove(i);
     retrack(project, |track| if track == i { None } else { Some(if track > i { track - 1 } else { track }) });
+    // (A group whose last track this was goes with it.)
+    settle_groups(&mut project.tracks, &mut project.track_groups);
     Ok(Value::Null)
 }
 
@@ -437,8 +458,15 @@ fn move_track(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if to != i {
         let project = s.edit();
-        let track = project.tracks.remove(i);
+        let mut track = project.tracks.remove(i);
+        // It stays in its group next to another of its tracks, and joins one it lands inside.
+        let (above, below) = (to.checked_sub(1), Some(to));
+        let next_to = |j: Option<usize>| j.and_then(|j| project.tracks.get(j)).is_some_and(|t| t.group == track.group);
+        if !next_to(above) && !next_to(below) {
+            track.group = joined(&project.tracks, above, below);
+        }
         project.tracks.insert(to, track);
+        settle_groups(&mut project.tracks, &mut project.track_groups);
         // The tracks between the two places each step one towards where it came from.
         retrack(project, |track| {
             Some(if track == i {
@@ -453,6 +481,65 @@ fn move_track(s: &mut Session, p: &Value) -> Result<Value> {
         });
     }
     Ok(json!({"track": to}))
+}
+
+/// The group a track put between `above` and `below` lands inside: theirs, when both are in it.
+fn joined(tracks: &[Track], above: Option<usize>, below: Option<usize>) -> u32 {
+    let group = |j: Option<usize>| j.and_then(|j| tracks.get(j)).map_or(0, |t| t.group);
+    if group(above) == group(below) { group(above) } else { 0 }
+}
+
+/// The `group` parameter: the id of a group of the playlist's tracks.
+fn group_at(s: &Session, p: &Value) -> Result<u32> {
+    let id = p.get("group").and_then(Value::as_u64).ok_or_else(|| Error::BadParam("'group' (id) is required".into()))?;
+    s.project.track_groups.iter().find(|g| u64::from(g.id) == id).map(|g| g.id).ok_or_else(|| Error::NotFound(format!("track group {id}")))
+}
+
+fn group_tracks(s: &mut Session, p: &Value) -> Result<Value> {
+    let from = track_at(s, &json!({"track": p.get("from")})).map_err(|_| Error::BadParam("'from' (the first track of the run) is required".into()))?;
+    let to = track_at(s, &json!({"track": p.get("to")})).map_err(|_| Error::BadParam("'to' (the last track of the run) is required".into()))?;
+    let (mut from, mut to) = (from.min(to), from.max(to));
+    let joined = p.get("group").filter(|g| !g.is_null()).map(|_| group_at(s, p)).transpose()?;
+    if let Some(id) = joined {
+        // The run and the group's tracks become one run, with nothing between them.
+        let (first, last) = s.project.tracks.iter().enumerate().filter(|(_, t)| t.group == id).fold((usize::MAX, 0), |(a, b), (i, _)| (a.min(i), b.max(i)));
+        if from > last.saturating_add(1) || to.saturating_add(1) < first {
+            return Err(Error::BadParam(format!("tracks {from} to {to} are not next to group {id}'s tracks ({first} to {last})")));
+        }
+        (from, to) = (from.min(first), to.max(last));
+    }
+    let project = s.edit();
+    let id = joined.unwrap_or_else(|| {
+        let id = project.track_groups.iter().map(|g| g.id).max().unwrap_or(0).saturating_add(1);
+        let name = text(p, "name").map_or_else(|| format!("Group {}", project.track_groups.len() + 1), |n| n.chars().take(64).collect());
+        let color = project.tracks.get(from).map_or(Track::default().color, |t| t.color);
+        project.track_groups.push(TrackGroup { id, name, color, ..TrackGroup::default() });
+        id
+    });
+    for track in project.tracks.get_mut(from..=to).into_iter().flatten() {
+        track.group = id;
+    }
+    // A group whose run this cut in two keeps the part above.
+    settle_groups(&mut project.tracks, &mut project.track_groups);
+    Ok(json!({"group": id}))
+}
+
+fn ungroup_tracks(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = group_at(s, p)?;
+    let project = s.edit();
+    project.tracks.iter_mut().filter(|t| t.group == id).for_each(|t| t.group = 0);
+    project.track_groups.retain(|g| g.id != id);
+    Ok(Value::Null)
+}
+
+fn track_group(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = group_at(s, p)?;
+    let group = s.edit().track_groups.iter_mut().find(|g| g.id == id).ok_or_else(|| Error::NotFound(format!("track group {id}")))?;
+    crate::commands::set_common(p, &mut group.name, &mut group.color, &mut group.muted)?;
+    if let Some(folded) = flag(p, "folded") {
+        group.folded = folded;
+    }
+    Ok(Value::Null)
 }
 
 fn zoom_fit(s: &mut Session, _: &Value) -> Result<Value> {
@@ -1366,5 +1453,82 @@ mod tests {
         // They are the rack's selection: one delete leaves the channel in use.
         run(&mut s, "channel.remove", json!({}));
         assert_eq!(s.project.channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Clap"]);
+    }
+
+    /// The group id of each track, from the first.
+    fn groups(s: &Session) -> Vec<u32> {
+        s.project.tracks.iter().map(|t| t.group).collect()
+    }
+
+    #[test]
+    fn tracks_are_grouped_and_their_groups_stay_one_run_as_tracks_come_go_and_move() {
+        let mut s = Session::default();
+        s.edit().tracks.truncate(6);
+        assert_eq!(run(&mut s, "playlist.groupTracks", json!({"from": 3, "to": 1, "name": "Drums"}))["group"], 1);
+        assert_eq!(groups(&s), [0, 1, 1, 1, 0, 0]);
+        assert_eq!((s.project.track_groups[0].name.as_str(), s.project.track_groups[0].color), ("Drums", s.project.tracks[1].color));
+        run(&mut s, "edit.undo", json!({}));
+        assert!(s.project.track_groups.is_empty() && groups(&s).iter().all(|g| *g == 0), "one undo step");
+        run(&mut s, "edit.redo", json!({}));
+
+        // Inserted inside the run, a track joins it; at its edge, it does not.
+        run(&mut s, "playlist.insertTrack", json!({"track": 2}));
+        run(&mut s, "playlist.insertTrack", json!({"track": 1}));
+        assert_eq!(groups(&s), [0, 0, 1, 1, 1, 1, 0, 0]);
+        // Moved out, a track leaves; moved inside, it joins; moved within, it stays.
+        run(&mut s, "playlist.moveTrack", json!({"track": 2, "to": 7}));
+        assert_eq!(groups(&s), [0, 0, 1, 1, 1, 0, 0, 0]);
+        run(&mut s, "playlist.moveTrack", json!({"track": 0, "to": 3}));
+        assert_eq!(groups(&s), [0, 1, 1, 1, 1, 0, 0, 0]);
+        run(&mut s, "playlist.moveTrack", json!({"track": 1, "to": 4}));
+        assert_eq!(groups(&s), [0, 1, 1, 1, 1, 0, 0, 0]);
+
+        // A second group cut out of the middle of the first leaves it the part above.
+        assert_eq!(run(&mut s, "playlist.groupTracks", json!({"from": 3, "to": 3}))["group"], 2);
+        assert_eq!(groups(&s), [0, 1, 1, 2, 0, 0, 0, 0]);
+        // The track below joins a group next to it; one apart from it cannot.
+        run(&mut s, "playlist.groupTracks", json!({"from": 4, "to": 5, "group": 2}));
+        assert_eq!(groups(&s), [0, 1, 1, 2, 2, 2, 0, 0]);
+        assert!(s.execute("playlist.groupTracks", &json!({"from": 7, "to": 7, "group": 1})).is_err());
+        for bad in [json!({"from": 0}), json!({"from": 0, "to": 99}), json!({"from": 0, "to": 1, "group": 9})] {
+            assert!(s.execute("playlist.groupTracks", &bad).is_err(), "{bad}");
+        }
+
+        run(&mut s, "playlist.trackGroup", json!({"group": 2, "name": "Keys", "folded": true, "muted": true, "color": "#102030"}));
+        let keys = &s.project.track_groups[1];
+        assert_eq!((keys.name.as_str(), keys.folded, keys.muted, keys.color), ("Keys", true, true, [0x10, 0x20, 0x30]));
+        assert!(!s.project.track_audible(4) && s.project.track_audible(1) && s.project.track_audible(99));
+        assert!(s.execute("playlist.trackGroup", &json!({"group": 7, "muted": true})).is_err());
+
+        // A group goes with its last track, and ungrouping leaves its tracks where they are.
+        for _ in 0..2 {
+            run(&mut s, "playlist.deleteTrack", json!({"track": 1}));
+        }
+        assert_eq!((groups(&s), s.project.track_groups.len()), (vec![0, 2, 2, 2, 0, 0], 1));
+        run(&mut s, "playlist.ungroupTracks", json!({"group": 2}));
+        assert!(s.project.track_groups.is_empty() && groups(&s).iter().all(|g| *g == 0));
+    }
+
+    #[test]
+    fn a_muted_group_silences_its_tracks_and_each_arrangement_keeps_its_own_groups() {
+        let mut s = Session::default();
+        run(&mut s, "channel.step", json!({"channel": 0, "step": 0}));
+        run(&mut s, "playlist.addClip", json!({"track": 2, "start": 0}));
+        run(&mut s, "playlist.groupTracks", json!({"from": 1, "to": 2}));
+        let peak = |s: &Session| loopcraft_audio::render_offline(s.project.clone(), s.bank(), 22050, loopcraft_audio::PlayMode::Song, 0.2).peak();
+        assert!(peak(&s) > 0.1);
+        run(&mut s, "playlist.trackGroup", json!({"group": 1, "folded": true}));
+        assert!(peak(&s) > 0.1, "a folded group still plays");
+        run(&mut s, "playlist.trackGroup", json!({"group": 1, "muted": true}));
+        assert_eq!(peak(&s), 0.0);
+
+        run(&mut s, "arrangement.clone", json!({}));
+        assert_eq!(s.project.track_groups.len(), 1, "a copy takes the groups along");
+        run(&mut s, "playlist.ungroupTracks", json!({"group": 1}));
+        run(&mut s, "arrangement.select", json!({"arrangement": 0}));
+        assert_eq!((s.project.track_groups.len(), s.project.tracks[2].group), (1, 1), "the first keeps its own");
+        assert_eq!(peak(&s), 0.0);
+        let saved = serde_json::to_value(&*s.project).unwrap();
+        assert!(saved["arrangements"][1].get("track_groups").is_none() && saved["track_groups"].as_array().is_some_and(|g| g.len() == 1));
     }
 }

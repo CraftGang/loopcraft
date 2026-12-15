@@ -273,3 +273,36 @@ fn a_menu_row_lays_out_its_tick_shortcut_and_arrow_within_its_bounds() {
         texts.iter().any(|text| text.right() <= long.0.right() - widgets::MENU_LABEL_CLIP + 0.5 && text.left() >= long.0.left() + widgets::MENU_LABEL_X - 0.5)
     );
 }
+
+#[test]
+fn tracks_grouped_from_their_menu_fold_under_a_header_row_that_mutes_and_ungroups_them() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    rig.run("channel.step", json!({"channel": 0, "step": 0}));
+    rig.run("playlist.addClip", json!({"track": 2, "start": 0}));
+    rig.frames(2);
+    let below = rig.rect("playlist.track3.name");
+    rig.pick(rig.rect("playlist.track1.name").center(), "playlist.track1.menu", "group");
+    rig.pick(rig.rect("playlist.track2.name").center(), "playlist.track2.menu", "groupBelow");
+    let project = |rig: &Rig| rig.app().session.project.clone();
+    assert_eq!(project(&rig).tracks[..5].iter().map(|t| t.group).collect::<Vec<_>>(), [0, 1, 1, 1, 0]);
+    rig.frames(2);
+    // The header row sits above the group's first track, and pushes the tracks down by its height.
+    let row = rig.rect("playlist.group1.name");
+    assert!(row.bottom() <= rig.rect("playlist.track1.name").top() + 2.0 && row.top() >= rig.rect("playlist.track0.name").bottom() - 2.0);
+    assert_eq!(rig.rect("playlist.track3.name").top() - below.top(), super::playlist::GROUP_H);
+
+    // Folded, its tracks and their clips go out of sight, and the track below comes up under the row.
+    rig.click("playlist.group1.fold");
+    assert!(project(&rig).track_groups[0].folded);
+    rig.frames(2);
+    assert!(!rig.has("playlist.track1.name") && !rig.has("playlist.track3.name") && !rig.has("playlist.clip0"));
+    let next = rig.rect("playlist.track4.name");
+    assert!((next.top() - rig.rect("playlist.group1.name").bottom()).abs() < 4.0, "{next:?}");
+    rig.click("playlist.group1.mute");
+    assert!(project(&rig).track_groups[0].muted && !project(&rig).track_audible(2));
+    rig.click("playlist.group1.fold");
+    rig.frames(2);
+    assert!(rig.has("playlist.track2.name") && rig.has("playlist.clip0"));
+    rig.pick(rig.rect("playlist.group1.name").center(), "playlist.group1.menu", "ungroup");
+    assert!(project(&rig).track_groups.is_empty() && project(&rig).track_audible(2));
+}

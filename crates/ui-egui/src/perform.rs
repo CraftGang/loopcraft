@@ -179,7 +179,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, project: &Project, grid
             }
             let playing = lane.playing.filter(|play| play.clip == clip);
             let waiting = lane.queued.filter(|queued| queued.clip == Some(clip) || queued.clip.is_none() && playing.is_some());
-            let muted = project.tracks.get(track).is_some_and(|t| t.muted);
+            let muted = !project.track_audible(track);
             let fill = if muted { widgets::mix(t::rgb_of(rgb), t::INSET(), 0.6) } else { t::rgb_of(rgb) };
             widgets::button_face(&p, face, &resp, fill, false);
             let ink = widgets::ink(fill);

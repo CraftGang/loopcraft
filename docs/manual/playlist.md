@@ -175,6 +175,27 @@ only its name and mute light; arm it for recording from its menu.
 | Insert track above, Delete track, Move up, Move down | Clips move with their track |
 | Height | Small (24), normal (48) or large (80 points); <kbd>Alt</kbd>+wheel gives any other |
 | Mixer track | Routes sounds dropped on this lane to the chosen mixer track. The link follows the mixer track when it moves. Deleting the mixer track or choosing **None** clears the link |
+| Group with the track below, Take the track below into the group, Ungroup | See [Track groups](#track-groups) |
+
+### Track groups
+
+A group gathers tracks that follow one another, such as the drums spread over several tracks, under
+a header row of its own. **Group with the track below** in a track's menu starts one with that track
+and the next, named *Group 1* and in the first track's colour; **Take the track below into the
+group**, from the group's last track, makes it one longer.
+
+The header row sits above the group's first track:
+
+- The arrow at its left folds the group: its tracks go out of sight, and the row shows where their
+  clips lie. Their clips go on playing. The arrow again unfolds it.
+- The light at its right mutes every track of the group, whatever each is set to itself; again
+  brings them back. A muted group is left out of an export as a muted track is.
+- Double-click its name to rename it. Right-click it for **Rename…**, **Color…** and **Ungroup**,
+  which leaves the tracks where they are.
+
+A group's tracks stay together. A track inserted or moved between two of them joins the group; one
+moved away from them leaves it, and a group goes with its last track. Each arrangement has its own
+groups, and **Clone arrangement** copies them.
 
 ### Freezing a track
 
@@ -317,7 +338,9 @@ the clip under it, <kbd>Shift</kbd>+arrows select, <kbd>Alt</kbd>+arrows move th
 
 ## Known limits
 
-- No track grouping, and no folding of tracks.
+- A group holds tracks only, not other groups, and has no solo and no mixer track of its own.
+- The keyboard reaches a group from the menu of one of its tracks, not from its header row, and the
+  arrows step over a folded group's tracks.
 - A clip cut inside one of its fades (split, slice, chop, a cut of time) shares the fade between
   the two parts: the part that keeps the clip's end keeps the whole fade and stops where the fade
   had got to, and the other part fades over what was left of it, to or from silence. So the level

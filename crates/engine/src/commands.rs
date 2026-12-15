@@ -895,7 +895,7 @@ fn playlist_track(s: &mut Session, p: &Value) -> Result<Value> {
         },
         None => None,
     };
-    let Track { name, color, muted, locked, height, insert } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
+    let Track { name, color, muted, locked, height, insert, .. } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
     set_common(p, name, color, muted)?;
     if let Some(lock) = flag(p, "locked") {
         *locked = lock;

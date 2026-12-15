@@ -12,7 +12,7 @@
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use loopcraft_engine::{Held, prefs};
-use loopcraft_project::{CLIP_GAIN_DB, Channel, ClipSource, FadeCurve, Project, Section, TRACK_H, TRACK_HEIGHTS, Track};
+use loopcraft_project::{CLIP_GAIN_DB, Channel, ClipSource, FadeCurve, Project, Section, TRACK_H, TRACK_HEIGHTS, Track, TrackGroup};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -33,6 +33,8 @@ const PICK_ROW: f32 = 31.0;
 /// for the mute light without it; and how long a pause ends a turn of the wheel (one undo step).
 const HEIGHT_NOTCH: f32 = 6.0;
 const TWO_LINES: f32 = 40.0;
+/// The height of the header row above a group of tracks.
+pub(crate) const GROUP_H: f32 = 22.0;
 const ONE_LINE_NAME: f32 = 26.0;
 const WHEEL_GESTURE: f64 = 0.6;
 /// The least and most points a tick of song is drawn across.
@@ -246,7 +248,14 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32
             }
         };
         let last_track = project.tracks.len().saturating_sub(1) as i64;
-        let to = ((i64::from(tick) + dtick).clamp(0, i64::from(loopcraft_project::MAX_TICK)) as u32, (track as i64 + dtrack).clamp(0, last_track) as usize);
+        // Up and down step over the tracks of a folded group, which are out of sight.
+        let hidden = |t: i64| project.group_of(t as usize).is_some_and(|g| g.folded);
+        let mut next = track as i64 + dtrack;
+        while dtrack != 0 && (0..=last_track).contains(&next) && hidden(next) {
+            next += dtrack;
+        }
+        let next = if (0..=last_track).contains(&next) { next } else { track as i64 };
+        let to = ((i64::from(tick) + dtick).clamp(0, i64::from(loopcraft_project::MAX_TICK)) as u32, next as usize);
         if modifiers.alt {
             let by = json!({"clips": group, "dstart": i64::from(to.0) - i64::from(tick), "dtrack": to.1 as i64 - track as i64});
             // (Clips that cannot go there stay, and the cursor with them.)
@@ -374,6 +383,20 @@ fn track_menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, i: usize, 
         ("moveUp", "Move up", i > 0, "playlist.moveTrack", on("to", json!(i.saturating_sub(1)))),
         ("moveDown", "Move down", !last, "playlist.moveTrack", on("to", json!(i + 1))),
         ("", "", true, "", Value::Null),
+        // A track not in a group starts one with the track below; one in a group takes the track
+        // below into it from the group's last track, or leaves the group with all the others.
+        match project.group_of(i) {
+            None => ("group", "Group with the track below", !last, "playlist.groupTracks", json!({"from": i, "to": i + 1})),
+            Some(group) => {
+                let ends = project.tracks.get(i + 1).is_some_and(|below| below.group != group.id);
+                ("groupBelow", "Take the track below into the group", ends, "playlist.groupTracks", json!({"from": i + 1, "to": i + 1, "group": group.id}))
+            }
+        },
+        match project.group_of(i) {
+            Some(group) => ("ungroup", "Ungroup", true, "playlist.ungroupTracks", json!({"group": group.id})),
+            None => ("ungroup", "Ungroup", false, "", Value::Null),
+        },
+        ("", "", true, "", Value::Null),
     ] {
         if item.is_empty() {
             ui.separator();
@@ -419,6 +442,104 @@ fn track_menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, i: usize, 
     });
     widgets::submenu(app, ui, &format!("{menu}.mixer"), "Mixer track", &entry);
     action
+}
+
+/// The top of each playlist track from the top of the first row, then the foot of the last: a
+/// group's header row ([`GROUP_H`]) comes above its first track, and a folded group's tracks take
+/// no height.
+fn rows(project: &Project) -> Vec<f32> {
+    let mut y = 0.0;
+    let mut tops = Vec::with_capacity(project.tracks.len() + 1);
+    for (i, track) in project.tracks.iter().enumerate() {
+        let group = project.group_of(i);
+        let starts = i.checked_sub(1).and_then(|above| project.tracks.get(above)).is_none_or(|above| above.group != track.group);
+        if group.is_some() && starts {
+            y += GROUP_H;
+        }
+        tops.push(y);
+        y += if group.is_some_and(|g| g.folded) { 0.0 } else { track.height };
+    }
+    tops.push(y);
+    tops
+}
+
+/// The header row of a group of tracks, `band` wide from the header column across the grid: its
+/// fold arrow, name and mute light at the left, and over the grid, while it is folded, where its
+/// tracks' clips (`spans`, from x to x) lie.
+fn group_row(
+    app: &mut LoopcraftApp,
+    ui: &mut Ui,
+    (h, g): (&egui::Painter, &egui::Painter),
+    band: Rect,
+    (heads, grid): (Rect, Rect),
+    group: &TrackGroup,
+    spans: impl Iterator<Item = (f32, f32)>,
+) {
+    let color = t::rgb_of(group.color);
+    let lane = Rect::from_min_max(pos2(grid.left(), band.top()), band.right_bottom());
+    g.rect_filled(lane, 0.0, color.gamma_multiply(0.12));
+    if group.folded {
+        let bar = lane.shrink2(vec2(0.0, 6.0));
+        for (x0, x1) in spans {
+            g.rect_filled(Rect::from_min_max(pos2(x0, bar.top()), pos2(x1.max(x0 + 1.0), bar.bottom())), 2.0, color.gamma_multiply(0.7));
+        }
+    }
+    g.line_segment([lane.left_bottom(), lane.right_bottom()], line(t::GRID_LINE()));
+    let head = Rect::from_min_size(pos2(heads.left() + 1.0, band.top() + 1.5), vec2(HEAD_W - 12.0, GROUP_H - 3.0));
+    h.rect_filled(head, t::RADIUS_SMALL, widgets::mix(t::TRACK_HEADER(), color, 0.35));
+    let id = format!("playlist.group{}", group.id);
+    // The fold arrow: right while folded, down while open.
+    let arrow = Rect::from_center_size(pos2(head.left() + 10.0, head.center().y), vec2(14.0, 14.0));
+    if heads.contains(arrow.center()) {
+        let hint = if group.folded { "Unfold the group: show its tracks" } else { "Fold the group: hide its tracks (their clips still play)" };
+        let resp = widgets::hit(app, ui, &format!("{id}.fold"), arrow, Sense::click(), hint);
+        let ink = widgets::mix(t::TEXT_DIM(), t::TEXT(), widgets::hover(h, &resp));
+        let c = arrow.center();
+        let points = if group.folded {
+            vec![c + vec2(-2.5, -4.0), c + vec2(3.5, 0.0), c + vec2(-2.5, 4.0)]
+        } else {
+            vec![c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.5)]
+        };
+        h.add(Shape::convex_polygon(points, ink, Stroke::NONE));
+        if resp.clicked() {
+            app.exec("playlist.trackGroup", json!({"group": group.id, "folded": !group.folded}));
+        }
+    }
+    let led = Rect::from_center_size(head.right_center() - vec2(12.0, 0.0), egui::Vec2::splat(15.0));
+    let name_rect = Rect::from_min_max(pos2(arrow.right() + 2.0, head.top()), pos2(led.left() - 2.0, head.bottom()));
+    let lettering = if group.muted { t::TEXT_DIM().gamma_multiply(0.6) } else { t::TEXT() };
+    widgets::label(h, name_rect, &group.name, 13.0, lettering);
+    let name_rect = name_rect.intersect(heads);
+    let mut chosen: Option<(&str, Value)> = None;
+    if name_rect.is_positive() {
+        let resp = widgets::hit(app, ui, &format!("{id}.name"), name_rect, Sense::click(), "Track group: double-click to rename, right-click for its menu");
+        if resp.double_clicked() {
+            chosen = Some((RENAME, Value::Null));
+        }
+        resp.context_menu(|ui| {
+            let menu = format!("{id}.menu");
+            if widgets::menu_item(app, ui, &menu, "rename", "Rename…", true) {
+                chosen = Some((RENAME, Value::Null));
+            }
+            if let Some(color) = widgets::color_menu(app, ui, &menu, group.color, "Group colour") {
+                chosen = Some(("playlist.trackGroup", json!({"group": group.id, "color": color})));
+            }
+            if widgets::menu_item(app, ui, &menu, "ungroup", "Ungroup", true) {
+                chosen = Some(("playlist.ungroupTracks", json!({"group": group.id})));
+            }
+        });
+    }
+    match chosen {
+        Some((RENAME, _)) => app.ask("Rename group", &group.name, "playlist.trackGroup", json!({"group": group.id})),
+        Some((command, params)) => drop(app.exec(command, params)),
+        None => {}
+    }
+    if heads.contains(led.center()) {
+        let resp = widgets::led(app, ui, &format!("{id}.mute"), led, !group.muted, "Mute / unmute every track of the group");
+        if resp.clicked() {
+            app.exec("playlist.trackGroup", json!({"group": group.id, "muted": !group.muted}));
+        }
+    }
 }
 
 /// The notches the wheel turned this frame with Alt held (a line of scrolling is one; up is more),
@@ -638,13 +759,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The bars of the song, each as long as the signature in force there makes it; `bar` is one of
     // the project's own signature, for what only needs a rough measure.
     let (bars, bar) = (project.bars(), project.bar_ticks());
-    // The top of each track, then the foot of the last.
-    let tops: Vec<f32> = std::iter::once(0.0)
-        .chain(project.tracks.iter().scan(0.0, |y, track| {
-            *y += track.height;
-            Some(*y)
-        }))
-        .collect();
+    // The top of each track, then the foot of the last. A group's header row sits above its first
+    // track, and the tracks of a folded group take no height.
+    let tops = rows(&project);
     let rows_h = tops.last().copied().unwrap_or(0.0);
     let max_scroll_y = (rows_h - grid.height()).max(0.0);
     // The track header an arrow sends the keyboard to comes into sight before the headers are laid out.
@@ -670,7 +787,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // A clip on a track the project does not have (a damaged file) draws below the last one.
     let y_of = |track: usize| grid.top() + tops.get(track).copied().unwrap_or(rows_h) - scroll_y;
     let h_of = |track: usize| tops.get(track).zip(tops.get(track + 1)).map_or(TRACK_H, |(top, foot)| foot - top);
-    let track_of = |y: f32| tops.partition_point(|top| *top <= y - grid.top() + scroll_y).saturating_sub(1).min(project.tracks.len().saturating_sub(1));
+    // The track shown at a height: over a group's header row or past the last, the one shown nearest above.
+    let track_of = |y: f32| {
+        let (at, shown) = (y - grid.top() + scroll_y, |i: &usize| h_of(*i) > 0.0);
+        let mut tracks = 0..project.tracks.len();
+        tracks.clone().filter(shown).take_while(|i| tops.get(*i).is_some_and(|top| *top <= at)).last().or_else(|| tracks.find(shown)).unwrap_or(0)
+    };
     // Alt takes edits off the grid, whose bars and beats are those of the signature in force at the place.
     let mode = app.session.view.snap;
     let cell = |s: &Section| if alt { 1 } else { crate::snap_cell(mode, s.beat, s.beat, s.len) };
@@ -727,10 +849,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let h = p.with_clip_rect(heads);
     for (i, track) in project.tracks.iter().enumerate() {
         let (y, tall) = (y_of(i), h_of(i));
+        if y - GROUP_H > grid.bottom() {
+            break;
+        }
+        let starts = i.checked_sub(1).and_then(|above| project.tracks.get(above)).is_none_or(|above| above.group != track.group);
+        if let Some(group) = project.group_of(i).filter(|_| starts) {
+            let band = Rect::from_min_max(pos2(heads.left(), y - GROUP_H), pos2(grid.right(), y));
+            let clips = project.clips.iter().filter(|c| project.tracks.get(c.track).is_some_and(|t| t.group == group.id));
+            group_row(app, ui, (&h, &g), band, (heads, grid), group, clips.map(|c| (x_of(c.start as f32), x_of(c.end() as f32))));
+        }
         if y > grid.bottom() {
             break;
         }
-        if y + tall < grid.top() {
+        if tall <= 0.0 || y + tall < grid.top() {
             continue;
         }
         // A header is a block of its own, with a gap to the next and to the grid.
@@ -886,8 +1017,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut fade_handles: Vec<(usize, bool, Rect)> = Vec::new();
     // And their gain handles; and the clips in sight that fade out, which may cross into another.
     let (mut gain_handles, mut fading): (Vec<(usize, Rect)>, Vec<usize>) = Default::default();
-    // The clips a frozen track's audio stands for stay out of sight, and out of the pointer's way.
-    let shown = |clip: &loopcraft_project::Clip| !clip.frozen_original();
+    // The clips a frozen track's audio stands for stay out of sight, and out of the pointer's way,
+    // as do those of a folded group's tracks.
+    let shown = |clip: &loopcraft_project::Clip| !clip.frozen_original() && h_of(clip.track) > 0.0;
     for (i, clip) in project.clips.iter().enumerate().filter(|(_, clip)| shown(clip)) {
         let cr = clip_rect(clip);
         if !cr.intersects(grid) {
@@ -907,7 +1039,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if clip.audio.frozen != 0 {
             name = format!("{name}  (frozen)");
         }
-        let muted = clip.muted || project.tracks.get(clip.track).is_some_and(|tr| tr.muted);
+        let muted = clip.muted || !project.track_audible(clip.track);
         // A muted clip is a faint shape of itself: its colour goes most of the way to the grid's.
         let (color, ink) = if muted { (widgets::mix(t::rgb_of(rgb), t::GRID(), 0.65), 0.4) } else { (t::rgb_of(rgb), 1.0) };
         // A clip is square at the foot, and its body is its colour well into the dark.

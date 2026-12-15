@@ -368,6 +368,10 @@ impl Project {
                 r.say("a playlist track linked to a mixer track that is not there was unlinked", 1);
             }
         }
+        r.say(
+            "a group of playlist tracks that had none, apart from its others, or the id of another was repaired",
+            crate::settle_groups(&mut self.tracks, &mut self.track_groups),
+        );
         let (tracks, patterns) = (self.tracks.len(), self.patterns.len());
         for clip in &mut self.clips {
             if let ClipSource::Automation { index } = &mut clip.source {
@@ -485,6 +489,7 @@ mod tests {
             tracks: vec![crate::Track::default(); 2],
             clips: vec![clip(0, 0), clip(1, 9), clip(5, 0)],
             markers: vec![marker(900, MarkerKind::Jump, u32::MAX), marker(10, MarkerKind::Pause, 7)],
+            ..Arrangement::default()
         };
         let mut p = Project { arrangements: vec![Arrangement { name: "A".into(), ..stored.clone() }, stored], arrangement: 7, ..Project::default() };
         let said = p.sanitise();
