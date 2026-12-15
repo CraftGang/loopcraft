@@ -601,10 +601,8 @@ pub struct LoopcraftApp {
     synthetic: Vec<egui::Event>,
     synthetic_modifiers: Option<egui::Modifiers>,
     release_modifiers: bool,
-    /// Pending `ui.screenshot` requests: path and where to answer.
-    shots: Vec<(String, Sender<Value>)>,
-    /// The frame capture they wait for, as the window hands it to [`egui::ScreenshotCallback`].
-    shot: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
+    /// Pending `ui.screenshot` requests: path, where to answer, and the frame capture each waits for.
+    shots: Vec<(String, Sender<Value>, Capture)>,
     /// Pending `ui.widgets` requests, answered after the frame that notes the controls' values.
     widget_asks: Vec<ControlRequest>,
     /// Automation ids and rects of the controls painted this frame / last frame.
@@ -730,7 +728,6 @@ impl LoopcraftApp {
             synthetic_modifiers: None,
             release_modifiers: false,
             shots: Vec::new(),
-            shot: std::sync::Arc::default(),
             widget_asks: Vec::new(),
             widgets: Vec::new(),
             last_widgets: Vec::new(),
@@ -3513,6 +3510,9 @@ mod tests {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod updates;
+
+/// A frame capture for a `ui.screenshot`, as the window hands it to its [`egui::ScreenshotCallback`].
+pub(crate) type Capture = std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>;
 
 /// What a copy or cut of ours leaves on the system clipboard ([`LoopcraftApp::clipboard_after_frame`]).
 pub(crate) const CLIPBOARD_TEXT: &str = "LoopCraft selection";
