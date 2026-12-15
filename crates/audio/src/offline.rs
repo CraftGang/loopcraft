@@ -173,7 +173,14 @@ impl Offline {
 
     /// `span` of the song or, with `None`, the pattern or whole song of `mode` once, then the tail.
     pub fn span(project: Arc<Project>, bank: Arc<SampleBank>, sample_rate: u32, mode: PlayMode, span: Option<(Tick, Tick)>, max_tail_secs: f32) -> Self {
-        Self::span_output(project, bank, sample_rate, mode, span, max_tail_secs, 0)
+        let mut o = Self::new(project, bank, sample_rate, mode, max_tail_secs);
+        // The span is the loop region, so notes past its end never start; blocks end on it, so it never wraps.
+        o.r.looping = span.is_some();
+        o.r.markers = span.is_none();
+        o.r.set_loop(span);
+        o.r.seek(span.map_or(0.0, |(start, _)| f64::from(start)));
+        o.r.play();
+        o
     }
 
     /// Renders the selected mixer's post-fader output over the same range as [`Self::span`].
@@ -186,15 +193,9 @@ impl Offline {
         max_tail_secs: f32,
         insert: usize,
     ) -> Self {
-        let mut o = Self::new(project, bank, sample_rate, mode, max_tail_secs);
-        o.r.output_insert = insert;
+        let mut o = Self::span(project, bank, sample_rate, mode, span, max_tail_secs);
+        o.r.output_insert = Some(insert);
         o.late = o.r.latency();
-        // The span is the loop region, so notes past its end never start; blocks end on it, so it never wraps.
-        o.r.looping = span.is_some();
-        o.r.markers = span.is_none();
-        o.r.set_loop(span);
-        o.r.seek(span.map_or(0.0, |(start, _)| f64::from(start)));
-        o.r.play();
         o
     }
 
@@ -265,7 +266,7 @@ impl Offline {
                 let quiet = self.more(frames);
                 // An insert may receive an echo from upstream after several quiet blocks.
                 // Render through its bounded tail and trim only the silence after the last output.
-                if self.r.output_insert == 0 && quiet && !self.r.sounds_within(tail - frames) { Phase::Done } else { Phase::Tail(tail - frames) }
+                if self.r.output_insert.is_none() && quiet && !self.r.sounds_within(tail - frames) { Phase::Done } else { Phase::Tail(tail - frames) }
             }
         };
     }
@@ -288,7 +289,7 @@ impl Offline {
     /// The audio, and how many of its frames are the span itself (all of them, where the render
     /// was of the whole).
     pub fn finish(mut self) -> (AudioBuffer, usize) {
-        if self.r.output_insert != 0 {
+        if self.r.output_insert.is_some() {
             let tail = self.out.channels.iter().filter_map(|c| c.get(self.body..)?.iter().rposition(|s| *s != 0.0)).max();
             let frames = self.body + tail.map_or(0, |last| last + 1);
             for channel in &mut self.out.channels {

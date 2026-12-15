@@ -223,9 +223,11 @@ impl RenderOptions {
             }
         }
         let peak = audio.peak();
-        if let Some(target) = self.normalize.filter(|_| peak > 1e-9) {
-            let gain = db_to_gain(target) / peak;
-            audio.channels.iter_mut().flatten().for_each(|sample| *sample *= gain);
+        let gain = self.normalize.filter(|_| peak > 1e-9).map_or(1.0, |target| db_to_gain(target) / peak);
+        if gain != 1.0 || peak > 1.0 {
+            for sample in audio.channels.iter_mut().flatten() {
+                *sample = (*sample * gain).clamp(-1.0, 1.0);
+            }
         }
         audio
     }
@@ -347,7 +349,7 @@ fn stems(project: &Project, o: &RenderOptions, path: &str) -> Vec<Part> {
                 (true, 0) => "Master".into(),
                 (true, _) => format!("Insert {i}"),
             };
-            Part { file: file(i, &name), insert: (i > 0).then_some(i), ..Part::default() }
+            Part { file: file(i, &name), insert: Some(i), ..Part::default() }
         })
         .collect()
 }
@@ -1085,20 +1087,29 @@ mod tests {
             run(&mut s, "mixer.effect", json!({"insert": 2, "slot": 0, "param": param, "value": value}));
         }
 
-        let out = run(
-            &mut s,
-            "file.export",
-            json!({"path": dir, "split": "tracks", "include_master": false, "mode": "loop", "sample_rate": 8000, "bits": 32, "tail": 1}),
-        );
+        let mut options = json!({"path": dir, "split": "tracks", "include_master": true, "mode": "loop", "sample_rate": 8000, "bits": 32, "tail": 1});
+        let out = run(&mut s, "file.export", options.clone());
         let files = out["files"].as_array().unwrap();
-        assert_eq!(files.len(), 2);
-        assert_eq!(read(files[0].as_str().unwrap()).peak(), 1.0);
+        assert_eq!(files.len(), 3);
+        assert_eq!(read(files[1].as_str().unwrap()).peak(), 1.0);
+        let master = read(dir.join("00 Master.wav").to_str().unwrap());
+        assert!(master.channels[0].get(4000..4064).is_some_and(|click| click.iter().any(|s| s.abs() > 0.05)));
         let echo = read(dir.join("02 Echo.wav").to_str().unwrap());
         assert!(echo.frames() > 4000 && echo.frames() <= 10000);
         let left = &echo.channels[0];
         assert!(left[2000..4000].iter().all(|s| *s == 0.0));
         // The return receives the original post-fader signal, before the insert WAV is limited.
         assert!(left[4000..].iter().any(|s| s.abs() > 0.25));
+
+        // A one-beat echo folds onto the click when the loop itself is one beat.
+        run(&mut s, "transport.loop", json!({"start": 0, "end": 96}));
+        run(&mut s, "mixer.send", json!({"insert": 1, "to": 2, "level": 1.0}));
+        options["tail_mode"] = json!("wrap");
+        options["path"] = json!(dir.join("wrap"));
+        run(&mut s, "file.export", options);
+        let wrapped = read(dir.join("wrap/02 Echo.wav").to_str().unwrap());
+        assert_eq!(wrapped.frames(), 4000);
+        assert_eq!(wrapped.peak(), 1.0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

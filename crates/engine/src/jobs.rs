@@ -208,16 +208,17 @@ impl RenderJob {
                 clip.muted = true;
             }
         }
-        if part.insert.is_none()
+        if part.insert.unwrap_or(0) == 0
             && self.write.is_some_and(|o| !o.master_fx)
             && let Some(master) = project.mixer.first_mut()
         {
             master.effects.clear();
         }
         let (project, bank) = (Arc::new(project), bank.clone());
-        match *span {
-            Some(span) => Offline::span_output(project, bank, *sample_rate, *mode, span, *tail, part.insert.unwrap_or(0)),
-            None => Offline::whole(project, bank, *sample_rate, *mode, *tail),
+        match (*span, part.insert) {
+            (Some(span), Some(insert)) => Offline::span_output(project, bank, *sample_rate, *mode, span, *tail, insert),
+            (Some(span), None) => Offline::span(project, bank, *sample_rate, *mode, span, *tail),
+            (None, _) => Offline::whole(project, bank, *sample_rate, *mode, *tail),
         }
     }
 

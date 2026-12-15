@@ -508,8 +508,8 @@ pub struct Renderer {
     fx: Vec<FxChain>,
     /// The delays that keep the mixer's paths together where an effect looks ahead ([`pdc`]).
     pdc: Pdc,
-    /// Post-fader output to render (zero is the master).
-    output_insert: usize,
+    /// Selected mixer stem (zero is the master), or None for ordinary playback.
+    output_insert: Option<usize>,
     /// The project as automation and its Peak Controllers have it; `None` for a project without either.
     live: Option<Live>,
     /// The scratch of a block: a buffer and a sidechain bus per insert, the routing order (in
@@ -722,7 +722,7 @@ impl Renderer {
             chord: Vec::with_capacity(MAX_CHORD),
             fx: Vec::new(),
             pdc: Pdc::default(),
-            output_insert: 0,
+            output_insert: None,
             live: None,
             mix: Scratch::default(),
             peaks: Vec::new(),
@@ -792,7 +792,7 @@ impl Renderer {
     /// longest way to the selected output, which every other way is held back to ([`pdc`]). An offline
     /// render cuts that much from its start.
     pub fn latency(&self) -> usize {
-        self.pdc.output.get(self.output_insert).copied().unwrap_or(0)
+        self.pdc.output.get(self.output_insert.unwrap_or(0)).copied().unwrap_or(0)
     }
 
     /// Follows the output device's rate. Sounding notes are dropped: their pitch is rate-bound. So
@@ -2592,8 +2592,8 @@ impl Renderer {
                 (o[0], o[1]) = (safe(l), safe(r));
             }
         };
-        if self.output_insert != 0 {
-            if let Some([l, r]) = bufs.get(self.output_insert) {
+        if let Some(insert) = self.output_insert {
+            if let Some([l, r]) = bufs.get(insert) {
                 write_output(l, r);
             } else {
                 out.fill(0.0);
