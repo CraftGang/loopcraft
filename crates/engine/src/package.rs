@@ -80,7 +80,8 @@ pub enum Tail {
 pub enum Split {
     #[default]
     Single,
-    /// One file per mixer insert: the channels routed to it, through its effects and on to the master.
+    /// One file per mixer insert: its own output, after its effects and fader, with what reaches
+    /// it over sends and without the master's effects. The master's file is the whole mix.
     Tracks,
     /// One file per channel.
     Channels,
@@ -252,7 +253,7 @@ pub(crate) fn check_length(s: &Session, secs: f64, rate: u32) -> Result<()> {
 
 /// Every export of sound or notes; `format` and `split` are what the command exports when its
 /// parameters do not say. Split, `path` is a folder that gets one file per mixer insert or channel
-/// that sounds: the whole mix with the others silent, so effects and levels are as heard.
+/// that sounds ([`Split`]), so effects and levels are as heard.
 pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -> Result<Value> {
     let path = path_of(p)?;
     let o = RenderOptions { format, split, ..RenderOptions::default() }.with(p)?;
@@ -273,7 +274,7 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
             master.effects.clear();
         }
         let (parts, folder) = if o.split == Split::Single {
-            (vec![Part { file: path.to_string(), solo: None }], None)
+            (vec![Part { file: path.to_string(), solo: None, insert: None }], None)
         } else {
             (stems(&project, &o, path), Some(path.to_string()))
         };
@@ -285,17 +286,30 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
 
 /// The files of a split export: one per channel, or per mixer insert, that sounds.
 fn stems(project: &Project, o: &RenderOptions, path: &str) -> Vec<Part> {
-    // (number in the file name, name, the channels it holds)
-    let parts: Vec<(usize, String, Vec<usize>)> = if o.split == Split::Channels {
-        project.channels.iter().enumerate().map(|(i, c)| (i + 1, c.name.clone(), vec![i])).collect()
+    // Mute and solo as set: what is silent in the mix gets no file.
+    let heard = |i: &usize| project.channel_audible(*i);
+    // (number in the file name, name, whether anything sounds in it, the channels that play, the insert whose own output it is)
+    let parts: Vec<(usize, String, bool, Option<Vec<usize>>, Option<usize>)> = if o.split == Split::Channels {
+        project.channels.iter().enumerate().map(|(i, c)| (i + 1, c.name.clone(), heard(&i), Some(vec![i]), None)).collect()
     } else {
-        let routed = |insert: usize| project.channels.iter().enumerate().filter(|(_, c)| c.insert == insert).map(|(i, _)| i).collect();
+        // An insert's file plays every channel but those straight into the master (whose file is the
+        // whole mix) and listens to the insert alone: what reaches it straight or over sends.
+        let on_insert = |c: &loopcraft_project::Channel| (1..project.mixer.len()).contains(&c.insert);
+        let on_inserts: Vec<usize> = project.channels.iter().enumerate().filter(|(i, c)| heard(i) && on_insert(c)).map(|(i, _)| i).collect();
+        let sounds = |insert: usize| {
+            if insert == 0 {
+                return (0..project.channels.len()).any(|i| heard(&i));
+            }
+            let reach = reaching(project, insert);
+            on_inserts.iter().any(|i| project.channels.get(*i).is_some_and(|c| reach.get(c.insert) == Some(&true)))
+        };
         let name = |i: usize, insert: &loopcraft_project::Insert| match (insert.name.is_empty(), i) {
             (false, _) => insert.name.clone(),
             (true, 0) => "Master".into(),
             (true, _) => format!("Insert {i}"),
         };
-        project.mixer.iter().enumerate().map(|(i, insert)| (i, name(i, insert), routed(i))).collect()
+        let part = |(i, insert)| (i, name(i, insert), sounds(i), (i > 0).then(|| on_inserts.clone()), (i > 0).then_some(i));
+        project.mixer.iter().enumerate().map(part).collect()
     };
     let extension = match o.format {
         Format::Flac => "flac",
@@ -303,14 +317,39 @@ fn stems(project: &Project, o: &RenderOptions, path: &str) -> Vec<Part> {
         Format::Ogg => "ogg",
         _ => "wav",
     };
-    let part = |(number, name, channels): (usize, String, Vec<usize>)| {
-        // Mute and solo as set: what is silent in the mix gets no file.
-        let sounding: Vec<usize> = channels.into_iter().filter(|i| project.channel_audible(*i)).collect();
+    let part = |(number, name, sounds, solo, insert): (usize, String, bool, Option<Vec<usize>>, Option<usize>)| {
         // File names come from channel and insert names: keep only what every file system accepts.
         let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect();
-        (!sounding.is_empty()).then(|| Part { file: format!("{path}/{number:02} {}.{extension}", name.trim()), solo: Some(sounding) })
+        sounds.then(|| Part { file: format!("{path}/{number:02} {}.{extension}", name.trim()), solo, insert })
     };
     parts.into_iter().filter_map(part).collect()
+}
+
+/// Which mixer inserts' sound reaches `insert`, itself included, over sends (not sidechains).
+fn reaching(project: &Project, insert: usize) -> Vec<bool> {
+    let mut reach = vec![false; project.mixer.len()];
+    let mut todo = vec![insert];
+    while let Some(to) = todo.pop() {
+        match reach.get_mut(to) {
+            Some(r) if !*r => *r = true,
+            _ => continue,
+        }
+        let feeds = |ins: &loopcraft_project::Insert| ins.sends.iter().any(|s| s.to == to && s.level > 0.0 && !s.sidechain);
+        todo.extend(project.mixer.iter().enumerate().skip(1).filter(|(i, ins)| *i != to && feeds(ins)).map(|(i, _)| i));
+    }
+    reach
+}
+
+/// `project` with only `insert`'s own output reaching the master, which passes it on untouched:
+/// the inserts that feed it still do, the rest play on (for their sidechains) into nothing.
+pub(crate) fn own_output(project: &mut Project, insert: usize) {
+    for (i, ins) in project.mixer.iter_mut().enumerate().skip(1) {
+        ins.to_master = i == insert;
+    }
+    if let Some(master) = project.mixer.first_mut() {
+        master.effects.clear();
+        (master.volume, master.pan) = (1.0, 0.0);
+    }
 }
 
 /// The path of every file a plugin plays: a sampler's sample, a SoundFont, each pad of a kit, a
@@ -852,10 +891,17 @@ mod tests {
             ("file.export", "also-tracks", json!({"split": "tracks"})),
         ] {
             let out = stems(&mut s, id, name, more);
-            let (files, total) = sum(&out);
+            // Channel files add up to the mix; of mixer tracks, the master's file is the mix.
+            let (files, total) = if name == "channels" {
+                sum(&out)
+            } else {
+                let master = out["files"][0].as_str().unwrap();
+                assert!(master.ends_with("00 Master.wav"), "{out}");
+                (out["files"].as_array().unwrap().len(), read(master).channels[0].clone())
+            };
             let worst = total.iter().zip(&mix.channels[0]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             assert!(worst < 1e-3, "{name}: the files differ from the mix by {worst}");
-            assert!(if name == "channels" { files == sounding } else { files < sounding && files >= 2 }, "{name}: {out}");
+            assert!(if name == "channels" { files == sounding } else { files <= sounding && files >= 2 }, "{name}: {out}");
         }
         let tracks: Vec<String> = std::fs::read_dir(at("tracks")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert!(tracks.iter().any(|f| f.starts_with("01 ")) && tracks.iter().all(|f| f.ends_with(".wav")), "{tracks:?}");
@@ -882,6 +928,52 @@ mod tests {
         let ((wet_frames, wet), (dry_frames, dry)) = (peak("wet.wav", true), peak("dry.wav", false));
         assert!(wet != dry && wet_frames > dry_frames, "the reverb rings on: {wet_frames} against {dry_frames}");
         assert_eq!(s.project.mixer[0].effects.len(), effects, "the project keeps its effects");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mixer_track_files_are_each_inserts_own_output() {
+        let dir = temp(&format!("own-output-{:?}", std::thread::current().id()));
+        let mut s = Session::default();
+        let mut click = vec![0.0f32; 64];
+        click[0] = 0.5;
+        s.add_sample("click", AudioBuffer { sample_rate: 22050, channels: vec![click] });
+        sampler(&mut s, "click", 0);
+        let channel = s.project.channels.len() - 1;
+        run(&mut s, "channel.set", json!({"channel": channel, "insert": 1}));
+        // A dry insert that sends to a delay return, which reaches the master only through it.
+        run(&mut s, "mixer.set", json!({"insert": 1, "name": "Click"}));
+        run(&mut s, "mixer.set", json!({"insert": 2, "name": "Echo"}));
+        run(&mut s, "mixer.set", json!({"insert": 0, "volume": 1.0}));
+        run(&mut s, "mixer.send", json!({"insert": 1, "to": 2, "level": 1.0}));
+        run(&mut s, "mixer.addEffect", json!({"insert": 2, "kind": "delay"}));
+        for (param, value) in [("time", 0.5), ("feedback", 0.0), ("wet", 1.0), ("ping_pong", 0.0)] {
+            run(&mut s, "mixer.effect", json!({"insert": 2, "slot": 0, "param": param, "value": value}));
+        }
+        run(&mut s, "mixer.addEffect", json!({"insert": 0, "kind": "distortion"}));
+        run(&mut s, "mixer.effect", json!({"insert": 0, "slot": 0, "param": "drive", "value": 1.0}));
+        let mut export = |name: &str, master_fx: bool| {
+            let p = json!({"path": dir.join(name).to_str().unwrap(), "split": "tracks", "mode": "pattern", "sample_rate": 8000, "bits": 32, "tail": 1, "master_fx": master_fx});
+            let out = run(&mut s, "file.export", p);
+            let files: Vec<&str> = out["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+            let names: Vec<&str> = files.iter().map(|f| f.rsplit(['/', '\\']).next().unwrap()).collect();
+            assert_eq!(names, ["00 Master.wav", "01 Click.wav", "02 Echo.wav"]);
+            files.iter().map(|f| read(f).channels[0].clone()).collect::<Vec<_>>()
+        };
+        let (wet, dry) = (export("wet", true), export("dry", false));
+        let loud = |x: &[f32]| x.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let differ = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let (master, insert, ret) = (&wet[0], &wet[1], &wet[2]);
+        // The insert is the click alone: no echo, no distortion, whatever the master does.
+        assert!(loud(&insert[..200]) > 0.1 && loud(&insert[200..]) < 1e-4, "{}", loud(&insert[200..]));
+        assert!(differ(insert, &dry[1]) < 1e-6 && differ(ret, &dry[2]) < 1e-6);
+        // The return holds its echo.
+        assert!(loud(&ret[400..]) > 0.05, "{}", loud(&ret[400..]));
+        // The master is the two together, through its distortion when that is asked for.
+        let sum: Vec<f32> = insert.iter().zip(ret).map(|(a, b)| a + b).collect();
+        assert!(differ(&dry[0], &sum) < 1e-3, "{}", differ(&dry[0], &sum));
+        assert!(differ(master, &sum) > 0.01);
+        assert!(s.project.mixer[2].to_master && s.project.mixer[0].effects.len() == 1, "the project itself is untouched");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

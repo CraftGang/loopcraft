@@ -52,7 +52,8 @@ loopcraft-cli render beat.loopproj --stems stems/ --rate 48000
 midi), `mode` (song, pattern, or loop for the loop region), `sample_rate`, `bits`, `bitrate` (of an
 MP3 file, in kbit/s: 128, 160, 192, 256, 320; at 32000, 44100 or 48000 Hz), `dither`, `tail_mode` (cut, leave,
 wrap) and `tail` seconds, `normalize` (peak in dBFS), `split` (single, tracks, channels; `path` is
-then a folder) and `master_fx`. In the app, File ▸ Export opens a dialog over the same options
+then a folder; a track's file is that mixer insert's own output, without the master's effects, and
+the master's is the whole mix) and `master_fx`. In the app, File ▸ Export opens a dialog over the same options
 (`view.export` in `inspect`; its controls are `export.*`).
 
 ### MIDI files

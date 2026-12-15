@@ -109,10 +109,12 @@ pub struct Output {
     pub audio: Option<AudioBuffer>,
 }
 
-/// One render of a job: the file it becomes and, for a stem, the channels that sound in it.
+/// One render of a job: the file it becomes and, for a stem, the channels that sound in it or the
+/// mixer insert whose own output it is.
 pub(crate) struct Part {
     pub file: String,
     pub solo: Option<Vec<usize>>,
+    pub insert: Option<usize>,
 }
 
 /// What a job renders, of which project.
@@ -163,7 +165,7 @@ impl RenderJob {
 
     /// A job that hands back the audio as rendered.
     pub(crate) fn audio(source: Source) -> Self {
-        Self::new(source, None, vec![Part { file: String::new(), solo: None }], None)
+        Self::new(source, None, vec![Part { file: String::new(), solo: None, insert: None }], None)
     }
 
     fn new(source: Source, write: Option<RenderOptions>, parts: Vec<Part>, folder: Option<String>) -> Self {
@@ -198,6 +200,9 @@ impl RenderJob {
             for (i, channel) in project.channels.iter_mut().enumerate() {
                 (channel.muted, channel.solo) = (!sounding.contains(&i), false);
             }
+        }
+        if let Some(insert) = part.insert {
+            crate::package::own_output(&mut project, insert);
         }
         let (project, bank) = (Arc::new(project), bank.clone());
         match *span {
