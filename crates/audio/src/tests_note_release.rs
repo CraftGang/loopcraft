@@ -41,14 +41,22 @@ fn energy(left: &[f32], from: f32, to: f32) -> f32 {
 
 #[test]
 fn a_notes_release_makes_its_instruments_release_longer_or_shorter() {
-    // A fifth of a second of release, from the end of the note at a quarter of a second.
-    for (kind, set) in [(PluginKind::TripleOsc, vec![("release", 0.2)]), (PluginKind::Sampler, vec![("one_shot", 0.0), ("release", 0.2)])] {
+    // A fifth of a second of release, from the end of the note at a quarter of a second. The
+    // Sampler plays its own envelope (`Stages`) once it holds or its curve is linear, and the
+    // shared one (`Env`) else.
+    let sampler = |more: &[(&'static str, f32)]| [&[("one_shot", 0.0), ("release", 0.2)][..], more].concat();
+    for (kind, set) in [
+        (PluginKind::TripleOsc, vec![("release", 0.2)]),
+        (PluginKind::Sampler, sampler(&[])),
+        (PluginKind::Sampler, sampler(&[("hold", 0.01)])),
+        (PluginKind::Sampler, sampler(&[("curve", 1.0)])),
+    ] {
         let ring = |release: f32| energy(&render(kind, &set, release), 0.3, 0.9);
         let (short, own, long) = (ring(-1.0), ring(0.0), ring(1.0));
-        assert!(short < own * 0.5 && own < long * 0.5, "{kind:?}: {short} {own} {long}");
+        assert!(short < own * 0.5 && own < long * 0.5, "{kind:?} {set:?}: {short} {own} {long}");
         // As it is held, the note sounds as it did.
         let held = |release: f32| energy(&render(kind, &set, release), 0.05, 0.2);
-        assert!((held(1.0) - held(0.0)).abs() <= held(0.0) * 1e-3, "{kind:?}");
+        assert!((held(1.0) - held(0.0)).abs() <= held(0.0) * 1e-3, "{kind:?} {set:?}");
     }
 }
 

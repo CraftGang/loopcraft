@@ -66,7 +66,7 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         addressed!(
-            ", field? (velocity|pan|fine|cutoff|resonance, default velocity), multiply? (0–4, default 1), offset? (-1–1 of the field's range, default 0), tension? (-1–1: bends the levels up or down before they are scaled)"
+            ", field? (velocity|pan|fine|cutoff|resonance|release, default velocity), multiply? (0–4, default 1), offset? (-1–1 of the field's range, default 0), tension? (-1–1: bends the levels up or down before they are scaled)"
         ),
         scale_levels,
     ),
@@ -76,7 +76,7 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         addressed!(
-            ", field? (velocity|pan|fine|cutoff|resonance, default velocity), shape? (sine|triangle|saw|random), rate (beats a cycle, 0.0625–64), depth (0–1 of the field's range), phase? (0–1 of a cycle), center? (the level it swings around, in the field's units; each note's own when omitted), seed? (integer, for the random shape)"
+            ", field? (velocity|pan|fine|cutoff|resonance|release, default velocity), shape? (sine|triangle|saw|random), rate (beats a cycle, 0.0625–64), depth (0–1 of the field's range), phase? (0–1 of a cycle), center? (the level it swings around, in the field's units; each note's own when omitted), seed? (integer, for the random shape)"
         ),
         lfo,
     ),
@@ -950,6 +950,21 @@ pub struct Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_listing_names_every_level_a_note_command_takes() {
+        let params = |id: &str| crate::COMMANDS.iter().find(|c| c.id == id).map_or("", |c| c.params);
+        // The level tools take every level by name; adding and changing a note take each but the
+        // velocity (`vel`) and the fine pitch (`note.fine`) by its own name.
+        for (name, _) in LEVELS {
+            for id in ["note.scaleLevels", "note.lfo", "note.props"] {
+                assert!(params(id).contains(name), "{id} does not name {name}");
+            }
+            for id in ["note.add", "note.set"].iter().filter(|_| !matches!(*name, "velocity" | "fine")) {
+                assert!(params(id).contains(&format!("{name}?")), "{id} does not name {name}");
+            }
+        }
+    }
 
     /// A session whose selected channel holds `notes` as (start, len, key).
     fn session(notes: &[(u32, u32, u8)]) -> Session {

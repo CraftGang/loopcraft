@@ -374,6 +374,8 @@ fn number(app: &mut LoopcraftApp, ui: &mut Ui, (id, caption): (&str, &str), rect
     (look.inactive.weak_bg_fill, look.inactive.bg_stroke) = (egui::Color32::TRANSPARENT, egui::Stroke::NONE);
     let field = inside.add(egui::DragValue::new(&mut typed).range(min..=max).speed(step / 4.0).max_decimals(if step >= 1.0 { 0 } else { 2 }));
     app.register(id, field.rect);
+    // Named by its caption, which is painted beside it and so not part of it for a screen reader.
+    widgets::access(app, ui, field.id, |node| node.set_label(caption));
     if field.hovered() {
         app.hint = "Drag to change, click to type a value".into();
     }
@@ -386,4 +388,30 @@ fn number(app: &mut LoopcraftApp, ui: &mut Ui, (id, caption): (&str, &str), rect
         }
     }
     to.map(|to| to.clamp(min, max))
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use loopcraft_engine::Session;
+    use serde_json::json;
+
+    use super::{Input, PROPS, PROPS_MANY, TOOLS};
+    use crate::rig::Rig;
+
+    #[test]
+    fn each_number_of_the_note_properties_dialogs_is_named_by_its_caption() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        for id in [PROPS, PROPS_MANY] {
+            super::open(rig.h.state_mut(), id, &json!({}));
+            rig.frames(2);
+            let fields = TOOLS.iter().find(|tool| tool.id == id).map_or(&[][..], |tool| tool.fields);
+            for (_, caption, _) in fields.iter().filter(|(_, _, input)| matches!(input, Input::Number(..))) {
+                let field = rig.h.query_all_by_role_and_label(Role::SpinButton, caption).next();
+                assert!(field.is_some_and(|field| field.accesskit_node().numeric_value().is_some()), "{id}: no number named {caption} that tells its value");
+            }
+            rig.key("Escape");
+        }
+    }
 }
