@@ -1200,34 +1200,80 @@ fn the_keys_leave_the_held_modifiers_alone() {
     assert_eq!(modifiers, [held]);
 }
 
-/// The keys go to the editor the pointer was over when the gesture came, whatever the pointer
-/// does next, in the same batch or the one after: a cut over the playlist cuts its selected clip
-/// and leaves the piano roll's notes alone.
+/// The keys go to the editor the pointer was over when the gesture came: a cut over the
+/// playlist cuts its selected clip and leaves the piano roll's notes alone, whether the pointer
+/// came onto the playlist in the same batch, a button was let go of first, or it moves away in
+/// the same batch or the next, also where the key comes with the cut (a browser sends both).
 #[test]
 fn a_cut_goes_to_the_editor_it_came_over() {
-    use egui::{Event, Key, Modifiers};
-    for same_batch in [true, false] {
+    use egui::{Event, Key, Modifiers, PointerButton};
+    let cmd = Modifiers::COMMAND;
+    let cut = || [Event::ModifiersChanged(cmd), Event::Cut, released(Key::X, cmd)];
+    for case in ["moved away after", "moved away next", "came onto it", "let go first", "browser"] {
         let mut session = bare();
-        session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: true, piano_roll: false, ..session.view };
+        session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: true, piano_roll: true, ..session.view };
+        session.view.floating.piano_roll = true;
         let mut rig = Rig::windows(session, PACE, |app| app);
         rig.run("channel.step", json!({"channel": 0, "step": 0}));
         rig.run("note.add", json!({"start": 0, "len": 48, "key": 60}));
-        rig.run("playlist.addClip", json!({"start": 0}));
+        // (Right of the piano roll's window, which floats over the start of the song.)
+        rig.run("playlist.addClip", json!({"start": 15 * 384}));
         rig.h.state_mut().playlist.selected = vec![0];
-        let over = rig.rect("playlist.clip0").center();
-        native(&mut rig, vec![Event::PointerMoved(over)]);
-        let (cmd, away) = (Modifiers::COMMAND, Event::PointerMoved(egui::pos2(2.0, 2.0)));
+        rig.frames(2);
+        let (over, piano) = (rig.rect("playlist.clip0").center(), rig.rect("piano.grid").center());
         let notes = rig.app().session.project.patterns[0].notes.clone();
-        rig.h.input_mut().events.extend([Event::ModifiersChanged(cmd), Event::Cut, released(Key::X, cmd)]);
-        if same_batch {
-            rig.h.input_mut().events.push(away.clone());
+        let start = if case == "came onto it" { piano } else { over };
+        native(&mut rig, vec![Event::PointerMoved(start)]);
+        let button = |pressed| Event::PointerButton { pos: over, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let mut batch = match case {
+            "came onto it" => vec![Event::PointerMoved(over)],
+            // A button let go of (a click would change the selection) is input that may move the keyboard.
+            "let go first" => vec![button(false)],
+            _ => vec![],
+        };
+        if case == "browser" {
+            let press = Event::Key { key: Key::X, physical_key: Some(Key::X), pressed: true, repeat: false, modifiers: cmd };
+            batch.extend([Event::ModifiersChanged(cmd), press, Event::Cut, released(Key::X, cmd)]);
+        } else {
+            batch.extend(cut());
         }
+        if case != "moved away next" {
+            batch.push(Event::PointerMoved(piano));
+        }
+        rig.h.input_mut().events.extend(batch);
         rig.frames(1);
-        native(&mut rig, vec![away, Event::ModifiersChanged(Modifiers::NONE)]);
+        native(&mut rig, vec![Event::PointerMoved(piano), Event::ModifiersChanged(Modifiers::NONE)]);
         let project = &rig.app().session.project;
-        assert!(project.clips.is_empty(), "the selected clip was cut (moved in the same batch: {same_batch})");
-        assert_eq!(project.patterns[0].notes, notes, "the notes stay");
+        assert!(project.clips.is_empty(), "{case}: the selected clip was cut");
+        assert_eq!(project.patterns[0].notes, notes, "{case}: the notes stay");
     }
+}
+
+/// In a text field Ctrl/Cmd+X is the field's, even where its key comes with the cut (a browser
+/// sends both): the selected text goes, the pattern's notes stay, and the system clipboard gets
+/// the field's text, not ours.
+#[test]
+fn a_cut_in_a_text_field_is_the_field_s() {
+    use egui::{Event, Key, Modifiers};
+    let mut rig = clipboard_rig();
+    let cmd = Modifiers::COMMAND;
+    rig.h.state_mut().ask("Rename pattern", "Verse", "pattern.set", json!({"pattern": 0}));
+    rig.frames(3);
+    assert!(rig.h.ctx.text_edit_focused());
+    let press = Event::Key { key: Key::X, physical_key: Some(Key::X), pressed: true, repeat: false, modifiers: cmd };
+    rig.h.input_mut().events.extend([Event::ModifiersChanged(cmd), press, Event::Cut]);
+    rig.frames(1);
+    let copied: Vec<String> = rig
+        .h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| if let egui::OutputCommand::CopyText(text) = c { Some(text.clone()) } else { None })
+        .collect();
+    native(&mut rig, vec![released(Key::X, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
+    assert_eq!((notes(&rig).len(), rig.app().prompt.as_ref().map(|p| p.text.as_str())), (2, Some("")));
+    assert_eq!(copied, ["Verse"]);
 }
 
 /// A Rename… field that opens as the mouse button comes up takes a paste that comes with the
