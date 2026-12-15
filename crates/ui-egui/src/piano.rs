@@ -183,7 +183,7 @@ pub(crate) struct View {
     resize_dropped: bool,
     /// A press on a note's right edge that has not become a resize yet, kept until the press ends.
     edge_press: Option<EdgePress>,
-    /// First pitch of a keyboard drag, kept for the frame that releases the pointer.
+    /// Pitch where a Ctrl+primary press began, kept until that button is released.
     pitch_anchor: Option<u8>,
     /// The note sounding while the pointer is held (channel, key).
     previewing: Option<(usize, u8)>,
@@ -1154,15 +1154,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for (pos, pressed, command) in buttons {
         if pressed {
             app.piano.pitch_anchor =
-                (key_resp.enabled() && key_resp.interact_rect.contains(pos) && ui.ctx().layer_id_at(pos) == Some(key_resp.layer_id)).then(|| key_of(pos.y));
-        } else if let Some(anchor) = app.piano.pitch_anchor.take().filter(|_| command) {
+                (command && key_resp.enabled() && key_resp.interact_rect.contains(pos) && ui.ctx().layer_id_at(pos) == Some(key_resp.layer_id))
+                    .then(|| key_of(pos.y));
+        } else if let Some(anchor) = app.piano.pitch_anchor.take() {
             let end = key_of(pos.y);
             let start = if key_resp.clicked_by(PointerButton::Primary) { end } else { anchor };
             range = Some((start, end));
         }
     }
-    if ctrl
-        && key_resp.dragged_by(PointerButton::Primary)
+    if key_resp.dragged_by(PointerButton::Primary)
         && let (Some(a), Some(pos)) = (app.piano.pitch_anchor, key_pos)
     {
         range = Some((a, key_of(pos.y)));
@@ -1171,7 +1171,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let pitches = a.min(b)..=a.max(b);
         app.piano.selected = notes.iter().enumerate().filter(|(_, n)| pitches.contains(&n.key)).map(|(i, _)| i).collect();
     }
-    let held_key = key_pos.filter(|_| !ctrl && key_resp.is_pointer_button_down_on()).map(|pos| ((channel, key_of(pos.y)), None));
+    let down = ui.input(|i| i.pointer.primary_down());
+    let audition = if down { app.piano.pitch_anchor.is_none() } else { !ctrl };
+    let held_key = key_pos.filter(|_| audition && key_resp.is_pointer_button_down_on()).map(|pos| ((channel, key_of(pos.y)), None));
 
     // Grid: what the pointer does depends on the tool; Ctrl+drag always selects.
     let hint = TOOLS.iter().find(|(t, ..)| *t == tool).map_or("", |(.., hint)| hint);
@@ -1266,7 +1268,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The button's events are taken in order, each release with its own press: the release of
     // the press held before this frame, the press made in it, and that press's own release.
     let resizing = matches!(app.piano.drag, Some(Drag::Resize { .. }));
-    let down = ui.input(|i| i.pointer.primary_down());
     // Escape goes with the press it comes during: the one held from before this frame (until its
     // release), or the one made in it (until its own).
     let (mut before, mut press_event, mut after) = (None, None, None);
@@ -2561,7 +2562,19 @@ mod tests {
         h.input_mut().events.extend([egui::Event::PointerMoved(d), button(d, false, ctrl)]);
         h.run_steps(1);
         assert_eq!(h.state().piano.selected, [0, 1, 3, 4, 6, 7]);
-        h.input_mut().events.push(egui::Event::ModifiersChanged(Modifiers::NONE));
+        // Let go of Ctrl at C-sharp. The held drag still selects silently and ends at mouse-up.
+        h.input_mut().events.extend([egui::Event::PointerMoved(c), button(c, true, ctrl)]);
+        h.run_steps(1);
+        h.input_mut().events.push(egui::Event::PointerMoved(c_sharp));
+        h.run_steps(1);
+        assert_eq!(h.state().piano.selected, [0, 3, 6]);
+        h.input_mut().events.extend([egui::Event::ModifiersChanged(Modifiers::NONE), egui::Event::PointerMoved(e)]);
+        h.run_steps(1);
+        assert_eq!(h.state().piano.selected, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(h.state().piano.previewing, None);
+        h.input_mut().events.extend([egui::Event::PointerMoved(d), button(d, false, Modifiers::NONE)]);
+        h.run_steps(1);
+        assert_eq!(h.state().piano.selected, [0, 1, 3, 4, 6, 7]);
         // Moving the selection leaves every E where it was.
         press(&mut h, Modifiers::SHIFT, Key::ArrowUp);
         let keys: Vec<u8> = notes(&h).iter().map(|n| n.2).collect();
