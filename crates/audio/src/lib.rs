@@ -508,6 +508,8 @@ pub struct Renderer {
     fx: Vec<FxChain>,
     /// The delays that keep the mixer's paths together where an effect looks ahead ([`pdc`]).
     pdc: Pdc,
+    /// Post-fader output to render (zero is the master).
+    output_insert: usize,
     /// The project as automation and its Peak Controllers have it; `None` for a project without either.
     live: Option<Live>,
     /// The scratch of a block: a buffer and a sidechain bus per insert, the routing order (in
@@ -720,6 +722,7 @@ impl Renderer {
             chord: Vec::with_capacity(MAX_CHORD),
             fx: Vec::new(),
             pdc: Pdc::default(),
+            output_insert: 0,
             live: None,
             mix: Scratch::default(),
             peaks: Vec::new(),
@@ -786,10 +789,10 @@ impl Renderer {
     }
 
     /// The frames by which the output is late: the delay of the effects that look ahead on the
-    /// longest way to the master, which every other way is held back to ([`pdc`]). An offline
+    /// longest way to the selected output, which every other way is held back to ([`pdc`]). An offline
     /// render cuts that much from its start.
     pub fn latency(&self) -> usize {
-        self.pdc.total
+        self.pdc.output.get(self.output_insert).copied().unwrap_or(0)
     }
 
     /// Follows the output device's rate. Sounding notes are dropped: their pitch is rate-bound. So
@@ -1011,7 +1014,7 @@ impl Renderer {
     /// Like the metronome it starts as late as the mix is ([`Renderer::latency`]), so that what
     /// is auditioned along with the song is heard along with it.
     pub fn preview(&mut self, audio: Option<Arc<AudioBuffer>>) -> Option<Arc<AudioBuffer>> {
-        let late = self.pdc.total as f64 / f64::from(self.sample_rate);
+        let late = self.latency() as f64 / f64::from(self.sample_rate);
         let waiting = |a: Arc<AudioBuffer>| (0.0 - late * f64::from(a.sample_rate), a);
         std::mem::replace(&mut self.preview, audio.map(waiting).map(|(at, a)| (a, at))).map(|(old, _)| old)
     }
@@ -1758,7 +1761,7 @@ impl Renderer {
             let metre = metre(at);
             let high = (at - f64::from(metre.tick)) % f64::from(metre.len) == 0.0;
             // As late as the mix is, so a click still falls on its beat.
-            self.clicks.push((self.pdc.total + frame + ((at - t0) / tps) as usize, 0.0, if high { 1760.0 } else { 880.0 }));
+            self.clicks.push((self.latency() + frame + ((at - t0) / tps) as usize, 0.0, if high { 1760.0 } else { 880.0 }));
             at += f64::from(metre.beat);
         }
     }
@@ -2581,6 +2584,16 @@ impl Renderer {
         self.held.resize(self.peaks.len(), [0.0; 2]);
         for (held, peak) in self.held.iter_mut().zip(&self.peaks) {
             *held = [held[0].max(peak[0]), held[1].max(peak[1])];
+        }
+        if self.output_insert != 0 {
+            if let Some([l, r]) = bufs.get(self.output_insert) {
+                for ((frame, l), r) in out.as_chunks_mut::<2>().0.iter_mut().zip(l).zip(r) {
+                    *frame = [*l, *r];
+                }
+            } else {
+                out.fill(0.0);
+            }
+            return unstaged;
         }
         let [l, r] = master;
         // The metronome goes straight to the output: it is never part of the mix or its meters.

@@ -69,6 +69,31 @@ impl Default for Transport {
     }
 }
 
+/// One of a hosted plugin's parameters, as the plugin describes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    /// The plugin's id for it, which stays the same across its versions (its place in the list may not).
+    pub id: u32,
+    pub name: String,
+    /// Its range and default, in the plugin's own units.
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    /// The steps it moves in from `min` to `max` (a switch has one); 0 when it takes every value between.
+    pub steps: u32,
+    /// The plugin lets the host automate it.
+    pub automatable: bool,
+}
+
+/// A change of one of a hosted plugin's parameters, `at` frames into a block: `value` is 0..1
+/// across the parameter's range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Change {
+    pub id: u32,
+    pub at: u32,
+    pub value: f32,
+}
+
 /// One loaded copy of an installed plugin, as the render plays it.
 pub trait Plugin: Send {
     /// One block. An instrument plays `notes` into `l` and `r`, which come in as silence; an
@@ -95,6 +120,18 @@ pub trait Plugin: Send {
     fn handle(&self) -> u64 {
         0
     }
+    /// Its parameters, as it described them when it was set up; those it hides are left out.
+    fn params(&self) -> Vec<Param> {
+        Vec::new()
+    }
+    /// The parameter changes of the next [`Plugin::process`], in frame order; a change past the
+    /// block's end lands on its last frame. Each is a jump to its value at its frame. Only the
+    /// [`Param::automatable`] parameters of [`Plugin::params`] are changed. They are for that
+    /// block only (an empty block drops them), and a later call takes the place of an earlier
+    /// one's. On the audio thread: a copy has room made for 512 changes a block and leaves out
+    /// what does not fit, and one that holds fewer points a parameter than it is handed keeps
+    /// its last value.
+    fn automate(&mut self, _changes: &[Change]) {}
 }
 
 pub type Shared = Arc<Mutex<Box<dyn Plugin>>>;

@@ -173,7 +173,22 @@ impl Offline {
 
     /// `span` of the song or, with `None`, the pattern or whole song of `mode` once, then the tail.
     pub fn span(project: Arc<Project>, bank: Arc<SampleBank>, sample_rate: u32, mode: PlayMode, span: Option<(Tick, Tick)>, max_tail_secs: f32) -> Self {
+        Self::span_output(project, bank, sample_rate, mode, span, max_tail_secs, 0)
+    }
+
+    /// Renders the selected mixer's post-fader output over the same range as [`Self::span`].
+    pub fn span_output(
+        project: Arc<Project>,
+        bank: Arc<SampleBank>,
+        sample_rate: u32,
+        mode: PlayMode,
+        span: Option<(Tick, Tick)>,
+        max_tail_secs: f32,
+        insert: usize,
+    ) -> Self {
         let mut o = Self::new(project, bank, sample_rate, mode, max_tail_secs);
+        o.r.output_insert = insert;
+        o.late = o.r.latency();
         // The span is the loop region, so notes past its end never start; blocks end on it, so it never wraps.
         o.r.looping = span.is_some();
         o.r.markers = span.is_none();
