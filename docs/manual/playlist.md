@@ -16,7 +16,9 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   [tempo and signature lane](#tempo-and-time-signature) under the ruler, and **ARR**, the
   [arrangements](#arrangements). The title says which arrangement the playlist shows.
 - **The list at the left**: the project's patterns, under them its automation clips, and then its
-  audio clips (each sample the playlist's audio clips play, once). Click one to select it
+  sampler channels with an assigned sample. Scroll the list or use the up and down arrow keys.
+  Files imported through **File ▸ Import ▸ Audio file…** appear here before you place them and
+  stay available when you remove their last clip. Click a source to select it
   (<kbd>Space</kbd> from the keyboard); the draw and paint tools then place it. An audio clip placed
   again plays the same sampler channel: no new channel, and the file is not loaded again.
   Double-click a pattern, here or as a clip in the playlist, to open it for editing
@@ -101,9 +103,9 @@ clips; `effects` and `tail` are the dialog's two settings.
 ## Audio clips
 
 An audio clip is drawn with its waveform. Make one by dragging a sound from the
-[browser](browser.md) onto the grid, by **File ▸ Import ▸ Audio file…**, by recording (see
+[browser](browser.md) onto the grid, by placing an imported sample from the picker, by recording (see
 [Recording](recording.md)) or by rendering a pattern (**Patterns ▸ Quick render as audio clip**).
-Each one plays a sampler channel that is added to the rack.
+Each audio clip plays through its sampler channel in the rack.
 
 ![The menu of an audio clip](images/playlist-audio-clip-menu.png)
 

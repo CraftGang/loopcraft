@@ -282,6 +282,109 @@ fn crossing(clips: &[usize]) -> Value {
     if let [one] = clips { json!({"clip": one}) } else { json!({"clips": clips}) }
 }
 
+fn picker_rows(app: &mut LoopcraftApp, ui: &mut Ui, picker: Rect, project: &Project) {
+    let listed = egui::Id::new("playlist.picker");
+    let item = |row: usize| focus::Cell::at(listed, 0, row).stop(listed);
+    let p = ui.painter().clone();
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.add_space(6.0);
+    let next_row = |ui: &mut Ui| {
+        let (_, slot) = ui.allocate_space(vec2(ui.available_width(), PICK_ROW));
+        slot.shrink2(vec2(6.0, 0.0)).with_max_y(slot.bottom() - 3.0)
+    };
+    let (row_hint, key_hint) = open_hints(prefs::always_piano_roll());
+    for (i, pat) in project.patterns.iter().enumerate() {
+        let row = next_row(ui);
+        // From the keyboard Space selects the focused row, as a click does, and Enter opens it, as a
+        // double-click does. (Which key pressed it is read before the press spends the key.)
+        let enter = ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter));
+        let resp = widgets::hit(app, ui, &format!("playlist.pattern{i}"), row, Sense::click(), row_hint);
+        app.focus.cell(ui, resp.id, item(i));
+        let selected = app.session.pattern == i && app.playlist.source.is_none();
+        // To a screen reader the row is the pattern by name, a button that is pressed while the
+        // pattern is the one selected for placing (pressing it selects it).
+        widgets::access(app, ui, resp.id, |node| {
+            node.set_label(pat.name.as_str());
+            node.set_toggled(selected.into());
+        });
+        picked(&p, picker, row, selected, resp.contains_pointer(), t::rgb_of(pat.color));
+        // The key at its right end opens it, as a double-click does: a control of its own, so that
+        // assistive technology, which presses a row, can open one as well as select it.
+        let key = Rect::from_center_size(pos2(row.right() - PICK_ROW / 2.0, row.center().y), vec2(20.0, 20.0));
+        let name = Rect::from_min_max(row.min + vec2(15.0, 0.0), pos2(key.left() - 2.0, row.bottom()));
+        widgets::label(&p, name, &pat.name, 13.5, if selected { t::TEXT() } else { t::TEXT_DIM() });
+        let lit = selected || resp.contains_pointer();
+        let open =
+            widgets::bare_button(app, ui, &format!("playlist.pattern{i}.open"), key, Icon::Draw, false, if lit { t::TEXT() } else { t::TEXT_DIM() }, key_hint);
+        app.focus.cell(ui, open.id, focus::Cell::at(listed, 1, i).stop(listed));
+        widgets::access(app, ui, open.id, |node| node.set_label(format!("Open {} for editing", pat.name)));
+        let keyed = resp.clicked() && !resp.clicked_by(PointerButton::Primary);
+        if resp.double_clicked() || keyed && enter || open.clicked() {
+            open_pattern(app, project, i);
+        } else if resp.clicked() {
+            app.playlist.source = None;
+            app.exec("pattern.select", json!({"pattern": i}));
+        }
+    }
+    // Import creates a sampler before the user places its first clip.
+    let audio = project.channels.iter().filter(|ch| ch.plugin.kind == loopcraft_project::PluginKind::Sampler && !ch.plugin.sample.is_empty());
+    app.playlist.source = app.playlist.source.take().filter(|source| match source {
+        ClipSource::Automation { index } => *index < project.automation.len(),
+        ClipSource::Audio { channel } => audio.clone().any(|ch| ch.id == *channel),
+        ClipSource::Pattern { .. } => false,
+    });
+    ui.add_space(8.0);
+    for (i, auto) in project.automation.iter().enumerate() {
+        let row = next_row(ui);
+        let resp = widgets::hit(
+            app,
+            ui,
+            &format!("playlist.automation{i}"),
+            row,
+            Sense::click(),
+            "Automation clip: click to select it, then click the grid to place it; right-click to delete",
+        );
+        app.focus.cell(ui, resp.id, item(project.patterns.len() + i));
+        let source = ClipSource::Automation { index: i };
+        let selected = app.playlist.source.as_ref() == Some(&source);
+        picked(&p, picker, row, selected, resp.hovered(), t::rgb_of(auto.color));
+        let mark = Rect::from_min_size(row.min, vec2(4.0, row.height()));
+        p.line_segment([mark.right_bottom() + vec2(6.0, -8.0), mark.right_top() + vec2(14.0, 8.0)], Stroke::new(1.3, t::rgb_of(auto.color)));
+        widgets::label(&p, Rect::from_min_max(row.min + vec2(24.0, 0.0), row.max), &auto.name, 13.5, if selected { t::TEXT() } else { t::TEXT_DIM() });
+        if resp.clicked() {
+            app.playlist.source = Some(source);
+        }
+        if resp.secondary_clicked() {
+            app.exec("automation.remove", json!({"automation": i}));
+        }
+    }
+    ui.add_space(8.0);
+    let before = project.patterns.len() + project.automation.len();
+    for (i, ch) in audio.enumerate() {
+        let row = next_row(ui);
+        let hint = "Audio clip: click (or Space) to select it, then click the grid to place it";
+        let resp = widgets::hit(app, ui, &format!("playlist.audio{i}"), row, Sense::click(), hint);
+        app.focus.cell(ui, resp.id, item(before + i));
+        let source = ClipSource::Audio { channel: ch.id };
+        let selected = app.playlist.source.as_ref() == Some(&source);
+        widgets::access(app, ui, resp.id, |node| {
+            node.set_label(ch.name.as_str());
+            node.set_toggled(selected.into());
+        });
+        let color = t::rgb_of(ch.color);
+        picked(&p, picker, row, selected, resp.hovered(), color);
+        // A little waveform marks an audio source.
+        for (n, high) in [4.0, 9.0, 6.0].into_iter().enumerate() {
+            let x = row.left() + 12.0 + 3.0 * n as f32;
+            p.line_segment([pos2(x, row.center().y - high / 2.0), pos2(x, row.center().y + high / 2.0)], Stroke::new(1.3, color));
+        }
+        widgets::label(&p, Rect::from_min_max(row.min + vec2(24.0, 0.0), row.max), &ch.name, 13.5, if selected { t::TEXT() } else { t::TEXT_DIM() });
+        if resp.clicked() {
+            app.playlist.source = Some(source);
+        }
+    }
+}
+
 /// A row of the pattern picker: its colour as a tab at the left end; filled under the pointer;
 /// chosen, outlined in the accent with a mark at the edge of the list.
 fn picked(p: &egui::Painter, picker: Rect, row: Rect, selected: bool, hovered: bool, color: egui::Color32) {
@@ -533,110 +636,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // track headers (a column each for the name, the padlock, the arm light and the mute light).
     // (The grid keeps the room it needs: a narrow playlist has a narrower picker.)
     let picker = Rect::from_min_size(rect.min, vec2((rect.width() - HEAD_W - 400.0).clamp(PICK_MIN, PICK_W), rect.height()));
-    let (listed, headed) = (egui::Id::new("playlist.picker"), egui::Id::new("playlist.heads"));
-    let item = |row: usize| focus::Cell::at(listed, 0, row).stop(listed);
     p.rect_filled(picker, 0.0, t::INSET());
-    let (row_hint, key_hint) = open_hints(prefs::always_piano_roll());
-    for (i, pat) in project.patterns.iter().enumerate() {
-        let row = Rect::from_min_size(picker.min + vec2(6.0, 6.0 + PICK_ROW * i as f32), vec2(picker.width() - 12.0, PICK_ROW - 3.0));
-        if row.bottom() > picker.bottom() {
-            break;
-        }
-        // From the keyboard Space selects the focused row, as a click does, and Enter opens it, as a
-        // double-click does. (Which key pressed it is read before the press spends the key.)
-        let enter = ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter));
-        let resp = widgets::hit(app, ui, &format!("playlist.pattern{i}"), row, Sense::click(), row_hint);
-        app.focus.cell(ui, resp.id, item(i));
-        let selected = app.session.pattern == i && app.playlist.source.is_none();
-        // To a screen reader the row is the pattern by name, a button that is pressed while the
-        // pattern is the one selected for placing (pressing it selects it).
-        widgets::access(app, ui, resp.id, |node| {
-            node.set_label(pat.name.as_str());
-            node.set_toggled(selected.into());
-        });
-        picked(&p, picker, row, selected, resp.contains_pointer(), t::rgb_of(pat.color));
-        // The key at its right end opens it, as a double-click does: a control of its own, so that
-        // assistive technology, which presses a row, can open one as well as select it.
-        let key = Rect::from_center_size(pos2(row.right() - PICK_ROW / 2.0, row.center().y), vec2(20.0, 20.0));
-        let name = Rect::from_min_max(row.min + vec2(15.0, 0.0), pos2(key.left() - 2.0, row.bottom()));
-        widgets::label(&p, name, &pat.name, 13.5, if selected { t::TEXT() } else { t::TEXT_DIM() });
-        let lit = selected || resp.contains_pointer();
-        let open =
-            widgets::bare_button(app, ui, &format!("playlist.pattern{i}.open"), key, Icon::Draw, false, if lit { t::TEXT() } else { t::TEXT_DIM() }, key_hint);
-        app.focus.cell(ui, open.id, focus::Cell::at(listed, 1, i).stop(listed));
-        widgets::access(app, ui, open.id, |node| node.set_label(format!("Open {} for editing", pat.name)));
-        let keyed = resp.clicked() && !resp.clicked_by(PointerButton::Primary);
-        if resp.double_clicked() || keyed && enter || open.clicked() {
-            open_pattern(app, &project, i);
-        } else if resp.clicked() {
-            app.playlist.source = None;
-            app.exec("pattern.select", json!({"pattern": i}));
-        }
-    }
-    // Automation clips follow the patterns in the picker, then the audio sources: the sampler
-    // channels audio clips play (in any arrangement), placed again without loading their files again.
-    let placed = || project.clips.iter().chain(project.arrangements.iter().flat_map(|a| &a.clips));
-    let audio: Vec<&Channel> = project.channels.iter().filter(|ch| placed().any(|c| c.source == ClipSource::Audio { channel: ch.id })).collect();
-    app.playlist.source = app.playlist.source.take().filter(|source| match source {
-        ClipSource::Automation { index } => *index < project.automation.len(),
-        ClipSource::Audio { channel } => audio.iter().any(|ch| ch.id == *channel),
-        ClipSource::Pattern { .. } => false,
-    });
-    for (i, auto) in project.automation.iter().enumerate() {
-        let row =
-            Rect::from_min_size(picker.min + vec2(6.0, 14.0 + PICK_ROW * (project.patterns.len() + i) as f32), vec2(picker.width() - 12.0, PICK_ROW - 3.0));
-        if row.bottom() > picker.bottom() {
-            break;
-        }
-        let resp = widgets::hit(
-            app,
-            ui,
-            &format!("playlist.automation{i}"),
-            row,
-            Sense::click(),
-            "Automation clip: click to select it, then click the grid to place it; right-click to delete",
-        );
-        app.focus.cell(ui, resp.id, item(project.patterns.len() + i));
-        let source = ClipSource::Automation { index: i };
-        let selected = app.playlist.source.as_ref() == Some(&source);
-        picked(&p, picker, row, selected, resp.hovered(), t::rgb_of(auto.color));
-        let mark = Rect::from_min_size(row.min, vec2(4.0, row.height()));
-        p.line_segment([mark.right_bottom() + vec2(6.0, -8.0), mark.right_top() + vec2(14.0, 8.0)], Stroke::new(1.3, t::rgb_of(auto.color)));
-        widgets::label(&p, Rect::from_min_max(row.min + vec2(24.0, 0.0), row.max), &auto.name, 13.5, if selected { t::TEXT() } else { t::TEXT_DIM() });
-        if resp.clicked() {
-            app.playlist.source = Some(source);
-        }
-        if resp.secondary_clicked() {
-            app.exec("automation.remove", json!({"automation": i}));
-        }
-    }
-    let before = project.patterns.len() + project.automation.len();
-    for (i, ch) in audio.iter().enumerate() {
-        let row = Rect::from_min_size(picker.min + vec2(6.0, 22.0 + PICK_ROW * (before + i) as f32), vec2(picker.width() - 12.0, PICK_ROW - 3.0));
-        if row.bottom() > picker.bottom() {
-            break;
-        }
-        let hint = "Audio clip: click (or Space) to select it, then click the grid to place it again";
-        let resp = widgets::hit(app, ui, &format!("playlist.audio{i}"), row, Sense::click(), hint);
-        app.focus.cell(ui, resp.id, item(before + i));
-        let source = ClipSource::Audio { channel: ch.id };
-        let selected = app.playlist.source.as_ref() == Some(&source);
-        widgets::access(app, ui, resp.id, |node| {
-            node.set_label(ch.name.as_str());
-            node.set_toggled(selected.into());
-        });
-        let color = t::rgb_of(ch.color);
-        picked(&p, picker, row, selected, resp.hovered(), color);
-        // A little waveform marks an audio source.
-        for (n, high) in [4.0, 9.0, 6.0].into_iter().enumerate() {
-            let x = row.left() + 12.0 + 3.0 * n as f32;
-            p.line_segment([pos2(x, row.center().y - high / 2.0), pos2(x, row.center().y + high / 2.0)], Stroke::new(1.3, color));
-        }
-        widgets::label(&p, Rect::from_min_max(row.min + vec2(24.0, 0.0), row.max), &ch.name, 13.5, if selected { t::TEXT() } else { t::TEXT_DIM() });
-        if resp.clicked() {
-            app.playlist.source = Some(source);
-        }
-    }
+    let mut list = ui.new_child(egui::UiBuilder::new().id_salt("playlist.sources").max_rect(picker).layout(egui::Layout::top_down(egui::Align::Min)));
+    list.set_clip_rect(ui.clip_rect().intersect(picker));
+    egui::ScrollArea::vertical().auto_shrink(false).show(&mut list, |ui| picker_rows(app, ui, picker, &project));
+    let headed = egui::Id::new("playlist.heads");
 
     // The overview over the ruler; under it the marker lane while there are markers to show, then
     // the tempo and signature lane while it is switched on. The scroll bar down runs at the right.
@@ -1771,46 +1775,68 @@ mod tests {
         assert!(h.state().session.project.clips.len() == 2 && h.state().playlist.selected.is_empty());
     }
 
-    /// The picker lists the audio sources the clips play; one chosen there is placed again on
-    /// another track by the sampler it already has, one undo step, and the sources outlast a reopen.
     #[test]
     fn the_picker_places_an_audio_source_again() {
+        let dir = crate::rig::sandbox("playlist-picker-audio");
+        std::fs::create_dir_all(&dir).unwrap();
         let mut session = Session::default();
         session.view.browser = false;
-        let mut ids = Vec::new();
-        for (track, name) in ["one.wav", "two.wav"].into_iter().enumerate() {
-            // Two seconds at 8 kHz: 416 ticks at 130 BPM.
-            session.add_sample(name, loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.1; 16_000]] });
-            let channel = session.execute("channel.add", &json!({"kind": "sampler", "sample": name})).unwrap()["channel"].clone();
-            session.execute("playlist.addClip", &json!({"audio": channel, "track": track, "start": 0})).unwrap();
-            ids.push(session.project.channels[channel.as_u64().unwrap() as usize].id);
+        for _ in 0..20 {
+            session.execute("pattern.add", &json!({})).unwrap();
         }
-        let (channels, len) = (session.project.channels.len(), session.project.clips[0].len);
+        let mut ids = Vec::new();
+        for (name, frames) in [("one.wav", 48_000), ("two.wav", 96_000)] {
+            let path = dir.join(name);
+            crate::tests_journeys::write_wav(&path, frames, |_| 0.1);
+            let added = session.execute("file.importSample", &json!({"path": path})).unwrap();
+            ids.push(added["id"].as_u64().unwrap() as u32);
+        }
+        let channels = session.project.channels.len();
         let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
-        assert!(rig.has("playlist.audio0") && rig.has("playlist.audio1") && !rig.has("playlist.audio2"));
+        let top = rig.rect("playlist.pattern0").center();
+        let grid = rig.rect("playlist.grid");
+        let at = pos2(grid.left() + 40.0, rig.rect("playlist.track3.name").center().y);
+        assert!(rig.rect("playlist.audio0").center().y > grid.bottom());
 
-        rig.click("playlist.audio0");
-        assert_eq!(rig.app().playlist.source, Some(ClipSource::Audio { channel: ids[0] }));
-        let at = pos2(rig.rect("playlist.grid").left() + 40.0, rig.rect("playlist.track3.name").center().y);
-        rig.click_at(at, json!({}));
-        let project = &rig.app().session.project;
-        let placed = project.clips.last().unwrap();
-        assert_eq!((project.clips.len(), project.channels.len()), (3, channels), "no new sampler");
-        assert_eq!((placed.track, placed.len, &placed.source), (3, len, &ClipSource::Audio { channel: ids[0] }));
+        // Walk from a visible pattern through the bottom of the viewport to the first sample.
+        rig.h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("playlist.pattern0")));
+        rig.frames(2);
+        for _ in 0..21 {
+            rig.key("ArrowDown");
+        }
+        rig.key("Space");
+        assert!(rig.rect("playlist.audio0").center().y < grid.bottom());
+        let place = |rig: &mut crate::rig::Rig, channel, len| {
+            assert_eq!(rig.app().playlist.source, Some(ClipSource::Audio { channel }));
+            let session = &rig.app().session;
+            let sampler = session.project.channels.iter().find(|ch| ch.id == channel).unwrap();
+            let path = sampler.plugin.sample.clone();
+            let sample = session.sample(&path).unwrap().clone();
+            rig.click_at(at, json!({}));
+            assert!(std::sync::Arc::ptr_eq(&sample, rig.app().session.sample(&path).unwrap()));
+            let project = &rig.app().session.project;
+            assert_eq!((project.clips.len(), project.channels.len()), (1, channels));
+            let clip = &project.clips[0];
+            assert_eq!((clip.track, clip.len, &clip.source), (3, len, &ClipSource::Audio { channel }));
+            rig.run("edit.undo", json!({}));
+            assert!(rig.app().session.project.clips.is_empty());
+        };
+        place(&mut rig, ids[0], 208);
 
-        rig.run("edit.undo", json!({}));
-        let project = rig.app().session.project.clone();
-        assert_eq!(
-            project.clips.iter().map(|c| (c.track, &c.source)).collect::<Vec<_>>(),
-            [(0, &ClipSource::Audio { channel: ids[0] }), (1, &ClipSource::Audio { channel: ids[1] })]
-        );
-
-        // Reopened, both sources are still there to pick.
+        let path = dir.join("sources.loopproj");
+        rig.run("file.saveAs", json!({"path": path}));
         let mut reopened = Session::default();
+        reopened.execute("file.open", &json!({"path": path})).unwrap();
         reopened.view.browser = false;
-        reopened.project = serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
-        let rig = crate::rig::Rig::with(reopened, 1.0 / 60.0);
-        assert!(rig.has("playlist.audio0") && rig.has("playlist.audio1"));
+        let mut rig = crate::rig::Rig::with(reopened, 1.0 / 60.0);
+        rig.send("ui.scroll", json!({"x": top.x, "y": top.y, "dy": -1600.0}));
+        for (i, id) in ids.into_iter().enumerate() {
+            let row = rig.rect(&format!("playlist.audio{i}")).center();
+            assert!((top.y - PICK_ROW..grid.bottom()).contains(&row.y));
+            rig.click_at(row, json!({}));
+            place(&mut rig, id, 208 * (i as u32 + 1));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// An audio clip's own handles and drags, its keys, and the dialog its menu opens.
