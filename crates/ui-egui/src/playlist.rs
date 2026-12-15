@@ -469,7 +469,7 @@ fn rows(project: &Project) -> Vec<f32> {
 /// Whether playlist track `i` is the first of a group: the group's header row comes above it.
 fn starts_group(project: &Project, i: usize) -> bool {
     let Some(track) = project.tracks.get(i) else { return false };
-    track.group.is_some() && i.checked_sub(1).and_then(|above| project.tracks.get(above)).is_none_or(|above| above.group != track.group)
+    project.group_of(i).is_some() && i.checked_sub(1).and_then(|above| project.tracks.get(above)).is_none_or(|above| above.group != track.group)
 }
 
 /// The row of the track headers' arrow-key grid of track `i`'s header: the header row of a group
