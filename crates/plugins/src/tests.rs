@@ -55,11 +55,12 @@ const fn descriptor(id: &'static CStr, name: &'static CStr, features: &'static [
     }
 }
 
-static DESCRIPTORS: Sync<[clap_plugin_descriptor; 4]> = Sync([
+static DESCRIPTORS: Sync<[clap_plugin_descriptor; 5]> = Sync([
     descriptor(c"test.synth", c"Synth", INSTRUMENT),
     descriptor(c"test.half", c"Half", EFFECT),
     descriptor(c"test.crash", c"Crash", EFFECT),
     descriptor(c"test.params-crash", c"Params crash", EFFECT),
+    descriptor(c"test.extension-crash", c"Extension crash", EFFECT),
 ]);
 
 /// A stand-in's own memory: which it is, the keys it holds and its gain, and its host.
@@ -80,8 +81,10 @@ struct Stand {
 }
 
 static DESTROYED: AtomicU32 = AtomicU32::new(0);
-/// The host of the stand-in that crashed telling its parameters, as a thread of its own would keep it.
-static CRASHED_HOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The serial of the host each stand-in that crashes as it starts was given, noted as it
+/// crashed: the params-crash one (3) in `get_info`, the extension-crash one (4) asked for
+/// its parameters' extension.
+static CRASHED_HOSTS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 /// The times a stand-in was destroyed while its editor still existed.
 static DESTROYED_WITH_EDITOR: AtomicU32 = AtomicU32::new(0);
 /// The times a stand-in was told to stop processing on a thread its host says is not the audio thread.
@@ -284,7 +287,7 @@ unsafe extern "C" fn param_count(_: *const clap_plugin) -> u32 {
 unsafe extern "C" fn param_info(plugin: *const clap_plugin, index: u32, info: *mut clap_param_info) -> bool {
     let s = unsafe { stand(plugin) };
     if s.which == 3 {
-        CRASHED_HOST.store(s.host as usize, Ordering::SeqCst);
+        CRASHED_HOSTS[3].store(clap::host_serial(s.host), Ordering::SeqCst);
         unsafe { (16 as *mut u8).write_volatile(1) };
     }
     let (id, name, flags, max, default) = match index {
@@ -305,8 +308,13 @@ unsafe extern "C" fn param_info(plugin: *const clap_plugin, index: u32, info: *m
 static PARAMS: clap_plugin_params =
     clap_plugin_params { count: Some(param_count), get_info: Some(param_info), get_value: None, value_to_text: None, text_to_value: None, flush: None };
 
-unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn extension(plugin: *const clap_plugin, id: *const c_char) -> *const c_void {
     let id = unsafe { CStr::from_ptr(id) };
+    let s = unsafe { stand(plugin) };
+    if s.which == 4 && id == CLAP_EXT_PARAMS {
+        CRASHED_HOSTS[4].store(clap::host_serial(s.host), Ordering::SeqCst);
+        unsafe { (16 as *mut u8).write_volatile(1) };
+    }
     if id == CLAP_EXT_PARAMS {
         (&raw const PARAMS).cast()
     } else if id == CLAP_EXT_STATE {
@@ -319,7 +327,7 @@ unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *con
 }
 
 unsafe extern "C" fn count(_: *const clap_plugin_factory) -> u32 {
-    4
+    5
 }
 unsafe extern "C" fn get(_: *const clap_plugin_factory, i: u32) -> *const clap_plugin_descriptor {
     DESCRIPTORS.0.get(i as usize).map_or(ptr::null(), |d| d as *const _)
@@ -384,7 +392,7 @@ fn load(id: &str, state: &[u8]) -> Box<dyn Played> {
 fn the_stand_ins_are_listed_with_what_they_are() {
     let lib = library();
     let listed: Vec<(&str, bool)> = lib.plugins.iter().map(|d| (d.id.as_str(), d.instrument)).collect();
-    assert_eq!(listed, vec![("test.synth", true), ("test.half", false), ("test.crash", false), ("test.params-crash", false)]);
+    assert_eq!(listed, vec![("test.synth", true), ("test.half", false), ("test.crash", false), ("test.params-crash", false), ("test.extension-crash", false)]);
 }
 
 #[test]
@@ -556,14 +564,25 @@ fn a_plugin_that_crashes_telling_its_parameters_does_not_load() {
     let _lib = library();
     let made = clap::load(Path::new("stand.clap"), "test.params-crash", &[], 48000.0, 512);
     assert!(made.is_err(), "a copy that crashed as it was set up was handed to the render");
-    // The crashed plugin is not destroyed, so a thread of its own may still call its host: the
-    // host is left for it.
-    let host = CRASHED_HOST.load(Ordering::SeqCst) as *const clap_host;
-    assert!(!host.is_null());
-    unsafe {
-        assert_eq!(CStr::from_ptr((*host).name), c"LoopCraft");
-        (*host).request_callback.unwrap()(host);
-    }
+    host_is_left_for(3);
+}
+
+#[test]
+#[cfg(guarded)]
+fn a_plugin_that_crashes_handing_out_its_parameters_extension_does_not_load() {
+    let _lib = library();
+    let made = clap::load(Path::new("stand.clap"), "test.extension-crash", &[], 48000.0, 512);
+    assert!(made.is_err(), "a copy that crashed as it started was handed to the render");
+    host_is_left_for(4);
+}
+
+/// The crashed stand-in `which` is not destroyed, so a thread of its own may still call its host:
+/// the host it was given was never let go of.
+#[cfg(guarded)]
+fn host_is_left_for(which: usize) {
+    let serial = CRASHED_HOSTS[which].load(Ordering::SeqCst);
+    assert_ne!(serial, 0, "the stand-in did not crash where it should");
+    assert!(!clap::RELEASED_HOSTS.lock().unwrap().contains(&serial), "the host of a plugin that crashed was let go of");
 }
 
 #[test]

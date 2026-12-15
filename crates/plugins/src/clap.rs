@@ -213,6 +213,29 @@ struct HostData {
     /// It rescanned all its parameters (`CLAP_PARAM_RESCAN_ALL`), which invalidates the cookies
     /// it gave them: changes go out with none from then on.
     rescanned: AtomicBool,
+    /// Which host this is, for the tests to tell whether it was let go of.
+    #[cfg(test)]
+    serial: u64,
+}
+
+/// The hosts let go of, by serial.
+#[cfg(test)]
+pub(crate) static RELEASED_HOSTS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+#[cfg(test)]
+static SERIALS: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(test)]
+impl Drop for HostData {
+    fn drop(&mut self) {
+        RELEASED_HOSTS.lock().unwrap_or_else(PoisonError::into_inner).push(self.serial);
+    }
+}
+
+/// The serial of the host a plugin was given. The plugin calls with it while it is alive.
+#[cfg(test)]
+pub(crate) fn host_serial(host: *const clap_host) -> u64 {
+    // SAFETY: as the function says.
+    unsafe { data(host) }.serial
 }
 
 static HOST_NAME: &CStr = c"LoopCraft";
@@ -387,7 +410,12 @@ impl Instance {
     /// `rate` in blocks of at most `max_block`. Main thread.
     pub fn new(lib: &Arc<Library>, id: &str, state: &[u8], rate: f32, max_block: usize) -> Result<Instance, String> {
         let name = lib.plugins.iter().find(|d| d.id == id).map_or_else(|| id.to_string(), |d| d.name.clone());
-        let data = Box::new(HostData::default());
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut data = Box::new(HostData::default());
+        #[cfg(test)]
+        {
+            data.serial = SERIALS.fetch_add(1, Ordering::Relaxed);
+        }
         let host = Box::new(clap_host {
             clap_version: CLAP_VERSION,
             host_data: (&raw const *data).cast_mut().cast(),
