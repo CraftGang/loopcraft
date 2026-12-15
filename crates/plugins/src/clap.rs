@@ -14,15 +14,18 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{
-    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_NOTE_EXPRESSION, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_EVENT_TRANSPORT,
-    CLAP_NOTE_EXPRESSION_PRESSURE, CLAP_TRANSPORT_HAS_BEATS_TIMELINE, CLAP_TRANSPORT_HAS_SECONDS_TIMELINE, CLAP_TRANSPORT_HAS_TEMPO,
+    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_NOTE_EXPRESSION, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_EVENT_PARAM_VALUE,
+    CLAP_EVENT_TRANSPORT, CLAP_NOTE_EXPRESSION_PRESSURE, CLAP_TRANSPORT_HAS_BEATS_TIMELINE, CLAP_TRANSPORT_HAS_SECONDS_TIMELINE, CLAP_TRANSPORT_HAS_TEMPO,
     CLAP_TRANSPORT_HAS_TIME_SIGNATURE, CLAP_TRANSPORT_IS_PLAYING, clap_event_header, clap_event_midi, clap_event_note, clap_event_note_expression,
-    clap_event_transport, clap_input_events, clap_output_events,
+    clap_event_param_value, clap_event_transport, clap_input_events, clap_output_events,
 };
 use clap_sys::ext::audio_ports::{CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_plugin_audio_ports};
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_host_gui, clap_plugin_gui, clap_window, clap_window_handle};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency, clap_plugin_latency};
-use clap_sys::ext::params::{CLAP_EXT_PARAMS, clap_host_params};
+use clap_sys::ext::params::{
+    CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED, clap_host_params, clap_param_info,
+    clap_plugin_params,
+};
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
@@ -32,7 +35,7 @@ use clap_sys::plugin::clap_plugin;
 use clap_sys::process::clap_process;
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::{CLAP_VERSION, clap_version_is_compatible};
-use loopcraft_audio::hosted::{Note, Plugin as Played, Saver, Touch, Transport};
+use loopcraft_audio::hosted::{Change, Note, Param, Plugin as Played, Saver, Touch, Transport};
 
 use crate::{guard, main_thread};
 
@@ -331,6 +334,17 @@ pub struct Instance {
     pub(crate) editor: Mutex<Option<crate::editor::Window>>,
     /// Its editor was made floating, in a window of its own, and not destroyed yet (main thread).
     floating: AtomicBool,
+    /// Its parameters as it described them once set up, by id, with the cookie each is sent with.
+    params: Vec<(Param, usize)>,
+}
+
+/// The most parameters read of one plugin.
+const MOST_PARAMS: u32 = 1 << 16;
+
+/// A CLAP parameter's value for `value` (0..1 across its range): a whole step for a stepped one.
+fn plain(param: &Param, value: f32) -> f64 {
+    let x = param.min + f64::from(value.clamp(0.0, 1.0)) * (param.max - param.min);
+    if param.stepped { x.round() } else { x }
 }
 
 // SAFETY: CLAP has a copy called from the main thread and the audio thread; which call is made on
@@ -387,7 +401,7 @@ impl Instance {
             return Err(format!("{} has no plugin {id}", lib.path.display()));
         }
         // SAFETY: a plugin the factory made, used as CLAP says: init first, then its extensions.
-        let (ok, gui, state_ext, ports) = guard::call(|| unsafe {
+        let (ok, gui, state_ext, ports, params) = guard::call(|| unsafe {
             let ok = (*plugin).init.is_some_and(|init| init(plugin));
             let ext = |id: &CStr| (*plugin).get_extension.map_or(ptr::null(), |get| get(plugin, id.as_ptr()));
             (
@@ -395,6 +409,7 @@ impl Instance {
                 ext(CLAP_EXT_GUI).cast::<clap_plugin_gui>(),
                 ext(CLAP_EXT_STATE).cast::<clap_plugin_state>(),
                 ext(CLAP_EXT_AUDIO_PORTS).cast::<clap_plugin_audio_ports>(),
+                ext(CLAP_EXT_PARAMS).cast::<clap_plugin_params>(),
             )
         })
         .map_err(&stopped)?;
@@ -413,6 +428,7 @@ impl Instance {
             latency: AtomicU32::new(0),
             editor: Mutex::new(None),
             floating: AtomicBool::new(false),
+            params: Vec::new(),
         };
         if !ok {
             return Err(format!("{} would not start", made.name));
@@ -421,6 +437,7 @@ impl Instance {
             log::warn!("{} did not take its saved state: it starts from its defaults", made.name);
         }
         (made.ins, made.outs) = made.channels(ports);
+        made.params = made.read_params(params);
         let max = u32::try_from(max_block).unwrap_or(u32::MAX);
         // SAFETY: an initialised plugin, not active yet.
         let active = made.call(|plugin| unsafe { (*plugin).activate.is_some_and(|activate| activate(plugin, f64::from(rate), 1, max)) })?;
@@ -457,6 +474,42 @@ impl Instance {
     /// The exception code of the crash that stopped it.
     pub fn crash(&self) -> Option<u32> {
         Some(self.crashed.load(Ordering::Acquire)).filter(|code| *code != 0)
+    }
+
+    /// Its parameters, those it hides left out, in order of id. Main thread.
+    fn read_params(&self, ext: *const clap_plugin_params) -> Vec<(Param, usize)> {
+        // SAFETY: the plugin's own extension, asked as CLAP says; `info` is plain data it fills.
+        let mut params = self
+            .call(|plugin| unsafe {
+                let Some((count, get)) = ext.as_ref().and_then(|ext| ext.count.zip(ext.get_info)) else { return Vec::new() };
+                (0..count(plugin).min(MOST_PARAMS))
+                    .filter_map(|i| {
+                        let mut info: clap_param_info = std::mem::zeroed();
+                        if !get(plugin, i, &mut info) || info.flags & CLAP_PARAM_IS_HIDDEN != 0 {
+                            return None;
+                        }
+                        let name: Vec<u8> = info.name.iter().take_while(|c| **c != 0).map(|c| u8::from_ne_bytes(c.to_ne_bytes())).collect();
+                        let (min, max) = (info.min_value, info.max_value);
+                        if !(min.is_finite() && max.is_finite() && min <= max) {
+                            return None;
+                        }
+                        let param = Param {
+                            id: info.id,
+                            name: String::from_utf8_lossy(&name).into_owned(),
+                            min,
+                            max,
+                            default: if info.default_value.is_finite() { info.default_value.clamp(min, max) } else { min },
+                            stepped: info.flags & CLAP_PARAM_IS_STEPPED != 0,
+                            automatable: info.flags & CLAP_PARAM_IS_AUTOMATABLE != 0 && info.flags & CLAP_PARAM_IS_READONLY == 0,
+                        };
+                        Some((param, info.cookie as usize))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        params.sort_by_key(|(p, _)| p.id);
+        params.dedup_by_key(|(p, _)| p.id);
+        params
     }
 
     /// Channels of its main input and output (stereo for a plugin that does not say). Main thread, inactive.
@@ -686,6 +739,9 @@ pub struct Clap {
     pressures: Vec<clap_event_note_expression>,
     midi: Vec<clap_event_midi>,
     order: Vec<*const clap_event_header>,
+    /// The parameter changes of the next block, and the same as CLAP events.
+    pending: Vec<Change>,
+    values: Vec<clap_event_param_value>,
     /// The sound handed to an effect, and room for channels past the two the render has.
     input: Vec<Vec<f32>>,
     extra: Vec<Vec<f32>>,
@@ -725,7 +781,9 @@ impl Clap {
             notes: Vec::with_capacity(512),
             pressures: Vec::with_capacity(512),
             midi: Vec::with_capacity(512),
-            order: Vec::with_capacity(512),
+            order: Vec::with_capacity(1024),
+            pending: Vec::with_capacity(512),
+            values: Vec::with_capacity(512),
             input: room(ins),
             extra: room(outs.saturating_sub(2)),
             in_ptrs: Vec::with_capacity(ins),
@@ -844,10 +902,41 @@ impl Played for Clap {
                 }
             }
         }
-        // In the order they were handed over, which is the order they sound in.
+        // The parameter changes, on the block's frames, each sent with its cookie.
+        self.values.clear();
+        let last = frames as u32 - 1;
+        for c in self.pending.drain(..) {
+            let Ok(at) = instance.params.binary_search_by_key(&c.id, |(p, _)| p.id) else { continue };
+            let (param, cookie) = &instance.params[at];
+            if !c.value.is_finite() {
+                continue;
+            }
+            self.values.push(clap_event_param_value {
+                header: clap_event_header {
+                    size: size_of::<clap_event_param_value>() as u32,
+                    time: c.at.min(last),
+                    space_id: CLAP_CORE_EVENT_SPACE_ID,
+                    type_: CLAP_EVENT_PARAM_VALUE,
+                    flags: 0,
+                },
+                param_id: c.id,
+                cookie: *cookie as *mut c_void,
+                note_id: -1,
+                port_index: -1,
+                channel: -1,
+                key: -1,
+                value: plain(param, c.value),
+            });
+        }
+        // In the order they were handed over, which is the order they sound in, a parameter
+        // change before the notes of its frame.
         let (mut kept, mut pressed, mut sent) = (self.notes.iter(), self.pressures.iter(), self.midi.iter());
+        let mut values = self.values.iter().peekable();
         self.order.clear();
         for n in notes {
+            while let Some(v) = values.next_if(|v| v.header.time <= n.at) {
+                self.order.push(&raw const v.header);
+            }
             let next = match n.touch {
                 Touch::Key => kept.next().map(|e| &raw const e.header),
                 Touch::Pressure => pressed.next().map(|e| &raw const e.header),
@@ -855,6 +944,7 @@ impl Played for Clap {
             };
             self.order.extend(next);
         }
+        self.order.extend(values.map(|v| &raw const v.header));
         let events_in = clap_input_events { ctx: (&raw mut self.order).cast(), size: Some(events_size), get: Some(events_get) };
 
         // The sound in: the render's two sides, a mono input their mix.
@@ -948,6 +1038,16 @@ impl Played for Clap {
 
     fn latency(&self) -> usize {
         self.instance.as_ref().map_or(0, |instance| instance.latency.load(Ordering::Acquire) as usize)
+    }
+
+    fn params(&self) -> Vec<Param> {
+        self.instance.as_ref().map_or_else(Vec::new, |instance| instance.params.iter().map(|(p, _)| p.clone()).collect())
+    }
+
+    fn automate(&mut self, changes: &[Change]) {
+        self.pending.clear();
+        let room = self.pending.capacity();
+        self.pending.extend(changes.iter().take(room).copied());
     }
 }
 

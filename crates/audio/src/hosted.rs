@@ -69,6 +69,31 @@ impl Default for Transport {
     }
 }
 
+/// One of a hosted plugin's parameters, as the plugin describes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    /// The plugin's id for it, which stays the same across its versions (its place in the list may not).
+    pub id: u32,
+    pub name: String,
+    /// Its range and default, in the plugin's own units.
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    /// It takes whole steps (a switch, a choice), not every value between.
+    pub stepped: bool,
+    /// The plugin lets the host automate it.
+    pub automatable: bool,
+}
+
+/// A change of one of a hosted plugin's parameters, `at` frames into a block: `value` is 0..1
+/// across the parameter's range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Change {
+    pub id: u32,
+    pub at: u32,
+    pub value: f32,
+}
+
 /// One loaded copy of an installed plugin, as the render plays it.
 pub trait Plugin: Send {
     /// One block. An instrument plays `notes` into `l` and `r`, which come in as silence; an
@@ -95,6 +120,15 @@ pub trait Plugin: Send {
     fn handle(&self) -> u64 {
         0
     }
+    /// Its parameters, as it described them when it was set up; those it hides are left out.
+    fn params(&self) -> Vec<Param> {
+        Vec::new()
+    }
+    /// The parameter changes of the next [`Plugin::process`], in frame order; a change past the
+    /// block's end lands on its last frame. They are for that block only, and a later call takes
+    /// the place of an earlier one's. On the audio thread: a copy has room made for a block's
+    /// changes, and leaves out what does not fit.
+    fn automate(&mut self, _changes: &[Change]) {}
 }
 
 pub type Shared = Arc<Mutex<Box<dyn Plugin>>>;

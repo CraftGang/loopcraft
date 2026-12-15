@@ -2,7 +2,7 @@
 //! note's velocity as a level and keeps a gain as its state, and an effect that halves its input
 //! and reports a delay. Each is a component and processor in one, with no controller of its own.
 //! A third is the effect again with its processor apart from its component, to show the order the
-//! two go in.
+//! two go in. The synth's parameters are told by an edit controller of its own.
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -10,14 +10,15 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use loopcraft_audio::hosted::{Note, Plugin as Played, Touch, Transport};
+use loopcraft_audio::hosted::{Change, Note, Param, Plugin as Played, Touch, Transport};
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, BusDirection, BusDirections, BusDirections_, BusInfo, Event, Event_, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait,
-    IComponentVtbl, IEventListTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, IoMode, MediaType, MediaTypes,
-    MediaTypes_, ParamID, ProcessContext, ProcessContext_, ProcessData, ProcessSetup, RoutingInfo, SpeakerArr, SpeakerArrangement,
+    AudioBusBuffers, BusDirection, BusDirections, BusDirections_, BusInfo, Event, Event_, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler,
+    IComponentTrait, IComponentVtbl, IEditController, IEditControllerTrait, IEventListTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges,
+    IParameterChangesTrait, IoMode, MediaType, MediaTypes, MediaTypes_, ParamID, ParamValue, ParameterInfo, ParameterInfo_, ProcessContext, ProcessContext_,
+    ProcessData, ProcessSetup, RoutingInfo, SpeakerArr, SpeakerArrangement, String128, TChar,
 };
 use vst3::Steinberg::{
-    FIDString, FUnknown, FUnknownVtbl, IBStream, IBStreamTrait, IPluginBase, IPluginBaseTrait, IPluginBaseVtbl, IPluginFactory, IPluginFactoryTrait,
+    FIDString, FUnknown, FUnknownVtbl, IBStream, IBStreamTrait, IPlugView, IPluginBase, IPluginBaseTrait, IPluginBaseVtbl, IPluginFactory, IPluginFactoryTrait,
     PClassInfo, PFactoryInfo, TBool, TUID, int32, kInvalidArgument, kNoInterface, kResultFalse, kResultOk, tresult, uint32,
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
@@ -28,10 +29,14 @@ const SYNTH: TUID = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 const HALF: TUID = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 const SPLIT: TUID = [9; 16];
 const LATE: u32 = 64;
+/// The synth's edit controller.
+const CONTROLLER: TUID = [7; 16];
 
 thread_local! {
     /// The process context the last block played on this thread was handed, `None` for none.
     static TOLD: Cell<Option<ProcessContext>> = const { Cell::new(None) };
+    /// The parameter changes the last block played on this thread was handed: id, frame, value.
+    static CHANGED: std::cell::RefCell<Vec<(ParamID, int32, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 struct Stand {
@@ -70,8 +75,14 @@ impl IPluginBaseTrait for Stand {
 }
 
 impl IComponentTrait for Stand {
-    unsafe fn getControllerClassId(&self, _class_id: *mut TUID) -> tresult {
-        kResultFalse
+    unsafe fn getControllerClassId(&self, class_id: *mut TUID) -> tresult {
+        match unsafe { class_id.as_mut() } {
+            Some(class_id) if self.instrument => {
+                *class_id = CONTROLLER;
+                kResultOk
+            }
+            _ => kResultFalse,
+        }
     }
     unsafe fn setIoMode(&self, _mode: IoMode) -> tresult {
         kResultOk
@@ -165,6 +176,23 @@ impl IAudioProcessorTrait for Stand {
                 }
                 return kResultOk;
             }
+            // The parameter changes, each point noted; the gain's are played at their frames.
+            let mut gains = Vec::new();
+            CHANGED.with_borrow_mut(Vec::clear);
+            if let Some(changes) = ComRef::from_raw(data.inputParameterChanges) {
+                for q in 0..changes.getParameterCount() {
+                    let Some(queue) = ComRef::from_raw(changes.getParameterData(q)) else { continue };
+                    for i in 0..queue.getPointCount() {
+                        let (mut at, mut value) = (0, 0.0);
+                        if queue.getPoint(i, &mut at, &mut value) == kResultOk {
+                            CHANGED.with_borrow_mut(|changed| changed.push((queue.getParameterId(), at, value)));
+                            if queue.getParameterId() == GAIN {
+                                gains.push((at, value));
+                            }
+                        }
+                    }
+                }
+            }
             let events = ComRef::from_raw(data.inputEvents);
             let count = events.as_ref().map_or(0, |e| e.getEventCount());
             let mut next = 0;
@@ -184,6 +212,9 @@ impl IAudioProcessorTrait for Stand {
                     }
                     next += 1;
                 }
+                if let Some((_, value)) = gains.iter().rev().find(|(at, _)| *at as usize == i) {
+                    self.gain.set(*value as f32 * 2.0);
+                }
                 let level: f32 = self.held.borrow().iter().map(|(_, v)| v * self.gain.get()).sum();
                 *l.add(i) = level;
                 *r.add(i) = level;
@@ -198,6 +229,89 @@ impl IAudioProcessorTrait for Stand {
 
 /// The stand-in effect's meter, as a parameter it reports.
 const METER: ParamID = 7;
+
+/// The synth's parameters: its gain (0..2), a mode of four steps, and one it hides.
+const GAIN: ParamID = 11;
+const MODE: ParamID = 12;
+const HIDDEN: ParamID = 13;
+
+/// The synth's edit controller: its parameters, and no state or editor of its own.
+struct Controller;
+
+impl Class for Controller {
+    type Interfaces = (IEditController,);
+}
+
+impl IPluginBaseTrait for Controller {
+    unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
+        kResultOk
+    }
+    unsafe fn terminate(&self) -> tresult {
+        kResultOk
+    }
+}
+
+impl IEditControllerTrait for Controller {
+    unsafe fn setComponentState(&self, _state: *mut IBStream) -> tresult {
+        kResultOk
+    }
+    unsafe fn setState(&self, _state: *mut IBStream) -> tresult {
+        kResultOk
+    }
+    unsafe fn getState(&self, _state: *mut IBStream) -> tresult {
+        kResultOk
+    }
+    unsafe fn getParameterCount(&self) -> int32 {
+        3
+    }
+    unsafe fn getParameterInfo(&self, index: int32, info: *mut ParameterInfo) -> tresult {
+        use ParameterInfo_::ParameterFlags_ as flag;
+        let Some(info) = (unsafe { info.as_mut() }) else { return kInvalidArgument };
+        let (id, title, steps, flags) = match index {
+            0 => (GAIN, "Gain", 0, flag::kCanAutomate),
+            1 => (MODE, "Mode", 4, flag::kCanAutomate),
+            2 => (HIDDEN, "Hidden", 0, flag::kIsHidden),
+            _ => return kInvalidArgument,
+        };
+        (info.id, info.stepCount, info.defaultNormalizedValue, info.flags) = (id, steps, 0.25, flags);
+        for (to, from) in info.title.iter_mut().zip(title.encode_utf16().chain([0])) {
+            *to = from as TChar;
+        }
+        kResultOk
+    }
+    unsafe fn getParamStringByValue(&self, _id: ParamID, _value: ParamValue, _string: *mut String128) -> tresult {
+        kResultFalse
+    }
+    unsafe fn getParamValueByString(&self, _id: ParamID, _string: *mut TChar, _value: *mut ParamValue) -> tresult {
+        kResultFalse
+    }
+    unsafe fn normalizedParamToPlain(&self, id: ParamID, value: ParamValue) -> ParamValue {
+        match id {
+            GAIN => value * 2.0,
+            MODE => (value * 4.0).round(),
+            _ => value,
+        }
+    }
+    unsafe fn plainParamToNormalized(&self, id: ParamID, value: ParamValue) -> ParamValue {
+        match id {
+            GAIN => value / 2.0,
+            MODE => value / 4.0,
+            _ => value,
+        }
+    }
+    unsafe fn getParamNormalized(&self, _id: ParamID) -> ParamValue {
+        0.25
+    }
+    unsafe fn setParamNormalized(&self, _id: ParamID, _value: ParamValue) -> tresult {
+        kResultOk
+    }
+    unsafe fn setComponentHandler(&self, _handler: *mut IComponentHandler) -> tresult {
+        kResultOk
+    }
+    unsafe fn createView(&self, _name: FIDString) -> *mut IPlugView {
+        std::ptr::null_mut()
+    }
+}
 
 /// Reports `level` for [`METER`] at frame `at` into a block's output changes, as a plugin does:
 /// the list starts empty, a second ask for the same parameter finds its queue again, and the
@@ -364,6 +478,14 @@ impl IPluginFactoryTrait for Factory {
     unsafe fn createInstance(&self, cid: FIDString, iid: FIDString, obj: *mut *mut c_void) -> tresult {
         let wanted = unsafe { std::slice::from_raw_parts(cid.cast::<u8>(), 16) };
         let iid = unsafe { std::slice::from_raw_parts(iid.cast::<u8>(), 16) };
+        if wanted == CONTROLLER.map(byte) {
+            if iid != IEditController::IID {
+                return kResultFalse;
+            }
+            let made = ComWrapper::new(Controller).to_com_ptr::<IEditController>().map(|p| p.into_raw().cast());
+            unsafe { *obj = made.unwrap_or(std::ptr::null_mut()) };
+            return if made.is_some() { kResultOk } else { kResultFalse };
+        }
         if wanted == SPLIT.map(byte) {
             if iid != IComponent::IID {
                 return kResultFalse;
@@ -484,4 +606,28 @@ fn a_plugin_is_told_where_the_song_is() {
     let Some(told) = TOLD.with(Cell::get) else { panic!("a process context is handed over") };
     assert_eq!(told.state, known, "not playing");
     assert_eq!((told.tempo, told.projectTimeMusic, told.projectTimeSamples, told.timeSigNumerator, told.timeSigDenominator), (120.0, 0.0, 0, 1, 1));
+}
+
+#[test]
+fn a_plugin_lists_the_parameters_its_controller_tells() {
+    let _module = module();
+    let synth = copy(&SYNTH, &[]);
+    let param = |id, name: &str, max, default, stepped| Param { id, name: name.into(), min: 0.0, max, default, stepped, automatable: true };
+    assert_eq!(synth.params(), vec![param(GAIN, "Gain", 2.0, 0.5, false), param(MODE, "Mode", 4.0, 1.0, true)]);
+    assert!(copy(&HALF, &[]).params().is_empty(), "a plugin with no controller has none");
+}
+
+#[test]
+fn a_parameter_change_reaches_the_processor_at_its_frame_and_only_in_its_block() {
+    let _module = module();
+    let mut synth = copy(&SYNTH, &[]);
+    let note = [Note { at: 0, key: 60, vel: 1.0, touch: Touch::Key }];
+    // The gain to its top at frame 10; the mode one past the block's end lands on its last frame.
+    synth.automate(&[Change { id: GAIN, at: 10, value: 1.0 }, Change { id: MODE, at: 40, value: 0.5 }]);
+    let (mut l, mut r) = (vec![0.0; 32], vec![0.0; 32]);
+    synth.process(&note, &Transport::default(), &mut l, &mut r);
+    assert_eq!((l[9], l[10]), (0.5, 2.0), "the gain changed at its frame");
+    assert_eq!(CHANGED.with_borrow(Clone::clone), vec![(GAIN, 10, 1.0), (MODE, 31, 0.5)]);
+    synth.process(&[], &Transport::default(), &mut l, &mut r);
+    assert!(CHANGED.with_borrow(Vec::is_empty), "a change is for its block only");
 }

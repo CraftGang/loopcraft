@@ -17,13 +17,13 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use loopcraft_audio::hosted::{Note, Plugin as Played, Saver, Touch, Transport};
+use loopcraft_audio::hosted::{Change, Note, Param, Plugin as Played, Saver, Touch, Transport};
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, Chord, Event, Event_, Event__type0, FrameRate, IAudioProcessor, IAudioProcessorTrait,
     IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait,
     IEventList, IEventListTrait, IHostApplication, IHostApplicationTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait,
-    MediaTypes_, NoteOffEvent, NoteOnEvent, ParamID, ParamValue, PolyPressureEvent, ProcessContext, ProcessContext_, ProcessData, ProcessModes_, ProcessSetup,
-    SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_, ViewType,
+    MediaTypes_, NoteOffEvent, NoteOnEvent, ParamID, ParamValue, ParameterInfo, ParameterInfo_, PolyPressureEvent, ProcessContext, ProcessContext_,
+    ProcessData, ProcessModes_, ProcessSetup, SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_, ViewType,
 };
 use vst3::Steinberg::{
     FUnknown, IBStream, IBStream_, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
@@ -467,6 +467,21 @@ impl Queue {
         self.id.set(id);
         self.points.borrow_mut().clear();
     }
+
+    /// Adds the point (`offset`, `value`), kept in frame order: one at a frame already held takes
+    /// its place. Its index; `None` once the queue is full.
+    fn put(&self, offset: int32, value: ParamValue) -> Option<usize> {
+        let mut points = self.points.borrow_mut();
+        let at = points.partition_point(|(o, _)| *o < offset);
+        if let Some(point) = points.get_mut(at).filter(|(o, _)| *o == offset) {
+            point.1 = value;
+        } else if points.len() < MAX_POINTS {
+            points.insert(at, (offset, value));
+        } else {
+            return None;
+        }
+        Some(at)
+    }
 }
 
 impl IParamValueQueueTrait for Queue {
@@ -491,16 +506,7 @@ impl IParamValueQueueTrait for Queue {
     }
 
     unsafe fn addPoint(&self, offset: int32, value: ParamValue, index: *mut int32) -> tresult {
-        let mut points = self.points.borrow_mut();
-        // Kept in frame order; one at a frame already held takes its place.
-        let at = points.partition_point(|(o, _)| *o < offset);
-        if let Some(point) = points.get_mut(at).filter(|(o, _)| *o == offset) {
-            point.1 = value;
-        } else if points.len() < MAX_POINTS {
-            points.insert(at, (offset, value));
-        } else {
-            return kResultFalse;
-        }
+        let Some(at) = self.put(offset, value) else { return kResultFalse };
         // SAFETY: where the plugin wants the point's index, if anywhere.
         if let Some(index) = unsafe { index.as_mut() } {
             *index = at as int32;
@@ -626,7 +632,12 @@ pub struct Instance {
     crashed: AtomicU32,
     latency: AtomicU32,
     editor: Mutex<Option<Editor>>,
+    /// Its parameters as its controller described them once set up, by id.
+    params: Vec<Param>,
 }
+
+/// The most parameters read of one plugin.
+const MOST_PARAMS: i32 = 1 << 16;
 
 // SAFETY: VST3 has a copy called from the main thread and the audio thread; which call is made on
 // which is kept to here (main thread through `main_thread`, audio through `Vst3`).
@@ -702,6 +713,7 @@ impl Instance {
             crashed: AtomicU32::new(0),
             latency: AtomicU32::new(0),
             editor: Mutex::new(None),
+            params: Vec::new(),
         };
         made.connect();
         if let Some(controller) = made.controller.clone() {
@@ -715,7 +727,45 @@ impl Instance {
             made.sync_controller();
         }
         made.set_up(rate, max_block, instrument)?;
+        made.params = made.read_params();
         Ok(made)
+    }
+
+    /// Its parameters, as its controller describes them: those it hides left out, in order of
+    /// id, their range and default in its own units. None without a controller. Main thread.
+    fn read_params(&self) -> Vec<Param> {
+        let Some(controller) = self.controller.clone() else { return Vec::new() };
+        use ParameterInfo_::ParameterFlags_ as flag;
+        // SAFETY: the controller's own answers, into plain structs it fills.
+        let mut params = self
+            .call(|| unsafe {
+                (0..controller.getParameterCount().clamp(0, MOST_PARAMS))
+                    .filter_map(|i| {
+                        let mut info: ParameterInfo = std::mem::zeroed();
+                        if controller.getParameterInfo(i, &mut info) != kResultOk || info.flags & flag::kIsHidden != 0 {
+                            return None;
+                        }
+                        let title: Vec<u16> = info.title.iter().take_while(|c| **c != 0).map(|c| u16::from_ne_bytes(c.to_ne_bytes())).collect();
+                        let plain = |normal: f64| controller.normalizedParamToPlain(info.id, normal.clamp(0.0, 1.0));
+                        let (min, max) = (plain(0.0), plain(1.0));
+                        let (min, max) = if min.is_finite() && max.is_finite() { (min.min(max), max.max(min)) } else { (0.0, 1.0) };
+                        let default = plain(info.defaultNormalizedValue);
+                        Some(Param {
+                            id: info.id,
+                            name: String::from_utf16_lossy(&title),
+                            min,
+                            max,
+                            default: if default.is_finite() { default.clamp(min, max) } else { min },
+                            stepped: info.stepCount > 0,
+                            automatable: info.flags & flag::kCanAutomate != 0 && info.flags & flag::kIsReadOnly == 0,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        params.sort_by_key(|p| p.id);
+        params.dedup_by_key(|p| p.id);
+        params
     }
 
     /// Calls into the plugin under the guard; once it crashed, never again.
@@ -976,6 +1026,8 @@ pub struct Vst3 {
     changes: ComWrapper<Changes>,
     /// The parameter changes it reports in a block.
     reported: ComWrapper<Changes>,
+    /// The parameter changes of the next block.
+    pending: Vec<Change>,
     /// The sound handed to an effect, and room for output channels past the render's two.
     input: Vec<Vec<f32>>,
     extra: Vec<Vec<f32>>,
@@ -1015,6 +1067,7 @@ impl Vst3 {
             events: ComWrapper::new(Events { list: RefCell::new(Vec::with_capacity(512)) }),
             changes: Changes::new(),
             reported: Changes::new(),
+            pending: Vec::with_capacity(MAX_EDITS),
             input: room(ins),
             extra: room(outs.saturating_sub(2)),
             in_ptrs: Vec::with_capacity(ins),
@@ -1106,8 +1159,18 @@ impl Played for Vst3 {
         if let Ok(mut edits) = instance.edits.try_lock() {
             for (id, value) in edits.drain(..) {
                 if let Some(queue) = self.changes.queue(id).and_then(|at| self.changes.queues.get(at)) {
-                    queue.points.borrow_mut().push((0, value));
+                    queue.put(0, value);
                 }
+            }
+        }
+        // The automation's, on the block's frames.
+        let last = frames as int32 - 1;
+        for c in self.pending.drain(..) {
+            if !c.value.is_finite() {
+                continue;
+            }
+            if let Some(queue) = self.changes.queue(c.id).and_then(|at| self.changes.queues.get(at)) {
+                queue.put(int32::try_from(c.at).unwrap_or(int32::MAX).min(last), f64::from(c.value.clamp(0.0, 1.0)));
             }
         }
         // Room for the changes it reports (its meters, say), which are not read yet.
@@ -1211,6 +1274,16 @@ impl Played for Vst3 {
 
     fn latency(&self) -> usize {
         self.instance.as_ref().map_or(0, |instance| instance.latency.load(Ordering::Acquire) as usize)
+    }
+
+    fn params(&self) -> Vec<Param> {
+        self.instance.as_ref().map_or_else(Vec::new, |instance| instance.params.clone())
+    }
+
+    fn automate(&mut self, changes: &[Change]) {
+        self.pending.clear();
+        let room = self.pending.capacity();
+        self.pending.extend(changes.iter().take(room).copied());
     }
 }
 
