@@ -179,7 +179,8 @@ A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.
 |---|---|---|
 | Format | WAV, FLAC, MP3, MIDI | WAV and FLAC hold the sound exactly; MP3 is a small copy; MIDI holds the notes |
 | Range | Full song, Pattern, Loop region | The loop region must be set in the playlist first |
-| Files | One file, Mixer tracks, Channels, Playlist tracks | With tracks or channels you choose a folder and get one numbered file each: `01 Kick.wav`, `02 Clap.wav`… Playlist tracks (not for a pattern) gives each playlist track that plays a file of only its clips, from the start of the range, so the files line up when placed at the same point; automation clips go on working in every file |
+| Files | One file, Mixer tracks, Channels, Playlist tracks | Split exports write numbered files in a folder. Mixer tracks contain each audible insert after its effects, pan and fader, including returns fed by sends. Channels render one channel at a time. Playlist tracks (song or loop) render each track’s clips from the start of the range, with automation from every lane |
+| Include master | on, off | With Mixer tracks, also write the full mix (normally `00 Master.wav`). Master effects applies to that file alone in this mode |
 | Sample rate | 44.1, 48, 88.2, 96 kHz | MP3: 44.1 or 48 kHz |
 | Bit depth | 16 bit, 24 bit, 32 bit float | FLAC: 16 or 24. MP3 shows **Bitrate** instead: 128, 160, 192, 256 or 320 kbit/s |
 | Dither | on, off | A trace of noise that hides the rounding to 16 bits |
