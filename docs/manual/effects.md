@@ -247,7 +247,8 @@ CLAP and VST3 effects installed on your computer load into mixer slots like the 
 is told the song's tempo, time signature and position and whether it is playing, so a synced delay,
 an LFO or a volume ducker keeps time with the song: change the tempo, or let a tempo automation clip
 change it, and its beat follows. While the transport is stopped or counting in, it is told the song
-stands still.
+stands still. While song playback loops over a loop region, it is told the region too, so a looper,
+a sequencer or an arpeggiator can go round with it.
 
 ## Known limits
 
