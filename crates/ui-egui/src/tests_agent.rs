@@ -1201,23 +1201,57 @@ fn the_keys_leave_the_held_modifiers_alone() {
 }
 
 /// The keys go to the editor the pointer was over when the gesture came, whatever the pointer
-/// does next: a cut over the playlist cuts its selected clip.
+/// does next, in the same batch or the one after: a cut over the playlist cuts its selected clip
+/// and leaves the piano roll's notes alone.
 #[test]
 fn a_cut_goes_to_the_editor_it_came_over() {
     use egui::{Event, Key, Modifiers};
-    let mut session = bare();
-    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: true, piano_roll: false, ..session.view };
-    let mut rig = Rig::windows(session, PACE, |app| app);
-    rig.run("channel.step", json!({"channel": 0, "step": 0}));
-    rig.run("playlist.addClip", json!({"start": 0}));
-    rig.h.state_mut().playlist.selected = vec![0];
-    let over = rig.rect("playlist.clip0").center();
-    native(&mut rig, vec![Event::PointerMoved(over)]);
+    for same_batch in [true, false] {
+        let mut session = bare();
+        session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: true, piano_roll: false, ..session.view };
+        let mut rig = Rig::windows(session, PACE, |app| app);
+        rig.run("channel.step", json!({"channel": 0, "step": 0}));
+        rig.run("note.add", json!({"start": 0, "len": 48, "key": 60}));
+        rig.run("playlist.addClip", json!({"start": 0}));
+        rig.h.state_mut().playlist.selected = vec![0];
+        let over = rig.rect("playlist.clip0").center();
+        native(&mut rig, vec![Event::PointerMoved(over)]);
+        let (cmd, away) = (Modifiers::COMMAND, Event::PointerMoved(egui::pos2(2.0, 2.0)));
+        let notes = rig.app().session.project.patterns[0].notes.clone();
+        rig.h.input_mut().events.extend([Event::ModifiersChanged(cmd), Event::Cut, released(Key::X, cmd)]);
+        if same_batch {
+            rig.h.input_mut().events.push(away.clone());
+        }
+        rig.frames(1);
+        native(&mut rig, vec![away, Event::ModifiersChanged(Modifiers::NONE)]);
+        let project = &rig.app().session.project;
+        assert!(project.clips.is_empty(), "the selected clip was cut (moved in the same batch: {same_batch})");
+        assert_eq!(project.patterns[0].notes, notes, "the notes stay");
+    }
+}
+
+/// A Rename… field that opens as the mouse button comes up takes a paste that comes with the
+/// release; no notes are pasted into the pattern.
+#[test]
+fn a_paste_with_the_release_that_opens_a_field_goes_to_it() {
+    use egui::{Event, Key, Modifiers, PointerButton};
+    let mut rig = clipboard_rig();
+    let count = |rig: &Rig| notes(rig).len();
     let cmd = Modifiers::COMMAND;
-    rig.h.input_mut().events.extend([Event::ModifiersChanged(cmd), Event::Cut, released(Key::X, cmd)]);
+    native(&mut rig, vec![Event::ModifiersChanged(cmd), Event::Copy, released(Key::C, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
+    rig.click("pattern.picker");
+    let line = rig.rect("pattern.picker.0").center();
+    rig.click_at(line, json!({"button": "secondary"}));
+    let rename = rig.rect("pattern.picker.menu.rename").center();
+    let button = |pressed| Event::PointerButton { pos: rename, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    // Pressed in one frame; let go of, with the paste, in the next.
+    rig.h.input_mut().events.extend([Event::PointerMoved(rename), button(true)]);
     rig.frames(1);
-    native(&mut rig, vec![Event::PointerMoved(egui::pos2(2.0, 2.0)), Event::ModifiersChanged(Modifiers::NONE)]);
-    assert!(rig.app().session.project.clips.is_empty(), "the selected clip was cut");
+    native(
+        &mut rig,
+        vec![button(false), Event::ModifiersChanged(cmd), Event::Paste("Hook".into()), released(Key::V, cmd), Event::ModifiersChanged(Modifiers::NONE)],
+    );
+    assert_eq!((count(&rig), rig.app().prompt.as_ref().map(|p| p.text.as_str())), (2, Some("Hook")));
 }
 
 /// Only a copy or cut that took something leaves text on the system clipboard: one of an empty

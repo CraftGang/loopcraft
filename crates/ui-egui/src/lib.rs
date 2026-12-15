@@ -961,23 +961,36 @@ impl LoopcraftApp {
 
     /// Synthetic input queued by the control channel (the headless harness feeds it itself).
     /// Before egui sees a batch of input: the window system's copy, cut and paste stand for
-    /// their keys ([`clipboard_keys`]), which go in with the batch, so that they reach the editor
-    /// the pointer is over as they came. Not while a text field has the keyboard (it takes them)
-    /// or a shortcut is being set in the settings (it waits for keys of its own and turns these
-    /// away). A batch that may move the keyboard (a click, Tab) leaves the decision to the end of
-    /// the frame ([`Self::clipboard_after_frame`]).
+    /// their keys ([`clipboard_keys`]), which go in with the batch. Not while a text field has the
+    /// keyboard (it takes them) or a shortcut is being set in the settings (it waits for keys of
+    /// its own and turns these away).
+    ///
+    /// The keys go where the pointer was when the gesture came: pointer input after the last of
+    /// them waits for the next frame. A batch where a click (a press or a release, which opens a
+    /// menu's Rename… field) or Tab comes before them may move the keyboard into a field, and
+    /// leaves the decision to the end of the frame ([`Self::clipboard_after_frame`]).
     pub fn clipboard_input(&mut self, ctx: &egui::Context, events: &mut Vec<egui::Event>) {
-        events.extend(std::mem::take(&mut self.clipboard_input));
+        use egui::Event;
+        let mut batch = std::mem::take(&mut self.clipboard_input);
+        batch.append(events);
+        *events = batch;
         if ctx.text_edit_focused() || self.settings.capture.is_some() {
             return;
         }
         let keys = clipboard_keys(events, self.clipboard_held);
+        let Some(last) = events.iter().rposition(|e| matches!(e, Event::Copy | Event::Cut | Event::Paste(_))) else { return };
         if keys.is_empty() {
             return;
         }
-        let moves =
-            |e: &egui::Event| matches!(e, egui::Event::PointerButton { pressed: true, .. } | egui::Event::Key { key: egui::Key::Tab, pressed: true, .. });
-        if events.iter().any(moves) {
+        let pointer = |e: &Event| control::is_pointer(e) || matches!(e, Event::PointerGone);
+        let (mut kept, mut later) = (Vec::with_capacity(events.len()), Vec::new());
+        for (n, event) in events.drain(..).enumerate() {
+            if n > last && pointer(&event) { later.push(event) } else { kept.push(event) }
+        }
+        *events = kept;
+        self.clipboard_input = later;
+        let moves = |e: &Event| matches!(e, Event::PointerButton { .. } | Event::Key { key: egui::Key::Tab, pressed: true, .. });
+        if events[..=last].iter().any(moves) {
             self.clipboard_deferred = keys;
         } else {
             events.extend(keys);
@@ -998,8 +1011,10 @@ impl LoopcraftApp {
             return;
         }
         let clipboard = |e: &egui::Event| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_));
-        let next = if ctx.text_edit_focused() { ctx.input(|i| i.events.iter().filter(|e| clipboard(e)).cloned().collect()) } else { keys };
-        self.clipboard_input.extend(next);
+        let mut next = if ctx.text_edit_focused() { ctx.input(|i| i.events.iter().filter(|e| clipboard(e)).cloned().collect()) } else { keys };
+        // Ahead of the pointer input that came after them.
+        next.append(&mut self.clipboard_input);
+        self.clipboard_input = next;
         ctx.request_repaint();
     }
 
