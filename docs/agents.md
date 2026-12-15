@@ -47,8 +47,11 @@ loopcraft-cli render beat.loopproj -o beat.mp3 --kbps 320
 loopcraft-cli render beat.loopproj --stems stems/ --rate 48000
 ```
 
-`render` takes the options of the export commands (`file.export`, `file.exportFlac`,
-`file.exportMp3`, `file.exportOgg`, `file.exportStems`), which share one set of parameters: `format` (wav, flac, mp3,
+`render` picks its format by the extension of `-o`: `.flac` a FLAC file, `.mp3` an MP3 file, and
+anything else (`.ogg` and `.mid` too) a WAV file; stems are WAV files. An Ogg Vorbis or MIDI file
+comes from its export command (`file.exportOgg`, `file.exportMidi`), from a script or an agent.
+The export commands (`file.export`, `file.exportFlac`, `file.exportMp3`, `file.exportOgg`,
+`file.exportStems`) share one set of parameters (`render`'s flags set some of them): `format` (wav, flac, mp3,
 ogg, midi), `mode` (song, pattern, or loop for the loop region), `sample_rate`, `bits`, `bitrate` (of an
 MP3 file, in kbit/s: 128, 160, 192, 256, 320; at 32000, 44100 or 48000 Hz; of an Ogg Vorbis file, about 64 to 500, desktop only), `dither`, `tail_mode` (cut, leave,
 wrap) and `tail` seconds, `normalize` (peak in dBFS), `split` (single, tracks, channels, or lanes for a file per playlist track; `path` is
