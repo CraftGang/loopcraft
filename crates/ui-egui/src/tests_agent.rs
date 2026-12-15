@@ -1084,8 +1084,8 @@ fn released(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
 }
 
 /// Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS) arrive from the window system as copy, cut and
-/// paste, the presses lost, and a Ctrl+V with no text on the system clipboard as its letting go
-/// alone: out of a text field they all still copy, paste and cut the piano roll's notes.
+/// paste, the presses lost: out of a text field they still copy, paste and cut the piano roll's
+/// notes, and a key let go of on its own stands for nothing.
 #[test]
 fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
     use egui::{Event, Key, Modifiers};
@@ -1095,11 +1095,11 @@ fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
     native(&mut rig, vec![Event::ModifiersChanged(cmd), Event::Copy, released(Key::C, cmd)]);
     native(&mut rig, vec![Event::Paste(crate::CLIPBOARD_TEXT.into()), released(Key::V, cmd)]);
     assert_eq!(count(&rig), 4, "the copied notes were pasted");
-    // Another app put an image on the clipboard: egui-winit drops the press, the letting go comes.
-    native(&mut rig, vec![released(Key::V, cmd)]);
-    assert_eq!(count(&rig), 6, "pasted again with no text on the system clipboard");
+    // The letting go of a key alone is no paste: X pressed before Ctrl, let go with Ctrl held.
+    native(&mut rig, vec![released(Key::V, cmd), released(Key::X, cmd)]);
+    assert_eq!(count(&rig), 4, "a key let go of stands for nothing");
     native(&mut rig, vec![Event::Cut, released(Key::X, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
-    assert_eq!(count(&rig), 4, "the pasted notes, selected, were cut");
+    assert_eq!(count(&rig), 2, "the pasted notes, selected, were cut");
     assert_eq!(rig.h.ctx.input(|i| i.modifiers), Modifiers::NONE);
 }
 
@@ -1155,22 +1155,20 @@ fn a_paste_a_text_field_takes_is_not_the_pattern_s() {
 
 /// Which keys a copy, cut or paste stands for: each with what was held when it came, Shift and
 /// all with Ctrl (Cmd), plain Ctrl without (Shift+Insert on Windows is a paste, not the
-/// playlist's Ctrl+Shift+V); a letting go of V with Ctrl held that no paste came before stands for
-/// a dropped press, and ours (no physical key) for nothing.
+/// playlist's Ctrl+Shift+V); none for one whose press came too (a browser sends both).
 #[test]
 fn clipboard_events_stand_for_their_keys() {
     use egui::{Event, Key, Modifiers};
     let (cmd, shift) = (Modifiers::COMMAND, Modifiers::SHIFT);
-    let pressed = |events: &[Event]| -> Vec<(Key, Modifiers)> {
-        events
-            .iter()
+    let keys = |events: Vec<Event>, held: Modifiers| -> Vec<(Key, Modifiers)> {
+        let keys = crate::clipboard_keys(&events, held);
+        keys.iter()
             .filter_map(|e| match e {
                 Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
                 _ => None,
             })
             .collect()
     };
-    let keys = |events: Vec<Event>, held: Modifiers| pressed(&crate::clipboard_keys(&events, held, &mut [false; 3]).0);
     let paste = || Event::Paste("x".into());
     // Shift pressed after the paste, or let go of before it, in the same batch.
     assert_eq!(keys(vec![Event::ModifiersChanged(cmd), paste(), Event::ModifiersChanged(cmd | shift)], Modifiers::NONE), [(Key::V, cmd)]);
@@ -1179,34 +1177,47 @@ fn clipboard_events_stand_for_their_keys() {
     assert_eq!(keys(vec![paste()], cmd | shift), [(Key::V, cmd | shift)]);
     assert_eq!(keys(vec![Event::ModifiersChanged(shift), paste()], Modifiers::NONE), [(Key::V, cmd)]);
     assert_eq!(keys(vec![Event::Cut], shift), [(Key::X, cmd)]);
-    // The letting go: of a paste that came, nothing more; of one that was dropped, the press.
-    let mut pending = [false; 3];
-    let (first, _) = crate::clipboard_keys(&[paste()], cmd, &mut pending);
-    assert!(pending[2] && pressed(&first) == [(Key::V, cmd)]);
-    assert!(crate::clipboard_keys(&[released(Key::V, cmd)], cmd, &mut pending).0.is_empty() && !pending[2]);
-    assert_eq!(pressed(&crate::clipboard_keys(&[released(Key::V, cmd)], cmd, &mut pending).0), [(Key::V, cmd)]);
-    let ours = Event::Key { key: Key::V, physical_key: None, pressed: false, repeat: false, modifiers: cmd };
-    assert!(crate::clipboard_keys(&[ours], cmd, &mut pending).0.is_empty());
-    assert!(keys(vec![released(Key::V, Modifiers::NONE), Event::Text("c".into())], Modifiers::NONE).is_empty());
+    // A browser's paste comes with its press, which the shortcuts already see.
+    let press = Event::Key { key: Key::V, physical_key: Some(Key::V), pressed: true, repeat: false, modifiers: cmd };
+    assert!(keys(vec![press, paste()], cmd).is_empty());
+    assert!(keys(vec![released(Key::V, cmd), Event::Text("c".into())], cmd).is_empty());
 }
 
-/// Replaying a key leaves what the user holds as it is: Ctrl+Shift held, V tapped twice with a
-/// frame between and no change of modifiers, is Ctrl+Shift+V both times.
+/// The keys go in with the batch and leave what the user holds as it is: Ctrl+Shift held, V
+/// tapped twice with a frame between and no change of modifiers, is Ctrl+Shift+V both times.
 #[test]
-fn a_replayed_key_leaves_the_held_modifiers_alone() {
+fn the_keys_leave_the_held_modifiers_alone() {
     use egui::{Event, Key, Modifiers};
     let mut rig = clipboard_rig();
     let held = Modifiers::COMMAND | Modifiers::SHIFT;
     native(&mut rig, vec![Event::ModifiersChanged(held), Event::Paste("x".into()), released(Key::V, held)]);
-    assert_eq!(rig.h.ctx.input(|i| i.modifiers), held, "still held after the replay");
-    rig.frames(1);
-    rig.h.input_mut().events.extend([Event::Paste("x".into()), released(Key::V, held)]);
-    rig.h.step();
-    let keys = rig.h.state_mut().take_clipboard_input();
+    assert_eq!(rig.h.ctx.input(|i| i.modifiers), held, "still held after the keys");
+    let ctx = rig.h.ctx.clone();
+    let mut batch = vec![Event::Paste("x".into())];
+    rig.h.state_mut().clipboard_input(&ctx, &mut batch);
     let modifiers: Vec<Modifiers> =
-        keys.iter().filter_map(|e| if let Event::Key { pressed: true, modifiers, .. } = e { Some(*modifiers) } else { None }).collect();
+        batch.iter().filter_map(|e| if let Event::Key { pressed: true, modifiers, .. } = e { Some(*modifiers) } else { None }).collect();
     assert_eq!(modifiers, [held]);
-    assert_eq!(rig.h.ctx.input(|i| i.modifiers), held);
+}
+
+/// The keys go to the editor the pointer was over when the gesture came, whatever the pointer
+/// does next: a cut over the playlist cuts its selected clip.
+#[test]
+fn a_cut_goes_to_the_editor_it_came_over() {
+    use egui::{Event, Key, Modifiers};
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: true, piano_roll: false, ..session.view };
+    let mut rig = Rig::windows(session, PACE, |app| app);
+    rig.run("channel.step", json!({"channel": 0, "step": 0}));
+    rig.run("playlist.addClip", json!({"start": 0}));
+    rig.h.state_mut().playlist.selected = vec![0];
+    let over = rig.rect("playlist.clip0").center();
+    native(&mut rig, vec![Event::PointerMoved(over)]);
+    let cmd = Modifiers::COMMAND;
+    rig.h.input_mut().events.extend([Event::ModifiersChanged(cmd), Event::Cut, released(Key::X, cmd)]);
+    rig.frames(1);
+    native(&mut rig, vec![Event::PointerMoved(egui::pos2(2.0, 2.0)), Event::ModifiersChanged(Modifiers::NONE)]);
+    assert!(rig.app().session.project.clips.is_empty(), "the selected clip was cut");
 }
 
 /// Only a copy or cut that took something leaves text on the system clipboard: one of an empty

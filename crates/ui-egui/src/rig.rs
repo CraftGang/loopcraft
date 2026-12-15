@@ -70,9 +70,12 @@ impl Rig {
     /// in together: handed to the harness one by one, each would get a frame of its own.
     pub fn frames(&mut self, n: usize) {
         for _ in 0..n {
-            let mut events = self.h.state_mut().take_clipboard_input();
+            // The batch as `raw_input_hook` hands it on: the clipboard's keys with it, then the synthetic input.
+            let ctx = self.h.ctx.clone();
+            let mut events = std::mem::take(&mut self.h.input_mut().events);
+            self.h.state_mut().clipboard_input(&ctx, &mut events);
             events.extend(self.h.state_mut().take_synthetic_input());
-            self.h.input_mut().events.extend(events);
+            self.h.input_mut().events = events;
             self.h.step();
         }
     }
