@@ -161,7 +161,9 @@ pub enum Menu {
 struct Entry {
     id: Id,
     layer: LayerId,
-    /// Its top left corner: the entries of a menu are walked as they are read, not as they were registered.
+    /// Its top left corner: the entries of a menu are walked as they are read, not as they were
+    /// registered. One in a scroll area stands at the area's corner instead, so that scrolling
+    /// does not move it among the others; the stable sort keeps those in the order they were laid out.
     at: egui::Pos2,
     kind: Menu,
     letter: Option<char>,
@@ -267,7 +269,7 @@ pub struct Focus {
 }
 
 fn popup() -> Id {
-    Id::new("focus.popup")
+    Id::unique("focus.popup")
 }
 
 /// What the events of a frame ask of a slider: the keys of the one that has the keyboard, or a
@@ -590,8 +592,13 @@ impl Focus {
 
     /// An entry of the menu bar or of an open menu was laid out as `resp`, lettered `label`.
     pub fn entry(&mut self, resp: &Response, label: &str, kind: Menu) {
+        self.entry_at(resp, label, kind, resp.rect.min);
+    }
+
+    /// [`Self::entry`] for an entry read at `at` rather than where it is drawn (see [`Entry::at`]).
+    pub fn entry_at(&mut self, resp: &Response, label: &str, kind: Menu, at: egui::Pos2) {
         let letter = label.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_ascii_uppercase());
-        self.entries.push(Entry { id: resp.id, layer: resp.layer_id, at: resp.rect.min, kind, letter, enabled: resp.enabled() });
+        self.entries.push(Entry { id: resp.id, layer: resp.layer_id, at, kind, letter, enabled: resp.enabled() });
     }
 
     /// Opens the menu of the bar's title `title` with the keyboard on its first entry, closing
@@ -675,9 +682,13 @@ impl Focus {
             }
             // (An arrow with nowhere to go stays in the menu: it is not egui's to go wandering with.)
             (_, Key::ArrowRight) => step(&bars, open, 1).into_iter().for_each(|next| self.open_bar(ctx, next)),
+            // The submenu closes, and the keyboard is back on its entry. (Not by pressing the entry:
+            // egui takes a press of the entry the keyboard is on for going into the submenu.)
             (_, Key::ArrowLeft | Key::Escape) if parent.is_some() => {
                 focus(parent);
-                parent.into_iter().for_each(press);
+                if let Some(parent) = parent {
+                    egui::containers::menu::MenuState::from_id(ctx, parent.layer.id, |state| state.open_item = None);
+                }
             }
             (_, Key::ArrowLeft) => step(&bars, open, -1).into_iter().for_each(|before| self.open_bar(ctx, before)),
             // A letter goes to the next entry that begins with it, and is no shortcut and no note
@@ -1244,6 +1255,111 @@ mod tests {
     }
 
     #[test]
+    fn the_keyboard_brings_an_installed_instrument_out_of_sight_into_it() {
+        crate::pickers::tests::installed();
+        let mut rig = rig();
+        let none = Modifiers::NONE;
+        press(&mut rig, none, Key::F10);
+        while at(&rig) != "menu.add" {
+            press(&mut rig, none, Key::ArrowRight);
+        }
+        press(&mut rig, none, Key::ArrowDown);
+        // End goes to the last installed instrument, far down a list that scrolls: it is brought
+        // into sight, and Enter adds it.
+        press(&mut rig, none, Key::End);
+        assert_eq!(at(&rig), "menu.add.installed.59");
+        let app = rig.app();
+        let shown = app.last_widgets.iter().rposition(|(id, _)| id == "menu.add.installed.59").is_some_and(|n| !app.last_clipped.contains(&n));
+        assert!(shown, "the entry the keyboard is on is in sight");
+        // Scrolled, the list keeps its place: Home is the menu's first entry, Up from the first
+        // installed instrument the last built-in one, Down from the last built-in one back to it.
+        press(&mut rig, none, Key::Home);
+        let first = at(&rig);
+        assert!(!first.starts_with("menu.add.installed"), "{first}");
+        press(&mut rig, none, Key::End);
+        for _ in 0..59 {
+            press(&mut rig, none, Key::ArrowUp);
+        }
+        assert_eq!(at(&rig), "menu.add.installed.0");
+        press(&mut rig, none, Key::ArrowUp);
+        let built_in = at(&rig);
+        assert!(!built_in.starts_with("menu.add.installed") && built_in != first, "{built_in}");
+        press(&mut rig, none, Key::ArrowDown);
+        assert_eq!(at(&rig), "menu.add.installed.0");
+        press(&mut rig, none, Key::End);
+        let channels = rig.app().session.project.channels.len();
+        press(&mut rig, none, Key::Enter);
+        let project = &rig.app().session.project;
+        assert_eq!((project.channels.len(), project.channels.last().map(|c| c.plugin.name())), (channels + 1, Some("Pad 59")));
+    }
+
+    /// A 1024 × 600 window at 200 %: the built-in instruments alone are taller than the window,
+    /// and both Add menus still reach the last installed instrument, by pointer and by keys.
+    #[test]
+    fn a_window_too_short_for_the_add_menus_still_reaches_every_instrument() {
+        use serde_json::json;
+        crate::pickers::tests::installed();
+        let mut session = Session::default();
+        session.view.browser = false;
+        crate::rig::tiled(&mut session);
+        let mut rig = Rig::sized(session, 1.0 / 60.0, egui::vec2(512.0, 300.0), 2.0, |app| app);
+        let none = Modifiers::NONE;
+        let shown = |rig: &Rig, id: &str| {
+            let app = rig.app();
+            app.last_widgets.iter().rposition(|(w, _)| w == id).is_some_and(|n| !app.last_clipped.contains(&n)) && rig.rect(id).bottom() <= 300.0
+        };
+        // By the pointer on the scroll bar, in each menu: a click on its track below the thumb
+        // moves the list and leaves the menu open, and a click on an instrument it brought into
+        // sight adds that one.
+        for (menu, prefix) in [("rack.add", "rack.add.menu."), ("menu.add", "menu.add.")] {
+            rig.click(menu);
+            let in_sight = |rig: &Rig| -> Vec<(String, egui::Rect)> {
+                let app = rig.app();
+                let rows = app.last_widgets.iter().enumerate().filter(|(n, (w, _))| w.starts_with(prefix) && !app.last_clipped.contains(n));
+                rows.map(|(_, (w, r))| (w.clone(), *r)).filter(|(_, r)| r.bottom() <= 300.0).collect()
+            };
+            let before = in_sight(&rig);
+            let last = before.iter().map(|(_, r)| *r).max_by(|a, b| a.bottom().total_cmp(&b.bottom())).unwrap();
+            let track = egui::pos2(last.right() - 3.0, last.bottom() - 4.0);
+            rig.send("ui.move", json!({"x": track.x, "y": track.y}));
+            rig.click_at(track, json!({}));
+            rig.frames(20);
+            let after = in_sight(&rig);
+            assert!(rig.has(&format!("{prefix}installed.0")), "{menu} stays open after a click on its scroll bar");
+            let revealed = after.iter().find(|(w, _)| w.contains("installed.") && !before.iter().any(|(b, _)| b == w));
+            let (entry, rect) = revealed.cloned().unwrap_or_else(|| panic!("{menu}: the list moved ({before:?} → {after:?})"));
+            let channels = rig.app().session.project.channels.len();
+            rig.click_at(egui::pos2(rect.left() + 30.0, rect.center().y), json!({}));
+            let project = &rig.app().session.project;
+            let n: usize = entry.rsplit('.').next().and_then(|n| n.parse().ok()).unwrap();
+            let name = if n == 0 { "Keys".to_string() } else { format!("Pad {n}") };
+            assert_eq!((project.channels.len(), project.channels.last().map(|c| c.plugin.name().to_string())), (channels + 1, Some(name)), "{menu}");
+            rig.key("Escape");
+        }
+        // By pointer, in each menu: the last one is scrolled to (by the control channel) and added.
+        for (menu, entry) in [("rack.add", "rack.add.menu.installed.59"), ("menu.add", "menu.add.installed.59")] {
+            let channels = rig.app().session.project.channels.len();
+            rig.click(menu);
+            assert!(rig.has(entry), "{entry}");
+            rig.click(entry);
+            let project = &rig.app().session.project;
+            assert_eq!((project.channels.len(), project.channels.last().map(|c| c.plugin.name())), (channels + 1, Some("Pad 59")), "{menu}");
+            rig.key("Escape");
+        }
+        // By keys: End brings the last into sight, Home the first back.
+        press(&mut rig, none, Key::F10);
+        while at(&rig) != "menu.add" {
+            press(&mut rig, none, Key::ArrowRight);
+        }
+        press(&mut rig, none, Key::ArrowDown);
+        let first = at(&rig);
+        press(&mut rig, none, Key::End);
+        assert!(at(&rig) == "menu.add.installed.59" && shown(&rig, "menu.add.installed.59"), "{}", at(&rig));
+        press(&mut rig, none, Key::Home);
+        assert!(at(&rig) == first && shown(&rig, &first), "{}", at(&rig));
+    }
+
+    #[test]
     fn the_menu_bar_is_opened_walked_and_left_by_keys() {
         let mut rig = rig();
         let none = Modifiers::NONE;
@@ -1286,7 +1402,13 @@ mod tests {
         press(&mut rig, none, Key::ArrowDown);
         assert!(at(&rig).starts_with("menu.file.export") && at(&rig) != "menu.file.export", "{}", at(&rig));
         press(&mut rig, none, Key::ArrowLeft);
-        assert!(at(&rig) == "menu.file.sub.export" && !rig.has("menu.file.exportMp3") && rig.has("menu.file.new"));
+        assert!(
+            at(&rig) == "menu.file.sub.export" && !rig.has("menu.file.exportMp3") && rig.has("menu.file.new"),
+            "{} {} {}",
+            at(&rig),
+            rig.has("menu.file.exportMp3"),
+            rig.has("menu.file.new")
+        );
         press(&mut rig, none, Key::Enter);
         assert_eq!(at(&rig), "menu.file.export", "Enter opens a submenu as Right does");
         press(&mut rig, none, Key::Escape);
@@ -1341,7 +1463,7 @@ mod tests {
         press(&mut rig, Modifiers::NONE, Key::F10);
         assert!(at(&rig) == "menu.file" && rig.app().focus.ringed == rig.h.ctx.memory(|m| m.focused()));
         focus(&mut rig, Role::Button, "Stop");
-        assert_eq!(rig.app().focus.ringed, Some(Id::new("transport.stop")));
+        assert_eq!(rig.app().focus.ringed, Some(Id::unique("transport.stop")));
     }
 
     #[test]

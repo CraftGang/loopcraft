@@ -283,7 +283,7 @@ fn crossing(clips: &[usize]) -> Value {
 }
 
 fn picker_rows(app: &mut LoopcraftApp, ui: &mut Ui, picker: Rect, project: &Project) {
-    let listed = egui::Id::new("playlist.picker");
+    let listed = egui::Id::unique("playlist.picker");
     let item = |row: usize| focus::Cell::at(listed, 0, row).stop(listed);
     let p = ui.painter().clone();
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -498,6 +498,32 @@ fn track_menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, i: usize, 
         }
     });
     widgets::submenu(app, ui, &format!("{menu}.height"), "Height", &entry);
+    // The mixer track audio dropped on the track plays into.
+    let entry = widgets::sub_menu(ui, "Mixer track", |ui| {
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for at in std::iter::once(None).chain((0..project.mixer.len()).map(Some)) {
+                let (item, label) = match at {
+                    Some(at) => (at.to_string(), format!("{at} {}", crate::mixer::insert_name(&app.session, at))),
+                    None => ("none".to_string(), "None".to_string()),
+                };
+                let row = widgets::MenuRow::new(label.as_str()).mark(widgets::Mark::Radio(track.insert == at));
+                if widgets::menu_entry(app, ui, &format!("{menu}.mixer"), &item, &label, row, true) {
+                    action = Some(("playlist.track", on("insert", json!(at))));
+                }
+            }
+            // Opening the submenu gives its first row focus after layout. Compare with the
+            // focus seen here on the last layout so a later wheel scroll can still move freely.
+            let focused = ui.memory(|m| m.focused());
+            let previous = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(ui.scope_id().with("focus")), focused));
+            if focused != previous
+                && let Some(row) = focused.and_then(|id| ui.ctx().read_response(id))
+                && row.layer_id == ui.layer_id()
+            {
+                row.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+            }
+        });
+    });
+    widgets::submenu(app, ui, &format!("{menu}.mixer"), "Mixer track", &entry);
     action
 }
 
@@ -640,7 +666,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut list = ui.new_child(egui::UiBuilder::new().id_salt("playlist.sources").max_rect(picker).layout(egui::Layout::top_down(egui::Align::Min)));
     list.set_clip_rect(ui.clip_rect().intersect(picker));
     egui::ScrollArea::vertical().auto_shrink(false).show(&mut list, |ui| picker_rows(app, ui, picker, &project));
-    let headed = egui::Id::new("playlist.heads");
+    let headed = egui::Id::unique("playlist.heads");
 
     // The overview over the ruler; under it the marker lane while there are markers to show, then
     // the tempo and signature lane while it is switched on. The scroll bar down runs at the right.
@@ -803,7 +829,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 &format!("{id}.more"),
                 more,
                 Sense::click(),
-                "Track menu: rename, colour, mute, solo, lock, freeze, height, insert, delete, move",
+                "Track menu: rename, colour, mute, solo, lock, freeze, height, mixer track, insert, delete, move",
             );
             app.focus.cell(ui, resp.id, slot(1));
             let ink = widgets::mix(t::TEXT_DIM(), t::TEXT(), widgets::hover(&h, &resp));
@@ -910,7 +936,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             continue;
         }
         app.register(&format!("playlist.clip{i}"), cr.intersect(grid));
-        focus::item(app, ui, egui::Id::new(("playlist.clip", i)), cr.intersect(grid), || {
+        focus::item(app, ui, egui::Id::unique(("playlist.clip", i)), cr.intersect(grid), || {
             // In the bars of the signature in force where the clip starts.
             let metre = bars.at(clip.start);
             let place = focus::place(metre.bar_of(clip.start).saturating_mul(metre.len).saturating_add(metre.offset(clip.start)), clip.len, metre.len);
@@ -1519,7 +1545,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if item(ui, "split", "Split selected at the playhead", true) {
             action = Some(("playlist.split", json!({"clips": group, "tick": playhead})));
         }
-        if matches!(clip.source, ClipSource::Pattern { .. }) && item(ui, "unique", "Make unique", true) {
+        if matches!(clip.source, ClipSource::Pattern { .. } | ClipSource::Audio { .. }) && item(ui, "unique", "Make unique", clip.audio.frozen == 0) {
             action = Some(("playlist.makeUnique", json!({"clip": i})));
         }
         // The selection becomes one group; a grouped clip can leave with the rest of its group.
@@ -1702,6 +1728,48 @@ mod tests {
     use crate::ControlRequest;
     use loopcraft_engine::Session;
 
+    #[test]
+    fn keyboard_focus_scrolls_the_mixer_track_menu_before_assignment() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        rig.h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("playlist.track0.more")));
+        rig.frames(3);
+        let press = |rig: &mut crate::rig::Rig, key| {
+            rig.h.key_press(key);
+            rig.frames(8);
+        };
+        let open_menu = |rig: &mut crate::rig::Rig| {
+            for key in [Key::Space, Key::End, Key::ArrowRight] {
+                press(rig, key);
+            }
+        };
+        open_menu(&mut rig);
+        let menu = "playlist.track0.menu.mixer";
+        let last = rig.app().session.project.mixer.len() - 1;
+        let first_hidden = (0..last)
+            .find(|i| rig.app().last_clipped.iter().any(|&row| rig.app().last_widgets[row].0 == format!("{menu}.{i}")))
+            .expect("the default mixer extends below the menu");
+        let visible_focus = |rig: &crate::rig::Rig, item: &str| {
+            let id = rig.h.ctx.memory(|m| m.focused()).unwrap();
+            let row = rig.h.ctx.read_response(id).unwrap();
+            assert_eq!(row.rect, rig.rect(&format!("{menu}.{item}")));
+            assert!(row.interact_rect.top() <= row.rect.top() && row.interact_rect.bottom() >= row.rect.bottom());
+        };
+        // None comes first, followed by the master (0) and the inserts.
+        for _ in 0..=first_hidden {
+            press(&mut rig, Key::ArrowDown);
+        }
+        visible_focus(&rig, &first_hidden.to_string());
+        press(&mut rig, Key::End);
+        visible_focus(&rig, &last.to_string());
+        assert_eq!(rig.app().session.project.tracks[0].insert, None);
+        press(&mut rig, Key::Enter);
+        assert_eq!(rig.app().session.project.tracks[0].insert, Some(last));
+        open_menu(&mut rig);
+        visible_focus(&rig, "none");
+        press(&mut rig, Key::Enter);
+        assert_eq!(rig.app().session.project.tracks[0].insert, None);
+    }
+
     /// Only the playlist's own keys and drags: the preferences are one per process, and other tests rebind shortcuts.
     #[test]
     fn edges_resize_the_ruler_selects_time_and_the_clipboard_keys_work_on_clips() {
@@ -1781,32 +1849,38 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut session = Session::default();
         session.view.browser = false;
-        for _ in 0..20 {
+        for _ in 0..32 {
             session.execute("pattern.add", &json!({})).unwrap();
         }
         let mut ids = Vec::new();
-        for (name, frames) in [("one.wav", 48_000), ("two.wav", 96_000)] {
+        for (name, frames, level) in [("one.wav", 48_000, 0.1), ("two.wav", 96_000, -0.1)] {
             let path = dir.join(name);
-            crate::tests_journeys::write_wav(&path, frames, |_| 0.1);
+            crate::tests_journeys::write_wav(&path, frames, |_| level);
             let added = session.execute("file.importSample", &json!({"path": path})).unwrap();
             ids.push(added["id"].as_u64().unwrap() as u32);
         }
+        // Keep an earlier placement on another lane, outside the passage rendered below.
+        session.execute("playlist.addClip", &json!({"audio": session.channel, "track": 1, "start": 1536})).unwrap();
+        let original = session.project.clips.clone();
+        let patterns = session.project.patterns.len();
         let channels = session.project.channels.len();
         let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
         let top = rig.rect("playlist.pattern0").center();
         let grid = rig.rect("playlist.grid");
         let at = pos2(grid.left() + 40.0, rig.rect("playlist.track3.name").center().y);
-        assert!(rig.rect("playlist.audio0").center().y > grid.bottom());
+        for row in ["playlist.audio0", "playlist.audio1"] {
+            assert!(rig.rect(row).top() > grid.bottom());
+        }
 
         // Walk from a visible pattern through the bottom of the viewport to the first sample.
-        rig.h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("playlist.pattern0")));
+        rig.h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("playlist.pattern0")));
         rig.frames(2);
-        for _ in 0..21 {
+        for _ in 0..patterns {
             rig.key("ArrowDown");
         }
         rig.key("Space");
         assert!(rig.rect("playlist.audio0").center().y < grid.bottom());
-        let place = |rig: &mut crate::rig::Rig, channel, len| {
+        let place = |rig: &mut crate::rig::Rig, channel, len, polarity: f32| {
             assert_eq!(rig.app().playlist.source, Some(ClipSource::Audio { channel }));
             let session = &rig.app().session;
             let sampler = session.project.channels.iter().find(|ch| ch.id == channel).unwrap();
@@ -1815,13 +1889,23 @@ mod tests {
             rig.click_at(at, json!({}));
             assert!(std::sync::Arc::ptr_eq(&sample, rig.app().session.sample(&path).unwrap()));
             let project = &rig.app().session.project;
-            assert_eq!((project.clips.len(), project.channels.len()), (1, channels));
-            let clip = &project.clips[0];
+            assert_eq!((project.clips.len(), project.channels.len()), (original.len() + 1, channels));
+            let clip = project.clips.last().unwrap();
             assert_eq!((clip.track, clip.len, &clip.source), (3, len, &ClipSource::Audio { channel }));
+            let (audio, _) = loopcraft_audio::render_span(
+                project.clone(),
+                rig.app().session.bank(),
+                48_000,
+                loopcraft_audio::PlayMode::Song,
+                Some((clip.start, clip.start + 8)),
+                0.0,
+            );
+            let left = &audio.channels[0];
+            assert!(left.iter().sum::<f32>() * polarity > 0.01 * left.len() as f32, "expected the selected sample's polarity");
             rig.run("edit.undo", json!({}));
-            assert!(rig.app().session.project.clips.is_empty());
+            assert_eq!(rig.app().session.project.clips, original);
         };
-        place(&mut rig, ids[0], 208);
+        place(&mut rig, ids[0], 208, 1.0);
 
         let path = dir.join("sources.loopproj");
         rig.run("file.saveAs", json!({"path": path}));
@@ -1834,7 +1918,7 @@ mod tests {
             let row = rig.rect(&format!("playlist.audio{i}")).center();
             assert!((top.y - PICK_ROW..grid.bottom()).contains(&row.y));
             rig.click_at(row, json!({}));
-            place(&mut rig, id, 208 * (i as u32 + 1));
+            place(&mut rig, id, 208 * (i as u32 + 1), if i == 0 { 1.0 } else { -1.0 });
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

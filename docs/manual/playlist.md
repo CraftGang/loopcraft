@@ -71,7 +71,7 @@ Click the small triangle at a clip's top right corner, or <kbd>Alt</kbd>+right-c
 | Mute, Duplicate | |
 | Slice at the playhead | Cuts the clip where the playhead is, when it is inside the clip |
 | Split selected at the playhead | Cuts every selected clip the playhead lies inside (<kbd>Ctrl</kbd>+<kbd>E</kbd>) |
-| Make unique | Gives a pattern clip its own copy of the pattern, so editing it leaves the others alone |
+| Make unique | Gives a pattern clip its own copy of the pattern, or an audio clip its own sampler channel. Both samplers use the original WAV, so you can retune one placement independently. Unfreeze a frozen track first. |
 | Group, Ungroup | With two or more clips selected: they then move, mute and delete as one while **Options ▸ Enable groups** is on |
 | Consolidate selected clips to audio… | Bounces the clip, or the selected clips, in place: see below |
 | Select all of this source | Selects every clip of the same pattern or sound |
@@ -178,6 +178,7 @@ only its name and mute light; arm it for recording from its menu.
 | Freeze to audio / Unfreeze | Plays the track's clips as one rendered audio clip, and brings them back: see below |
 | Insert track above, Delete track, Move up, Move down | Clips move with their track |
 | Height | Small (24), normal (48) or large (80 points); <kbd>Alt</kbd>+wheel gives any other |
+| Mixer track | Routes sounds dropped on this lane to the chosen mixer track. The link follows the mixer track when it moves. Deleting the mixer track or choosing **None** clears the link |
 
 ### Freezing a track
 
