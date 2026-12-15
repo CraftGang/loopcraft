@@ -1155,8 +1155,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if pressed {
             app.piano.pitch_anchor =
                 (key_resp.enabled() && key_resp.interact_rect.contains(pos) && ui.ctx().layer_id_at(pos) == Some(key_resp.layer_id)).then(|| key_of(pos.y));
-        } else if let Some(a) = app.piano.pitch_anchor.take().filter(|_| command) {
-            range = Some((a, key_of(pos.y)));
+        } else if let Some(anchor) = app.piano.pitch_anchor.take().filter(|_| command) {
+            let end = key_of(pos.y);
+            let start = if key_resp.clicked_by(PointerButton::Primary) { end } else { anchor };
+            range = Some((start, end));
         }
     }
     if ctrl
@@ -2501,6 +2503,24 @@ mod tests {
         let at = cell(&h, 144.0, 60);
         key_and_release(&mut h, Key::Delete, at);
         assert_eq!(notes(&h), [(384, 48, 67), (576, 48, 69)], "the notes left keep their lengths");
+    }
+
+    #[test]
+    fn a_keyboard_click_across_a_key_boundary_selects_only_the_release_pitch() {
+        let mut h = harness();
+        for (start, key) in [(0, 60), (96, 61)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 48}));
+        }
+        h.run_steps(2);
+        let x = rect_of(&h, "piano.keys").center().x;
+        let boundary = (cell(&h, 0.0, 60).y + cell(&h, 0.0, 61).y) * 0.5;
+        let (from, to) = (pos2(x, boundary + 1.0), pos2(x, boundary - 1.0));
+        let ctrl = Modifiers::COMMAND;
+        h.input_mut().events.extend([egui::Event::ModifiersChanged(ctrl), egui::Event::PointerMoved(from), button(from, true, ctrl)]);
+        h.run_steps(1);
+        h.input_mut().events.extend([egui::Event::PointerMoved(to), button(to, false, ctrl)]);
+        h.run_steps(1);
+        assert_eq!(h.state().piano.selected, [1]);
     }
 
     #[test]
