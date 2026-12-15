@@ -33,6 +33,7 @@ mod mixer;
 mod overview;
 mod pads;
 mod patterns;
+
 #[cfg(test)]
 mod perf;
 mod perform;
@@ -2912,7 +2913,14 @@ impl eframe::App for LoopcraftApp {
         }
     }
 
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // (A shortcut being set in the settings waits for keys of its own, and turns these away.)
+        let typing = ctx.text_edit_focused() || self.settings.capture.is_some();
+        if clipboard_keys(&mut raw_input.events, ctx.input(|i| i.modifiers), typing) {
+            // egui-winit reports Ctrl+V (Cmd+V) only while the system clipboard holds text: a
+            // copy of ours leaves some there, so that the paste that follows reaches us.
+            ctx.copy_text(CLIPBOARD_TEXT.into());
+        }
         let events = self.take_synthetic_input();
         raw_input.events.extend(events);
     }
@@ -3424,3 +3432,41 @@ mod tests {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod updates;
+
+/// What a copy or cut outside a text field leaves on the system clipboard ([`clipboard_keys`]).
+pub(crate) const CLIPBOARD_TEXT: &str = "LoopCraft selection";
+
+/// The window system hands Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS; Ctrl+Insert, Shift+Insert and
+/// Shift+Delete on Windows) to egui as copy, cut and paste, the keys pressed lost. Out of a text
+/// field, which takes them as they are, they are given back as the presses of C, X and V with the
+/// modifiers held (Ctrl being Cmd on macOS), which is what Edit ▸ Copy, Cut and Paste and the
+/// editors' own clipboard keys answer to. `held` is what was held before these events. Returns
+/// whether one was a copy or a cut.
+pub(crate) fn clipboard_keys(events: &mut Vec<egui::Event>, mut held: egui::Modifiers, typing: bool) -> bool {
+    use egui::{Event, Key, Modifiers};
+    if typing {
+        return false;
+    }
+    let mut copied = false;
+    let mut keys = Vec::new();
+    for event in events.iter() {
+        let key = match event {
+            Event::ModifiersChanged(now) => {
+                held = *now;
+                continue;
+            }
+            Event::Copy => Key::C,
+            Event::Cut => Key::X,
+            Event::Paste(_) => Key::V,
+            _ => continue,
+        };
+        copied |= key != Key::V;
+        let modifiers = held | Modifiers::COMMAND;
+        for pressed in [true, false] {
+            keys.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+        }
+    }
+    events.retain(|e| !matches!(e, Event::Copy | Event::Cut | Event::Paste(_)));
+    events.extend(keys);
+    copied
+}

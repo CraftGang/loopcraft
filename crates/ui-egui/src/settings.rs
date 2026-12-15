@@ -57,7 +57,7 @@ pub(crate) struct State {
     /// Audio output, audio input, MIDI input and MIDI output names, listed when a device tab opens and on Rescan.
     devices: Option<[Vec<String>; 4]>,
     /// The command or script whose shortcut cell is waiting for a key combination.
-    capture: Option<Bound>,
+    pub(crate) capture: Option<Bound>,
     /// What the Keyboard tab's list is narrowed to.
     search: String,
     /// The user's scripts as the Keyboard tab lists them, and when they were read (see [`scripts`]).

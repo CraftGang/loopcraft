@@ -1062,3 +1062,37 @@ fn a_move_puts_the_pointer_over_a_control_without_pressing_it() {
     // Hovered, not pressed: the song stands.
     assert_eq!(rig.send("engine.inspect", json!({}))["transport"]["playing"], json!(false));
 }
+
+/// Ctrl+C and Ctrl+V (Cmd on macOS) arrive from the window system as copy and paste, not as keys:
+/// with the piano roll open they still copy its notes and paste them, and leave text on the
+/// system clipboard so that the paste reaches the app. In a text field they stay as they came.
+#[test]
+fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
+    use egui::{Event, Modifiers};
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
+    session.execute("note.add", &json!({"start": 0, "len": 48, "key": 60})).unwrap();
+    session.execute("note.add", &json!({"start": 96, "len": 48, "key": 64})).unwrap();
+    let mut rig = Rig::windows(session, PACE, |app| app);
+    let count = |rig: &Rig| notes(rig).len();
+    assert_eq!(count(&rig), 2);
+    let feed = |rig: &mut Rig, event: Event| {
+        let mut events = vec![Event::ModifiersChanged(Modifiers::COMMAND), event];
+        let copied = crate::clipboard_keys(&mut events, Modifiers::NONE, false);
+        rig.h.input_mut().events.extend(events);
+        rig.frames(3);
+        copied
+    };
+    assert!(feed(&mut rig, Event::Copy), "a copy leaves text for the paste to come");
+    assert!(!feed(&mut rig, Event::Paste(crate::CLIPBOARD_TEXT.into())));
+    assert_eq!(count(&rig), 4, "the copied notes were pasted");
+    assert!(feed(&mut rig, Event::Cut));
+    assert!(count(&rig) < 4, "the pasted notes, selected, were cut");
+
+    // Shift held goes with the key; in a text field nothing is changed.
+    let mut events = vec![Event::ModifiersChanged(Modifiers::COMMAND | Modifiers::SHIFT), Event::Paste("x".into())];
+    crate::clipboard_keys(&mut events, Modifiers::NONE, false);
+    assert!(events.iter().any(|e| matches!(e, Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.shift && modifiers.command)));
+    let mut typed = vec![Event::Copy, Event::Paste("x".into())];
+    assert!(!crate::clipboard_keys(&mut typed, Modifiers::COMMAND, true) && typed == vec![Event::Copy, Event::Paste("x".into())]);
+}
