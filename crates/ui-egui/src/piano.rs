@@ -1138,14 +1138,34 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let hint = "Keyboard: press to hear a note. Ctrl+click selects every note of that pitch, Ctrl+drag every note in a range of pitches";
     let key_resp = widgets::hit(app, ui, "piano.keys", keys, Sense::click_and_drag(), hint);
     let key_pos = key_resp.interact_pointer_pos();
-    let primary = PointerButton::Primary;
-    let released = key_resp.drag_stopped_by(primary);
-    if ui.input(|i| i.pointer.button_pressed(primary)) {
-        app.piano.pitch_anchor = origin.filter(|_| key_resp.is_pointer_button_down_on()).map(|p| key_of(p.y));
+    // A short drag can end before egui recognizes it. Pair the button events so motion after
+    // mouse-up in the same frame cannot change the last selected pitch.
+    let buttons: Vec<_> = ui.input(|i| {
+        i.raw
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers } => Some((*pos, *pressed, modifiers.command)),
+                _ => None,
+            })
+            .collect()
+    });
+    let mut range = None;
+    for (pos, pressed, command) in buttons {
+        if pressed {
+            app.piano.pitch_anchor =
+                (key_resp.enabled() && key_resp.interact_rect.contains(pos) && ui.ctx().layer_id_at(pos) == Some(key_resp.layer_id)).then(|| key_of(pos.y));
+        } else if let Some(a) = app.piano.pitch_anchor.take().filter(|_| command) {
+            range = Some((a, key_of(pos.y)));
+        }
     }
-    if ctrl && let Some(pos) = key_pos.filter(|_| key_resp.clicked() || key_resp.dragged_by(primary) || released) {
-        let b = key_of(pos.y);
-        let a = if key_resp.clicked() { b } else { app.piano.pitch_anchor.unwrap_or(b) };
+    if ctrl
+        && key_resp.dragged_by(PointerButton::Primary)
+        && let (Some(a), Some(pos)) = (app.piano.pitch_anchor, key_pos)
+    {
+        range = Some((a, key_of(pos.y)));
+    }
+    if let Some((a, b)) = range {
         let pitches = a.min(b)..=a.max(b);
         app.piano.selected = notes.iter().enumerate().filter(|(_, n)| pitches.contains(&n.key)).map(|(i, _)| i).collect();
     }
@@ -2509,10 +2529,18 @@ mod tests {
             h.input_mut().events.push(egui::Event::PointerMoved(c_sharp));
             h.run_steps(1);
             assert_eq!(h.state().piano.selected, held);
-            h.input_mut().events.extend([egui::Event::PointerMoved(d), pointer(d, false)]);
+            h.input_mut().events.extend([egui::Event::PointerMoved(d), pointer(d, false), egui::Event::PointerMoved(e)]);
             h.run_steps(1);
             assert_eq!(h.state().piano.selected, released);
         }
+        // A direct drag reaches D and releases before there is a held frame at a new pitch.
+        click_at(&mut h, d, ctrl);
+        assert_eq!(h.state().piano.selected, [1, 4, 7]);
+        h.input_mut().events.extend([egui::Event::ModifiersChanged(ctrl), egui::Event::PointerMoved(c), button(c, true, ctrl)]);
+        h.run_steps(1);
+        h.input_mut().events.extend([egui::Event::PointerMoved(d), button(d, false, ctrl)]);
+        h.run_steps(1);
+        assert_eq!(h.state().piano.selected, [0, 1, 3, 4, 6, 7]);
         h.input_mut().events.push(egui::Event::ModifiersChanged(Modifiers::NONE));
         // Moving the selection leaves every E where it was.
         press(&mut h, Modifiers::SHIFT, Key::ArrowUp);
