@@ -405,9 +405,13 @@ fn track_menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, i: usize, 
                     action = Some(("playlist.track", on("insert", json!(at))));
                 }
             }
-            if let Some(row) = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id))
+            // Opening the submenu gives its first row focus after layout. Compare with the
+            // focus seen here on the last layout so a later wheel scroll can still move freely.
+            let focused = ui.memory(|m| m.focused());
+            let previous = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(ui.id().with("focus")), focused));
+            if focused != previous
+                && let Some(row) = focused.and_then(|id| ui.ctx().read_response(id))
                 && row.layer_id == ui.layer_id()
-                && row.gained_focus()
             {
                 row.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
             }
@@ -1691,30 +1695,37 @@ mod tests {
             rig.h.key_press(key);
             rig.frames(8);
         };
-        for key in [Key::Space, Key::End, Key::ArrowRight] {
-            press(&mut rig, key);
-        }
+        let open_menu = |rig: &mut crate::rig::Rig| {
+            for key in [Key::Space, Key::End, Key::ArrowRight] {
+                press(rig, key);
+            }
+        };
+        open_menu(&mut rig);
         let menu = "playlist.track0.menu.mixer";
         let last = rig.app().session.project.mixer.len() - 1;
         let first_hidden = (0..last)
             .find(|i| rig.app().last_clipped.iter().any(|&row| rig.app().last_widgets[row].0 == format!("{menu}.{i}")))
             .expect("the default mixer extends below the menu");
-        let visible_focus = |rig: &crate::rig::Rig, i| {
+        let visible_focus = |rig: &crate::rig::Rig, item: &str| {
             let id = rig.h.ctx.memory(|m| m.focused()).unwrap();
             let row = rig.h.ctx.read_response(id).unwrap();
-            assert_eq!(row.rect, rig.rect(&format!("{menu}.{i}")));
+            assert_eq!(row.rect, rig.rect(&format!("{menu}.{item}")));
             assert!(row.interact_rect.top() <= row.rect.top() && row.interact_rect.bottom() >= row.rect.bottom());
         };
         // None comes first, followed by the master (0) and the inserts.
         for _ in 0..=first_hidden {
             press(&mut rig, Key::ArrowDown);
         }
-        visible_focus(&rig, first_hidden);
+        visible_focus(&rig, &first_hidden.to_string());
         press(&mut rig, Key::End);
-        visible_focus(&rig, last);
+        visible_focus(&rig, &last.to_string());
         assert_eq!(rig.app().session.project.tracks[0].insert, None);
         press(&mut rig, Key::Enter);
         assert_eq!(rig.app().session.project.tracks[0].insert, Some(last));
+        open_menu(&mut rig);
+        visible_focus(&rig, "none");
+        press(&mut rig, Key::Enter);
+        assert_eq!(rig.app().session.project.tracks[0].insert, None);
     }
 
     /// Only the playlist's own keys and drags: the preferences are one per process, and other tests rebind shortcuts.
