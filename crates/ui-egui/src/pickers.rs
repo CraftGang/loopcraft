@@ -80,7 +80,7 @@ impl Tool {
     }
 
     fn egui_id(self) -> egui::Id {
-        egui::Id::new(("tool", self.id()))
+        egui::Id::unique(("tool", self.id()))
     }
 }
 
@@ -295,14 +295,14 @@ fn overlay(app: &mut LoopcraftApp, ctx: &egui::Context) {
     let Some(picker) = app.session.view.tools.picker else { return };
     let full = ctx.content_rect();
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    egui::Area::new(egui::Id::new("picker")).order(egui::Order::Foreground).fixed_pos(full.min).show(ctx, |ui| {
+    egui::Area::new(egui::Id::unique("picker")).order(egui::Order::Foreground).fixed_pos(full.min).show(ctx, |ui| {
         ui.allocate_exact_size(full.size(), Sense::hover());
         close |= widgets::hit(app, ui, "picker.backdrop", full, Sense::click(), "Click beside the picker to close it (Esc)").clicked();
         let p = ui.painter().clone();
         p.rect_filled(full, 0.0, Color32::from_black_alpha(150));
         let panel = Rect::from_center_size(full.center(), vec2((full.width() - 80.0).clamp(320.0, 980.0), (full.height() - 100.0).clamp(240.0, 560.0)));
         // The panel takes the clicks that land on it, so only the dimmed part closes.
-        ui.interact(panel, egui::Id::new("picker.panel"), Sense::CLICK);
+        ui.interact(panel, egui::Id::unique("picker.panel"), Sense::CLICK);
         for (grow, alpha) in [(6.0, 18), (3.0, 30), (1.0, 46)] {
             p.rect_filled(panel.expand(grow).translate(vec2(0.0, 3.0)), 5.0 + grow, Color32::from_black_alpha(alpha));
         }
@@ -466,8 +466,8 @@ use crate::plugin::window_id as editor_id;
 /// panels are part of the desk and stay.
 fn close_unfocused(app: &mut LoopcraftApp, ctx: &egui::Context) {
     let mut open: Vec<(egui::Id, Floating)> = app.plugin_windows.iter().map(|target| (editor_id(*target), Floating::Plugin(*target))).collect();
-    open.extend(Panel::ALL.into_iter().filter(|p| *app.floating(*p) && *app.panel_open(*p)).map(|p| (egui::Id::new(("float", p.id())), Floating::Panel(p))));
-    open.extend(app.session.view.settings.map(|_| (egui::Id::new("settings"), Floating::Settings)));
+    open.extend(Panel::ALL.into_iter().filter(|p| *app.floating(*p) && *app.panel_open(*p)).map(|p| (egui::Id::unique(("float", p.id())), Floating::Panel(p))));
+    open.extend(app.session.view.settings.map(|_| (egui::Id::unique("settings"), Floating::Settings)));
     open.extend(app.session.view.workspace.map(|window| (workspace::egui_id(window), Floating::Workspace)));
     open.extend(Tool::ALL.into_iter().filter(|tool| *tool.open(&mut app.session.view.tools)).map(|tool| (tool.egui_id(), Floating::Tool(tool))));
     // egui keeps its layers back to front.

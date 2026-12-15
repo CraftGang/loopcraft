@@ -183,6 +183,22 @@ impl Offline {
         o
     }
 
+    /// Renders the selected mixer's post-fader output over the same range as [`Self::span`].
+    pub fn span_output(
+        project: Arc<Project>,
+        bank: Arc<SampleBank>,
+        sample_rate: u32,
+        mode: PlayMode,
+        span: Option<(Tick, Tick)>,
+        max_tail_secs: f32,
+        insert: usize,
+    ) -> Self {
+        let mut o = Self::span(project, bank, sample_rate, mode, span, max_tail_secs);
+        o.r.output_insert = Some(insert);
+        o.late = o.r.latency();
+        o
+    }
+
     /// Renders `frames` more frames (a block at most); whether they were silent.
     fn more(&mut self, frames: usize) -> bool {
         let mut block = [0.0f32; BLOCK * 2];
@@ -247,7 +263,10 @@ impl Offline {
             Phase::Tail(0) | Phase::Done => Phase::Done,
             Phase::Tail(tail) => {
                 let frames = tail.min(BLOCK);
-                if self.more(frames) && !self.r.sounds_within(tail - frames) { Phase::Done } else { Phase::Tail(tail - frames) }
+                let quiet = self.more(frames);
+                // An insert may receive an echo from upstream after several quiet blocks.
+                // Render through its bounded tail and trim only the silence after the last output.
+                if self.r.output_insert.is_none() && quiet && !self.r.sounds_within(tail - frames) { Phase::Done } else { Phase::Tail(tail - frames) }
             }
         };
     }
@@ -269,7 +288,14 @@ impl Offline {
 
     /// The audio, and how many of its frames are the span itself (all of them, where the render
     /// was of the whole).
-    pub fn finish(self) -> (AudioBuffer, usize) {
+    pub fn finish(mut self) -> (AudioBuffer, usize) {
+        if self.r.output_insert.is_some() {
+            let tail = self.out.channels.iter().filter_map(|c| c.get(self.body..)?.iter().rposition(|s| *s != 0.0)).max();
+            let frames = self.body + tail.map_or(0, |last| last + 1);
+            for channel in &mut self.out.channels {
+                channel.truncate(frames);
+            }
+        }
         (self.out, self.body)
     }
 

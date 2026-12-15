@@ -138,7 +138,7 @@ pub fn show_windows(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect
 
 /// The egui id of a plugin's editor window.
 pub(crate) fn window_id(target: PluginTarget) -> egui::Id {
-    egui::Id::new(("plugin", format!("{target:?}")))
+    egui::Id::unique(("plugin", format!("{target:?}")))
 }
 
 /// The command that sets a parameter of `target`, without the `param`/`value` fields.
@@ -195,7 +195,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     let (filed, eq, measured) = (plugin.kind.takes_file(), plugin.kind == PluginKind::ParametricEq, plugin.kind == PluginKind::Analyser);
     let tag = format!("plugin.{target:?}");
     // The page in sight, of a plugin that has pages: which one is the window's own business.
-    let (pages, turned) = (plugin.kind.pages(), egui::Id::new((&tag, "page")));
+    let (pages, turned) = (plugin.kind.pages(), egui::Id::unique((&tag, "page")));
     let page = ui.data(|d| d.get_temp::<usize>(turned)).unwrap_or(0).min(pages.len().saturating_sub(1));
     // A kit shows one pad's knobs, the pad that was last touched, and its own.
     let kit = plugin.kind == PluginKind::DrumPads;
@@ -455,7 +455,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     let cell_at = |column: usize, row: usize| Rect::from_min_size(pos2(rect.left() + 6.0 + CELL.x * column as f32, top + CELL.y * row as f32), CELL);
     // The page in sight is a group to a screen reader, named as its tab is, its knobs within it.
     let knobs = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, CELL.y * rows as f32));
-    let mut paged = pages.get(page).map(|(name, _)| widgets::group(app, ui, egui::Id::new((&tag, "page", page)), knobs, || (*name).to_string()));
+    let mut paged = pages.get(page).map(|(name, _)| widgets::group(app, ui, egui::Id::unique((&tag, "page", page)), knobs, || (*name).to_string()));
     let knob_ui = match paged.as_mut() {
         Some(page_ui) => page_ui,
         None => &mut *ui,
@@ -540,14 +540,14 @@ fn channel_picker(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: 
     // (`{id}.menu` is the right-click menu, as on a knob.)
     let (menu, mut picked) = (format!("{id}.list"), None);
     // A popup of its own: the right-click menu has the control's.
-    egui::Popup::menu(&resp).id(egui::Id::new((id, "list"))).show(|ui| {
+    egui::Popup::menu(&resp).id(egui::Id::unique((id, "list"))).show(|ui| {
         // As tall as a mixer menu at most: a long rack scrolls, and only the rows in sight are
         // made, however long it is. None is the first row, then each channel by its number.
         let rows = 1 + project.channels.len().min(d.max as usize);
         ui.set_min_width(CELL.x * 2.0);
         // The keyboard goes along the whole list, not only the rows in sight: the row it is on
         // (known by the rows laid out last frame) and the row it is going to are kept here.
-        let kept = egui::Id::new((id, "list", "keyboard"));
+        let kept = egui::Id::unique((id, "list", "keyboard"));
         let (laid, mut going): (Vec<(egui::Id, usize)>, Option<usize>) = ui.data(|d| d.get_temp(kept)).unwrap_or_default();
         let focused = ui.memory(|m| m.focused());
         let on = focused.and_then(|at| laid.iter().find(|(row, _)| *row == at)).map(|(_, number)| *number);
@@ -686,7 +686,7 @@ fn control(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamD
             mixer::target_menu(app, ui, id, driven);
         }
         let shown = if whole || value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") };
-        widgets::access(app, ui, egui::Id::new(id), |node| node.set_value(shown.as_str()));
+        widgets::access(app, ui, egui::Id::unique(id), |node| node.set_value(shown.as_str()));
         shown
     } else {
         let selector = Rect::from_center_size(pos2(cell.center().x, cell.top() + 22.0), vec2(CELL.x - 8.0, 22.0));
