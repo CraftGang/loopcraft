@@ -1841,6 +1841,7 @@ impl LoopcraftApp {
     fn menus(&mut self, ui: &mut egui::Ui) {
         let mut chosen: Option<&'static str> = None;
         let mut add_kind: Option<PluginKind> = None;
+        let mut add_installed: Option<usize> = None;
         let mut recent = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (top, id) in MENUS {
@@ -1894,6 +1895,7 @@ impl LoopcraftApp {
                                 add_kind = Some(kind);
                             }
                         }
+                        add_installed = widgets::installed_instruments(self, ui, id);
                     }
                     if top == "Help" {
                         #[cfg(not(target_arch = "wasm32"))]
@@ -1917,6 +1919,9 @@ impl LoopcraftApp {
         }
         if let Some(kind) = add_kind {
             self.exec("channel.add", json!({"kind": kind.id()}));
+        }
+        if let Some(n) = add_installed {
+            self.exec("plugin.addInstalled", json!({"plugin": n}));
         }
         match recent {
             // Opening one throws the open project away: unsaved work is asked about first.

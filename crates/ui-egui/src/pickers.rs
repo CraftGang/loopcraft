@@ -564,6 +564,34 @@ mod tests {
     }
 
     #[test]
+    fn the_add_menus_offer_installed_instruments() {
+        use loopcraft_engine::hosting::{Found, set_installed};
+        let keys = Found {
+            format: loopcraft_project::Format::Clap,
+            path: "c:/plugins/maker.clap".into(),
+            id: "maker.keys".into(),
+            name: "Keys".into(),
+            vendor: "Maker".into(),
+            instrument: true,
+        };
+        set_installed(vec![keys]);
+        let mut h = harness();
+        for (menu, entry) in [("rack.add", "rack.add.menu.installed.0"), ("menu.add", "menu.add.installed.0")] {
+            let channels = h.state().session.project.channels.len();
+            click(&mut h, menu);
+            click(&mut h, entry);
+            let added = h.state().session.project.channels.last().unwrap();
+            assert_eq!(
+                (h.state().session.project.channels.len(), added.plugin.kind, added.plugin.name()),
+                (channels + 1, PluginKind::HostedInstrument, "Keys"),
+                "{menu}"
+            );
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        }
+    }
+
+    #[test]
     fn the_pickers_add_plugins_select_things_and_close() {
         let mut h = harness();
         let channels = h.state().session.project.channels.len();

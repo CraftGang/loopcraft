@@ -800,16 +800,20 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     let add = Rect::from_min_max(pos2(rect.left() + 108.0, rect.bottom() - 30.0), pos2(rect.left() + 220.0, rect.bottom() - 9.0));
     let resp = widgets::icon_button(app, ui, "rack.add", add, Icon::Plus, false, t::TEXT(), "Add a channel");
-    let mut kind = None;
+    let (mut kind, mut installed) = (None, None);
     egui::Popup::menu(&resp).show(|ui| {
         for k in loopcraft_engine::workspace::visible_kinds().iter().filter(|k| k.is_generator()) {
             if widgets::menu_item(app, ui, "rack.add.menu", k.id(), k.label(), true) {
                 kind = Some(*k);
             }
         }
+        installed = widgets::installed_instruments(app, ui, "rack.add.menu");
     });
     if let Some(k) = kind {
         app.exec("channel.add", json!({"kind": k.id()}));
+    }
+    if let Some(n) = installed {
+        app.exec("plugin.addInstalled", json!({"plugin": n}));
     }
 }
 

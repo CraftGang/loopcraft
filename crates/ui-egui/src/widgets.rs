@@ -322,6 +322,25 @@ pub fn menu_header(ui: &mut Ui, text: &str) {
     ui.painter().text(rect.left_center() + vec2(MENU_LABEL_X, 1.0), Align2::LEFT_CENTER, text, font(12.0), t::TEXT_DIM());
 }
 
+/// The installed instruments on offer (favourites first, hidden ones left out), under a header,
+/// as entries `<menu>.installed.<n>` of a menu; `n` is the plugin's place in the full list,
+/// which `plugin.addInstalled` takes. Returns the one clicked.
+pub fn installed_instruments(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str) -> Option<usize> {
+    let offered: Vec<_> = loopcraft_engine::hosting::offered().into_iter().filter(|(_, f)| f.instrument).collect();
+    if offered.is_empty() {
+        return None;
+    }
+    ui.separator();
+    menu_header(ui, "Installed");
+    let mut picked = None;
+    for (n, f) in offered {
+        if menu_item(app, ui, menu, &format!("installed.{n}"), &f.name, true) {
+            picked = Some(n);
+        }
+    }
+    picked
+}
+
 /// A menu label as the item part of its automation id: `Rotate left` → `rotateLeft`.
 pub fn menu_id(label: &str) -> String {
     let mut id = String::with_capacity(label.len());
