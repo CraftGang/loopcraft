@@ -220,7 +220,7 @@ pub const CORE: &[Command] = &[
         "Add or move an automation point",
         "",
         "",
-        "automation, tick, value (0–1), index? (moves that point, kept between its neighbours; adds one when omitted)",
+        "automation, tick, value (0–1), index? (moves that point, kept between its neighbours; adds one when omitted), slide? (the points after a moved one move with it, keeping their spacing; the automation editor's setting when omitted)",
         automation_point,
     ),
     cmd("automation.removePoint", "Delete automation point", "", "", "automation, index", automation_remove_point),
@@ -1363,16 +1363,24 @@ fn automation_points(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
+    let slide = flag(p, "slide").unwrap_or(s.view.automation.slide);
     let points = &mut automation_mut(s, p)?.points;
     let i = match p.get("index").filter(|v| !v.is_null()) {
         Some(v) => {
             let i = whole(v).filter(|i| *i < points.len()).ok_or_else(|| Error::NotFound(format!("point {v}")))?;
-            // A moved point stays between its neighbours, so indexes stay put during a drag.
+            // A moved point stays between its neighbours, so indexes stay put during a drag. Sliding,
+            // the points after it go along, so only the last of them has to stay inside the clip.
+            let (old, end) = (points.get(i).map_or(0, |n| n.tick), points.last().map_or(0, |n| n.tick));
             let lo = i.checked_sub(1).and_then(|j| points.get(j)).map_or(0, |n| n.tick);
-            let hi = points.get(i + 1).map_or(MAX_TICK, |n| n.tick);
+            let hi = if slide { MAX_TICK.saturating_sub(end.saturating_sub(old)) } else { points.get(i + 1).map_or(MAX_TICK, |n| n.tick) };
+            let to = tick.min(hi).max(lo);
+            let moved = if slide { points.get_mut(i..) } else { points.get_mut(i..=i) };
+            for pt in moved.into_iter().flatten() {
+                pt.tick = pt.tick.saturating_sub(old).saturating_add(to).min(MAX_TICK);
+            }
             // It keeps the shape of the stretch after it.
             if let Some(pt) = points.get_mut(i) {
-                (pt.tick, pt.value) = (tick.clamp(lo, hi), value);
+                pt.value = value;
             }
             i
         }

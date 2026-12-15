@@ -55,6 +55,8 @@ for the curve at full size.
 - **Select**: drag a box around points; drag the selection to move it as one.
   <kbd>Ctrl</kbd>+<kbd>A</kbd> selects every point, <kbd>Delete</kbd> removes the selected ones.
 - **Snap**: points land on the grid of the toolbar's snap setting.
+- **Slide**: dragging a point takes every point after it along, keeping their spacing and levels.
+  The switch holds for points dragged in the playlist too.
 - The scale at the left reads in the target's units.
 
 Along the bottom: **Simplify** (drops points a straight line already covers, within the tolerance in

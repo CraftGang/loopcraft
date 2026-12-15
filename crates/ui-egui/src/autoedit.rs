@@ -142,6 +142,9 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
     if widgets::text_button(app, ui, "autoedit.snap", slot(&mut left, bar.top(), 50.0), "Snap", state.snap, "Points land on the grid the snap setting names") {
         app.exec("automation.edit", json!({"snap": !state.snap}));
     }
+    if widgets::text_button(app, ui, "autoedit.slide", slot(&mut left, bar.top(), 50.0), "Slide", state.slide, "A dragged point takes the later ones along") {
+        app.exec("automation.edit", json!({"slide": !state.slide}));
+    }
     let about = Rect::from_min_max(pos2(left + 10.0, bar.top()), bar.max);
 
     // The well: bars along the ruler and down the curve, the target's own numbers up the side.
@@ -525,6 +528,14 @@ mod tests {
         let (from, to) = (rig.in_editor(384.0, 0.8), rig.in_editor(470.0, 0.5));
         rig.drag(from, to);
         assert!(rig.ticks()[1] == 480 && close(rig.clip().points[1].value, 0.5), "{:?}", rig.clip().points);
+        // Slide: the points after a dragged one go along with it.
+        rig.click("autoedit.slide");
+        let (from, to) = (rig.in_editor(480.0, 0.5), rig.in_editor(576.0, 0.5));
+        rig.drag(from, to);
+        assert_eq!((rig.ticks(), rig.state().slide), (vec![0, 576, 864, 1248], true));
+        rig.run("edit.undo", json!({}));
+        rig.click("autoedit.slide");
+        assert!(rig.ticks() == [0, 480, 768, 1152] && !rig.state().slide);
 
         // The handle half way along a stretch bends it: the curve follows the pointer. A right-click straightens it.
         let (from, to) = (rig.in_editor(240.0, 0.35), rig.in_editor(240.0, 0.25));

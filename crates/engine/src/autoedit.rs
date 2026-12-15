@@ -70,7 +70,7 @@ pub const COMMANDS: &[Command] = &[
         "Edit automation clip",
         "",
         "",
-        "automation?, open? (false closes the editor), tool? (draw|line|select), snap?, select? (point indexes), tolerance? (0–1, what Simplify lets a point be off by)",
+        "automation?, open? (false closes the editor), tool? (draw|line|select), snap?, slide? (a dragged point takes the later ones along), select? (point indexes), tolerance? (0–1, what Simplify lets a point be off by)",
         edit,
     )),
     no_history(cmd("automation.props", "Automation clip properties", "", "", "automation?, open? (false closes them)", props)),
@@ -146,6 +146,8 @@ pub struct State {
     pub tool: Tool,
     /// Points land on the grid.
     pub snap: bool,
+    /// A dragged point takes the points after it along, keeping their spacing.
+    pub slide: bool,
     /// The selected points of `clip`.
     pub selected: Vec<usize>,
     /// What Simplify lets a point be off by.
@@ -157,7 +159,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { clip: None, props: None, tool: Tool::Draw, snap: true, selected: Vec::new(), tolerance: 0.02, value: None, copied: Vec::new() }
+        State { clip: None, props: None, tool: Tool::Draw, snap: true, slide: false, selected: Vec::new(), tolerance: 0.02, value: None, copied: Vec::new() }
     }
 }
 
@@ -412,6 +414,7 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     state.clip = Some(clip);
     state.tool = tool.unwrap_or(state.tool);
     state.snap = flag(p, "snap").unwrap_or(state.snap);
+    state.slide = flag(p, "slide").unwrap_or(state.slide);
     set_f32(p, "tolerance", &mut state.tolerance, 0.0, 1.0);
     if let Some(mut selected) = selected {
         selected.sort_unstable();
@@ -794,6 +797,47 @@ mod tests {
         assert_eq!(points(&s), [(0, 0.0)]);
         run(&mut s, "automation.edit", json!({"open": false}));
         assert_eq!((s.view.automation.clip, s.execute("automation.movePoints", &json!({})).is_err()), (None, true));
+    }
+
+    #[test]
+    fn a_sliding_point_takes_the_later_ones_along_as_one_undo_step() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [48, 0.2], [96, 0.3], [144, 0.4]]));
+        let was = points(&s);
+        let ticks = |s: &Session| points(s).iter().map(|pt| pt.0).collect::<Vec<_>>();
+        let levels = |s: &Session| points(s).iter().map(|pt| pt.1).collect::<Vec<_>>();
+        // Off, a moved point stays between its neighbours and the later ones stay put.
+        run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": 72, "value": 0.2}));
+        assert_eq!(ticks(&s), [0, 72, 96, 144]);
+        run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": 200, "value": 0.2}));
+        assert_eq!(ticks(&s), [0, 96, 96, 144]);
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(points(&s), was);
+
+        // The editor's switch: the later points keep their spacing and their levels.
+        run(&mut s, "automation.edit", json!({"automation": 0, "slide": true}));
+        assert!(s.view.automation.slide && s.inspect()["view"]["automation"]["slide"] == true);
+        run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": 72, "value": 0.2}));
+        assert_eq!((ticks(&s), levels(&s)), (vec![0, 72, 120, 168], vec![0.1, 0.2, 0.3, 0.4]));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(points(&s), was);
+        // A drag is one step however many moves make it, back past the start of it too; the later
+        // points never run past the end of the clip, and the point never before its neighbour.
+        for (tick, drag) in [(60, "a"), (100, "a"), (60, "a"), (MAX_TICK, "b"), (0, "c")] {
+            run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": tick, "value": 0.2, "drag": drag}));
+        }
+        assert_eq!(ticks(&s), [0, 0, 48, 96]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(ticks(&s), [0, MAX_TICK - 96, MAX_TICK - 48, MAX_TICK]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(ticks(&s), [0, 60, 108, 156]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(points(&s), was);
+        // A command can ask either way whatever the editor says; the last point slides alone.
+        run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": 72, "value": 0.2, "slide": false}));
+        assert_eq!(ticks(&s), [0, 72, 96, 144]);
+        run(&mut s, "automation.point", json!({"automation": 0, "index": 3, "tick": 200, "value": 0.4}));
+        assert_eq!(ticks(&s), [0, 72, 96, 200]);
     }
 
     #[test]
