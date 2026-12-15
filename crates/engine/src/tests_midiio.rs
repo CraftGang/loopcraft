@@ -1197,14 +1197,33 @@ fn a_piano_roll_exports_its_own_score_alone() {
 }
 
 #[test]
+fn a_drum_score_returns_to_the_piano_roll_at_its_written_pitches() {
+    let dir = folder("drum-score");
+    let path = dir.join("score.mid");
+    for kind in [PluginKind::DrumSynth, PluginKind::DrumMachine, PluginKind::DrumPads] {
+        let mut s = Session::default();
+        let ch = s.edit().add_channel(Channel { plugin: Plugin::new(kind), ..Channel::default() }).unwrap();
+        s.channel = ch;
+        for (start, key) in [(120, 60), (168, 64)] {
+            run(&mut s, "note.add", json!({"start": start, "key": key, "len": 24}));
+        }
+        s.edit().patterns.push(Pattern::default());
+        run(&mut s, "file.exportMidi", json!({"what": "channel", "path": path}));
+        run(&mut s, "file.importMidi", json!({"mode": "intoPattern", "pattern": 1, "path": path}));
+        assert_eq!(notes_of(&s, 1, ch), notes_of(&s, 0, ch), "{kind:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn deeply_nested_score_notes_use_another_track_when_the_midi_channels_run_out() {
     let dir = folder("nested-score");
     let path = dir.join("score.mid");
-    for (kind, depth) in [(PluginKind::TripleOsc, 16_u32), (PluginKind::DrumSynth, 2)] {
+    for kind in [PluginKind::TripleOsc, PluginKind::DrumSynth] {
         let mut s = Session::default();
         let ch = s.edit().add_channel(Channel { plugin: Plugin::new(kind), ..Channel::default() }).unwrap();
         let id = s.project.channels[ch].id;
-        let score = (0..depth).map(|i| Note { key: 36, start: 120 + i, len: 40 - 2 * i, vel: 1.0, ..Note::default() }).collect();
+        let score = (0..16).map(|i| Note { key: 36, start: 120 + i, len: 40 - 2 * i, vel: 1.0, ..Note::default() }).collect();
         s.edit().patterns[0].notes.insert(id, score);
         s.edit().patterns.push(Pattern::default());
         s.channel = ch;

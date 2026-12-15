@@ -211,7 +211,9 @@ lies; muted clips and muted tracks give nothing.
 
 In the piano roll, choose **Tools → Export score as MIDI…** to save the displayed channel’s notes.
 Nested notes of the same pitch use extra MIDI channels as needed to keep their lengths. If the
-channels run out, the score uses another track. Drum notes stay on MIDI channel 10.
+channels run out, the score uses another track. A drum score keeps the pitches written in the piano
+roll on pitched MIDI channels. The hint bar reports omissions, including muted and slide notes.
+If no notes can be exported, the file is left untouched.
 
 By command (`file.exportMidi`) there are three more options. `what: "channel"` writes the score of
 one piano roll: only the notes of one channel (the selected one, or `channel`) in the selected

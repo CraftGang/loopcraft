@@ -1968,6 +1968,34 @@ mod tests {
     }
 
     #[test]
+    fn score_export_reports_omissions_and_preserves_the_file_when_no_notes_can_be_written() {
+        let mut h = harness();
+        let path = std::env::temp_dir().join(format!("loopcraft-score-omissions-{}.mid", std::process::id()));
+        let name = path.to_str().unwrap().to_string();
+        h.state_mut().picker = Some(Box::new(move |_| Some(name.clone())));
+        let app = h.state_mut();
+        app.exec("note.add", json!({"start": 0, "key": 60})).unwrap();
+        app.exec("note.add", json!({"start": 48, "key": 62})).unwrap();
+        app.exec("note.mute", json!({"indexes": [1]})).unwrap();
+        app.exec("note.add", json!({"start": 96, "key": 64, "slide": true})).unwrap();
+
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.exportMidi");
+        let hint = &h.state().status;
+        assert!(hint.contains("muted notes (1)") && hint.contains("slide notes (1)"), "{hint}");
+        assert_eq!(h.state_mut().exec("file.midiInfo", json!({"path": path})).unwrap()["notes"], 1);
+        let saved = std::fs::read(&path).unwrap();
+
+        h.state_mut().exec("note.mute", json!({"indexes": [0]})).unwrap();
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.exportMidi");
+        let hint = &h.state().status;
+        assert!(hint.contains("No exportable notes") && hint.contains("muted notes (2)") && hint.contains("slide notes (1)"), "{hint}");
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn the_slide_and_porta_switches_draw_their_notes_and_the_tools_menu_flips_them() {
         let mut h = harness();
         let kinds = |h: &Harness<'_, LoopcraftApp>| {

@@ -23,8 +23,8 @@
 //! and slide notes are never written; a note's own pan and fine pitch are dropped (a pan would be
 //! a controller for the whole MIDI channel, not for the note) and counted.
 //!
-//! Drum instruments go to MIDI channel 10 on the General MIDI percussion keys of their pieces, and
-//! come back from them.
+//! Songs and patterns use General MIDI percussion keys on channel 10 for drums. A piano-roll
+//! score keeps each drum note at its written pitch on a pitched MIDI channel.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -1468,7 +1468,10 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
     } else {
         vec![(pattern, 0, u32::MAX, 0)]
     };
-    let midi_channels: Vec<u8> = (0..project.channels.len()).map(|i| midi_channel(project, i)).collect();
+    let score = only.is_some() && !expand;
+    // A drum score carries piano-roll keys. Channel ten would make a kit interpret them as GM pieces.
+    let midi_channels: Vec<u8> =
+        project.channels.iter().enumerate().map(|(i, ch)| if score && is_drums(ch.plugin.kind) { 0 } else { midi_channel(project, i) }).collect();
     let mut notes: Vec<Vec<midi::Note>> = vec![Vec::new(); project.channels.len()];
     // Swing delays every second sixteenth by up to a third of a step, as playback does.
     let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(STEP) / 3.0;
@@ -1546,7 +1549,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                     out.push(midi::Note {
                         start: (shift as f64 + at + e.at).round().clamp(0.0, f64::from(MAX_TICK)) as u32,
                         len: e.len.round().clamp(1.0, f64::from(MAX_TICK)) as u32,
-                        key: file_key(&owner.plugin, e.key),
+                        key: if score { e.key } else { file_key(&owner.plugin, e.key) },
                         vel: (e.vel * 127.0).round().clamp(1.0, 127.0) as u8,
                         channel: *on,
                     });
@@ -1582,15 +1585,13 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
 
 /// A note-off ends the oldest note of its key on its MIDI channel. For a written score,
 /// give notes that end out of start order another channel with the same instrument settings.
-/// Drums stay on channel ten. When the channels run out, format 1 can use another track.
+/// When the pitched channels run out, format 1 can use another track.
 fn separate_score_notes(smf: &mut midi::Smf) -> Result<()> {
     let [score] = smf.tracks.as_mut_slice() else { return Ok(()) };
     let Some(first) = score.notes.first() else { return Ok(()) };
     let primary = first.channel;
     let mut channels = vec![primary];
-    if primary != midi::DRUMS {
-        channels.extend((0..16).filter(|&ch| ch != primary && ch != midi::DRUMS));
-    }
+    channels.extend((0..16).filter(|&ch| ch != primary && ch != midi::DRUMS));
 
     // For each key, the last end on each voice, in descending order. Reuse the first
     // voice whose note-off can precede this one's, even if both notes are still sounding.
@@ -1657,6 +1658,14 @@ pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
         r.warn("some exported instruments share a melodic MIDI channel".into());
     }
     if only.is_some() && !expand {
+        let omissions = r.dropped.iter().map(|(what, count)| format!("{what} ({count})")).collect::<Vec<_>>().join(", ");
+        if smf.tracks.is_empty() {
+            let detail = if omissions.is_empty() { String::new() } else { format!(": {omissions}") };
+            return Err(Error::BadParam(format!("No exportable notes in the piano roll{detail}")));
+        }
+        if !omissions.is_empty() {
+            r.warn(format!("MIDI score omitted {omissions}"));
+        }
         separate_score_notes(&mut smf)?;
     }
     let notes: usize = smf.tracks.iter().map(|t| t.notes.len()).sum();
