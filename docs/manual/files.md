@@ -202,9 +202,9 @@ playback, so the file is what you heard.
 
 ### What a MIDI file holds
 
-A MIDI export takes the range (full song or pattern) and nothing else of the dialog. The song is
-the playlist as it plays: each pattern clip gives the notes that start inside it, once, where it
-lies; muted clips and muted tracks give nothing.
+A MIDI export takes the range (full song or pattern), **As heard** and **One track** from the
+dialog, and nothing else of it. The song is the playlist as it plays: each pattern clip gives the
+notes that start inside it, once, where it lies; muted clips and muted tracks give nothing.
 
 | In the project | In the file |
 |---|---|
