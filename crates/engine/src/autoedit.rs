@@ -23,7 +23,7 @@ use loopcraft_project::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, automation_add, cmd, describe_target, flag, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick};
+use crate::commands::{Command, automation_add, cmd, describe, flag, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick};
 use crate::{Error, Result, Session, controllers};
 
 pub use loopcraft_project::MAX_POINTS;
@@ -289,7 +289,11 @@ fn shown(project: &Project, target: &Target) -> Shown {
         if choices.is_empty() { Shown::Plain("") } else { Shown::Choice(choices) }
     };
     match *target {
-        Target::ChannelVolume { .. } | Target::EffectMix { .. } | Target::SendLevel { .. } => Shown::Percent,
+        Target::ChannelVolume { .. }
+        | Target::EffectMix { .. }
+        | Target::SendLevel { .. }
+        | Target::ChannelPluginParam { .. }
+        | Target::EffectPluginParam { .. } => Shown::Percent,
         Target::ChannelPan { .. } | Target::InsertPan { .. } => Shown::Pan,
         Target::InsertVolume { .. } => Shown::Decibels,
         Target::EffectEnabled { .. } => Shown::Switch,
@@ -615,7 +619,7 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
 
 fn record(s: &mut Session, p: &Value) -> Result<Value> {
     let target = parse_target(p)?;
-    describe_target(&s.project, &target)?;
+    describe(s, &target)?;
     let standing = || s.project.automation_level(&target).ok_or_else(|| Error::NotFound("the parameter is gone".into()));
     let level = num(p, "level").map_or_else(standing, |level| Ok(level as f32))?;
     let Some(song) = num(p, "tick").filter(|tick| tick.is_finite() && *tick >= 0.0).or_else(|| playhead(s)) else {
@@ -854,8 +858,11 @@ mod tests {
         run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 384}));
         run(&mut s, "arrangement.select", json!({"arrangement": 0}));
         let lengths = |s: &Session| s.project.all_clips().map(|c| c.len).collect::<Vec<_>>();
-        for tick in [128, 480] {
-            run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": tick, "value": 0.5, "slide": true, "drag": "point"}));
+        run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": 128, "value": 0.5, "slide": true, "drag": "first"}));
+        assert_eq!(lengths(&s), [512, 512, 768, 816]);
+        let before_second_drag = s.project.clone();
+        for tick in [240, 480] {
+            run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": tick, "value": 0.5, "slide": true, "drag": "second"}));
         }
         assert_eq!(s.project.automation[0].end(), 864);
         assert_eq!(lengths(&s), [864, 512, 768, 864]);
@@ -863,8 +870,25 @@ mod tests {
         let tail = loopcraft_audio::song_secs(&s.project, 864.0) - loopcraft_audio::song_secs(&s.project, 768.0);
         assert!(tail < loopcraft_audio::ticks_to_secs(&s.project, 96));
         run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project, before_second_drag);
+        run(&mut s, "edit.undo", json!({}));
         assert_eq!(s.project.automation[0].end(), 768);
         assert_eq!(lengths(&s), [768, 512, 768, 816]);
+    }
+
+    #[test]
+    fn a_legacy_trim_survives_sliding_to_its_length_and_reopening() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [384, 0.5], [768, 0.9]]));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        // A project from before trims were recorded has just the placement length.
+        let mut saved = serde_json::to_value(&*s.project).unwrap();
+        saved["clips"][0]["len"] = json!(512);
+        let mut s = Session::new(serde_json::from_value(saved).unwrap());
+        run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": 128, "value": 0.5, "slide": true}));
+        let saved = serde_json::to_value(&*s.project).unwrap();
+        let mut reopened = Session::new(serde_json::from_value(saved).unwrap());
+        run(&mut reopened, "automation.point", json!({"automation": 0, "index": 1, "tick": 480, "value": 0.5, "slide": true}));
+        assert_eq!((reopened.project.automation[0].end(), reopened.project.clips[0].len), (864, 512));
     }
 
     #[test]

@@ -64,10 +64,11 @@ pub(crate) enum Lane {
     Fine,
     Cutoff,
     Resonance,
+    Release,
 }
 
 impl Lane {
-    const ALL: [Lane; 5] = [Lane::Velocity, Lane::Pan, Lane::Fine, Lane::Cutoff, Lane::Resonance];
+    const ALL: [Lane; 6] = [Lane::Velocity, Lane::Pan, Lane::Fine, Lane::Cutoff, Lane::Resonance, Lane::Release];
 
     /// The label and the automation name, which is also the level's name in the note tools.
     fn names(self) -> (&'static str, &'static str) {
@@ -77,10 +78,11 @@ impl Lane {
             Lane::Fine => ("Fine pitch", "fine"),
             Lane::Cutoff => ("Filter cutoff", "cutoff"),
             Lane::Resonance => ("Resonance", "resonance"),
+            Lane::Release => ("Release", "release"),
         }
     }
 
-    /// Pan, pitch and the filter rest in the middle of the lane.
+    /// Pan, pitch, the filter and the release rest in the middle of the lane.
     fn bipolar(self) -> bool {
         self != Lane::Velocity
     }
@@ -93,6 +95,7 @@ impl Lane {
             Lane::Fine => (n.fine + 100.0) / 200.0,
             Lane::Cutoff => (n.cutoff + 1.0) / 2.0,
             Lane::Resonance => (n.resonance + 1.0) / 2.0,
+            Lane::Release => (n.release + 1.0) / 2.0,
         }
     }
 
@@ -104,6 +107,7 @@ impl Lane {
             Lane::Fine => ("note.fine", json!({"indexes": [index], "cents": (frac * 200.0 - 100.0).round()})),
             Lane::Cutoff => ("note.set", json!({"index": index, "cutoff": frac * 2.0 - 1.0})),
             Lane::Resonance => ("note.set", json!({"index": index, "resonance": frac * 2.0 - 1.0})),
+            Lane::Release => ("note.set", json!({"index": index, "release": frac * 2.0 - 1.0})),
         }
     }
 }
@@ -161,6 +165,7 @@ enum Pick {
     /// A tool of [`pianotools::TOOLS`] whose dialog to open.
     Dialog(&'static str),
     Props,
+    ExportMidi,
     SelectAll,
     Invert,
 }
@@ -536,7 +541,14 @@ fn dialog_item(item: &mut impl FnMut(&mut Ui, &str, &str) -> bool, ui: &mut Ui, 
 /// ones work on `grid`; `scale` is the highlighted scale, as its root and name.
 fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
     let mut pick = None;
+    let can_export = app.picker.is_some();
     let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.menu", id, label, true);
+    if can_export {
+        if item(ui, "exportMidi", "Export score as MIDI…") {
+            pick = Some(Pick::ExportMidi);
+        }
+        ui.separator();
+    }
     // The submenus' own entries, registered once the items have let go of the app.
     let mut subs: Vec<(&str, &str, Response)> = Vec::new();
     let on_grid = json!({"grid": grid});
@@ -635,7 +647,7 @@ fn open_props(app: &mut LoopcraftApp, notes: &[Note]) {
     };
     match one {
         Some(n) => {
-            let own = json!({"velocity": n.vel, "pan": n.pan, "fine": n.fine, "cutoff": n.cutoff, "resonance": n.resonance, "start": n.start, "len": n.len, "muted": n.muted, "slide": n.slide, "porta": n.porta});
+            let own = json!({"velocity": n.vel, "pan": n.pan, "fine": n.fine, "cutoff": n.cutoff, "resonance": n.resonance, "release": n.release, "start": n.start, "len": n.len, "muted": n.muted, "slide": n.slide, "porta": n.porta});
             pianotools::open(app, PROPS, &own);
         }
         None => pianotools::open(app, PROPS_MANY, &Value::Null),
@@ -1060,7 +1072,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
         // A note of a kit goes by its pad's name, to the eye and to a screen reader.
         let name = || crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
-        focus::item(app, ui, egui::Id::new(("piano.note", i)), nr.intersect(grid), || {
+        focus::item(app, ui, egui::Id::unique(("piano.note", i)), nr.intersect(grid), || {
             let porta = if n.porta { ", portamento" } else { "" };
             (format!("{}, {}{porta}", name(), focus::place(n.start, n.len, project.bar_ticks())), app.piano.selected.contains(&i))
         });
@@ -1659,6 +1671,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         Some(Pick::Run(command, params)) => drop(app.note_tool(command, params)),
         // A dialog opens on the grid in use and on the level the lane shows, where its tool has those.
         Some(Pick::Dialog(id)) => pianotools::open(app, id, &json!({"grid": tool_grid, "len": tool_grid, "field": name})),
+        Some(Pick::ExportMidi) => crate::export::piano_score(app),
         Some(Pick::Props) => open_props(app, notes),
         // With a time selection, all is all of it.
         Some(Pick::SelectAll) => app.piano.selected = set.range.map_or_else(|| (0..notes.len()).collect(), |range| in_range(notes, range)),
@@ -1908,6 +1921,82 @@ mod tests {
         h.state_mut().exec("note.add", json!({"start": 960, "key": 72}));
         h.run_steps(1);
         assert!(notes(&h).len() == 3 && h.state().piano.selected.is_empty());
+    }
+
+    #[test]
+    fn score_export_is_hidden_without_a_file_picker() {
+        let mut h = harness();
+        click(&mut h, "piano.tools");
+        let visible = |id: &str| h.state().widgets.iter().any(|w| w.0 == id);
+        assert!(visible("piano.menu.quantize"));
+        assert!(!visible("piano.menu.exportMidi"));
+    }
+
+    #[test]
+    fn the_tools_menu_exports_the_displayed_score_with_its_leading_rest() {
+        let mut h = harness();
+        let app = h.state_mut();
+        app.exec("pattern.add", json!({})).unwrap();
+        let pattern = app.session.pattern;
+        app.session.execute("channel.add", &json!({"kind": "triple-osc", "name": "Melody"})).unwrap();
+        let melody = app.session.channel;
+        for (start, len, key, vel) in [(120, 96, 72, 90_u8), (144, 24, 72, 80), (240, 24, 76, 64)] {
+            app.exec("note.add", json!({"start": start, "len": len, "key": key, "vel": f32::from(vel) / 127.0})).unwrap();
+        }
+        app.session.execute("channel.add", &json!({"kind": "pluck", "name": "Bass"})).unwrap();
+        app.exec("note.add", json!({"start": 0, "key": 36})).unwrap();
+        let source = app.session.project.patterns[pattern].clone();
+        let path = std::env::temp_dir().join(format!("loopcraft-piano-score-{}", std::process::id()));
+        let name = path.to_str().unwrap().to_string();
+        app.picker = Some(Box::new(move |dialog| {
+            assert_eq!(dialog, crate::FileDialog::ExportMidi);
+            Some(name.clone())
+        }));
+        h.run_steps(2);
+        click(&mut h, "piano.channel");
+        click(&mut h, &format!("piano.channel.{melody}"));
+        h.state_mut().piano.selected = vec![1];
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.exportMidi");
+
+        let path = path.with_extension("mid");
+        let app = h.state_mut();
+        app.exec("pattern.add", json!({})).unwrap();
+        app.exec("file.importMidi", json!({"path": path, "mode": "intoPattern", "channel": melody})).unwrap();
+        let imported = &app.session.project.patterns[app.session.pattern].notes;
+        let id = app.session.project.channels[melody].id;
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[&id], source.notes[&id]);
+        assert_eq!(app.session.project.patterns[pattern], source);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn score_export_reports_omissions_and_preserves_the_file_when_no_notes_can_be_written() {
+        let mut h = harness();
+        let path = std::env::temp_dir().join(format!("loopcraft-score-omissions-{}.mid", std::process::id()));
+        let name = path.to_str().unwrap().to_string();
+        h.state_mut().picker = Some(Box::new(move |_| Some(name.clone())));
+        let app = h.state_mut();
+        app.exec("note.add", json!({"start": 0, "key": 60})).unwrap();
+        app.exec("note.add", json!({"start": 48, "key": 62})).unwrap();
+        app.exec("note.mute", json!({"indexes": [1]})).unwrap();
+        app.exec("note.add", json!({"start": 96, "key": 64, "slide": true})).unwrap();
+
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.exportMidi");
+        let hint = &h.state().status;
+        assert!(hint.contains("muted notes (1)") && hint.contains("slide notes (1)"), "{hint}");
+        assert_eq!(h.state_mut().exec("file.midiInfo", json!({"path": path})).unwrap()["notes"], 1);
+        let saved = std::fs::read(&path).unwrap();
+
+        h.state_mut().exec("note.mute", json!({"indexes": [0]})).unwrap();
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.exportMidi");
+        let hint = &h.state().status;
+        assert!(hint.contains("No exportable notes") && hint.contains("muted notes (2)") && hint.contains("slide notes (1)"), "{hint}");
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2460,7 +2549,7 @@ mod tests {
         let also = [json!({"start": 384, "key": 67, "len": 48}), json!({"start": 576, "key": 69, "len": 48})];
         resizing_two(&mut h, &also);
         // With the keyboard on the grid, its keys come before the release in the frame.
-        h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("piano.grid")));
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("piano.grid")));
         h.run_steps(1);
         let at = cell(&h, 144.0, 60);
         key_and_release(&mut h, Key::Delete, at);

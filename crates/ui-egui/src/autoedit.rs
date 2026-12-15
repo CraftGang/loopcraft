@@ -74,7 +74,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
             continue;
         };
         let title = format!("{title}: {}", auto.name);
-        if !widgets::window(app, ctx, egui::Id::new(id), &title, workspace.center() - size / 2.0, workspace, frame, |app, ui| {
+        if !widgets::window(app, ctx, egui::Id::unique(id), &title, workspace.center() - size / 2.0, workspace, frame, |app, ui| {
             body(app, ui, &project, clip, auto)
         }) {
             app.exec(command, json!({"open": false}));
@@ -141,7 +141,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
     let resp = widgets::hit(app, ui, "autoedit.curve", area, Sense::click_and_drag(), &hint);
     // The whole curve fits at zoom 1: as far as its last point or the longest clip that plays it, and no less than four bars.
     let bar_ticks = project.bar_ticks().max(1);
-    let drag_scale = ui.id().with(("drag scale", clip));
+    let drag_scale = ui.scope_id().with(("drag scale", clip));
     let held_scale = ui.data(|d| d.get_temp::<f32>(drag_scale)).filter(|_| resp.dragged_by(PointerButton::Primary) && !resp.drag_started());
     let total = held_scale.unwrap_or_else(|| {
         let played = project.clips.iter().filter(|c| c.source == ClipSource::Automation { index: clip }).map(|c| c.offset.saturating_add(c.len)).max();
@@ -150,7 +150,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
     if resp.drag_started_by(PointerButton::Primary) {
         ui.data_mut(|d| d.insert_temp(drag_scale, total));
     }
-    let lens_id = ui.id().with("lens");
+    let lens_id = ui.scope_id().with("lens");
     let mut lens = ui.data(|d| d.get_temp::<Lens>(lens_id)).unwrap_or(Lens { zoom: 1.0, scroll: 0.0 });
     let ppt = area.width() / total * lens.zoom;
     lens.scroll = lens.scroll.clamp(0.0, (total - area.width() / ppt).max(0.0));
@@ -199,10 +199,10 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
         let (tick, level) = at(origin);
         let drag = match (state.tool, autocurve::hit(&frame, auto, origin)) {
             (Tool::Select, Some(Hit::Point(i))) => {
-                if !selected.contains(&i) {
-                    app.exec("automation.edit", json!({"select": [i]}));
+                let selection = if selected.contains(&i) { selected.as_slice() } else { std::slice::from_ref(&i) };
+                if selection != state.selected {
+                    app.exec("automation.edit", json!({"select": selection}));
                 }
-                let selection = &app.session.view.automation.selected;
                 if state.slide && selection.len() == 1 { Drag::Curve(Hit::Point(i)) } else { Drag::Move(selection.iter().position(|s| *s == i).unwrap_or(0)) }
             }
             (_, Some(hit)) => Drag::Curve(hit),
@@ -553,6 +553,20 @@ mod tests {
         rig.frames(2);
         rig.run("edit.undo", json!({}));
         assert_eq!(rig.ticks(), [0, 768, 1536]);
+    }
+
+    #[test]
+    fn select_slides_the_remaining_selected_point_after_undo() {
+        let mut rig = Rig::new();
+        rig.run("automation.points", json!({"automation": 0, "points": [[0, 0.2], [48, 0.8], [96, 0.4], [144, 0.6]]}));
+        rig.run("automation.point", json!({"automation": 0, "tick": 192, "value": 0.3}));
+        rig.run("automation.edit", json!({"automation": 0, "tool": "select", "slide": true, "select": [1, 4]}));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.state().selected, [1, 4]);
+        rig.drag(rig.in_editor(48.0, 0.8), rig.in_editor(72.0, 0.8));
+        assert_eq!(rig.ticks(), [0, 72, 120, 168]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.ticks(), [0, 48, 96, 144]);
     }
 
     #[test]
