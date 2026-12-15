@@ -791,9 +791,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         (piano.porta, piano.slide) = (!set.porta, false);
     }
     cell(8.0);
-    if let Some(snap) = crate::snap_picker(app, ui, "piano.snap", cell(84.0), set.snap) {
-        app.session.view.piano.snap = snap;
-    }
+    crate::snap_picker(app, ui, "piano.snap", cell(84.0), set.snap);
     cell(8.0);
     let names: Vec<&str> = project.channels.iter().map(|c| c.name.as_str()).collect();
     let hint = "The channel being edited: pick another to edit its notes without leaving the piano roll";

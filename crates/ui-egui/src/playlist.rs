@@ -481,7 +481,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     // The tools in the title bar (the one in hand is view state: `inspect` shows it), then the follow toggle.
     let strip = app.dock.bar;
-    let rect = full;
     let key_at = |slot: f32| Rect::from_center_size(pos2(strip.left() + 11.0 + 22.0 * slot, strip.center().y), vec2(21.0, 21.0));
     for (slot, (tool, name, hint)) in TOOLS.into_iter().enumerate() {
         let active = app.session.view.arrange.tool == tool;
@@ -523,13 +522,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         arrangements(app, ui, &p, key, &project);
         app.dock.tools_end(key.right() + 4.0, strip.right());
     }
-    let (key, local) = (Rect::from_min_size(key.right_top() + vec2(6.0, 0.0), vec2(84.0, 21.0)), app.session.view.arrange.snap);
-    if key.right() <= strip.right() {
-        if let Some(snap) = crate::snap_picker(app, ui, "playlist.snap", key, local) {
-            app.session.view.arrange.snap = snap;
-        }
+    let key = Rect::from_min_size(key.right_top() + vec2(6.0, 0.0), vec2(84.0, 21.0));
+    let (key, rect) = if key.right() <= strip.right() {
         app.dock.tools_end(key.right() + 4.0, strip.right());
-    }
+        (key, full)
+    } else {
+        let wrapped = Rect::from_min_size(pos2(strip.left(), full.top() + 2.0), key.size());
+        (wrapped, full.with_min_y(wrapped.bottom() + 2.0))
+    };
+    let local = app.session.view.arrange.snap;
+    crate::snap_picker(app, ui, "playlist.snap", key, local);
     let tool = app.session.view.arrange.tool;
     let (ctrl, shift, alt) = ui.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
 
@@ -1778,6 +1780,21 @@ mod tests {
         h.state_mut().session.view.snap = Snap::Step;
         h.run_steps(2);
         assert_eq!((h.state().session.view.arrange.snap, draw_at(&mut h, 2340.0)), (None, Some(2328)));
+    }
+
+    #[test]
+    fn playlist_snap_remains_accessible_after_narrowing_the_tiled_window() {
+        use crate::rig::Rig;
+        use loopcraft_engine::views::Snap;
+        let mut rig = Rig::with(Session::default(), 0.1);
+        rig.click("playlist.snap");
+        rig.click("playlist.snap.2");
+        assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::Step));
+        rig.h.set_size(vec2(1024.0, 768.0));
+        rig.frames(3);
+        rig.click("playlist.snap");
+        rig.click("playlist.snap.0");
+        assert_eq!(rig.app().session.view.arrange.snap, None);
     }
 
     /// An audio clip's own handles and drags, its keys, and the dialog its menu opens.

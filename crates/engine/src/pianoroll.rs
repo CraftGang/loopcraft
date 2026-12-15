@@ -24,6 +24,7 @@ macro_rules! addressed {
 }
 
 pub const COMMANDS: &[Command] = &[
+    cmd("piano.snap", "Piano roll snap", "", "", crate::arrange::SNAP_PARAMS, |s, p| crate::arrange::set_snap(&mut s.view.piano.snap, p)),
     cmd(
         "note.quantize",
         "Quantize notes",
