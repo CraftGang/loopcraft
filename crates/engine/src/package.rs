@@ -8,7 +8,7 @@ use std::path::Path;
 use loopcraft_audio::{PlayMode, song_secs, ticks_to_secs};
 use loopcraft_audiofile::{MP3_BITRATES, MP3_RATES, OGG_BITRATES, WavFormat, dither, encode_flac, encode_mp3, encode_ogg, encode_wav, mark_wav, zip};
 use loopcraft_dsp::{AudioBuffer, db_to_gain};
-use loopcraft_project::{Plugin, Project};
+use loopcraft_project::{ClipSource, Plugin, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -18,7 +18,7 @@ use crate::{Error, Result, Session};
 
 /// The parameters of every export command: `path` and the fields of [`RenderOptions`].
 pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|ogg|midi), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
-     bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), split? (single|tracks|channels), \
+     bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), split? (single|tracks|channels|lanes), \
      master_fx? (false bypasses the master effects), background? (true answers at once with {job}: see job.list)";
 
 pub const COMMANDS: &[Command] = &[
@@ -84,6 +84,9 @@ pub enum Split {
     Tracks,
     /// One file per channel.
     Channels,
+    /// One file per playlist track: only its clips, from the start of the range, so the files line
+    /// up. Of the song only.
+    Lanes,
 }
 
 /// How an export renders. One struct for every export command, the export dialog and the CLI; as
@@ -262,6 +265,9 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
         return crate::midiio::export_midi(s, &json!({"path": path, "mode": mode, "expand": p.get("expand")}));
     }
     let (mode, span) = o.span(s)?;
+    if o.split == Split::Lanes && !matches!(mode, PlayMode::Song) {
+        return Err(Error::BadParam("playlist tracks are split from the song: set 'mode' to song or loop".into()));
+    }
     let seconds = o.seconds(s)?;
     check_length(s, seconds, o.sample_rate)?;
     let label = format!("Export {}", Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path));
@@ -273,7 +279,7 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
             master.effects.clear();
         }
         let (parts, folder) = if o.split == Split::Single {
-            (vec![Part { file: path.to_string(), solo: None }], None)
+            (vec![Part { file: path.to_string(), solo: None, lane: None }], None)
         } else {
             (stems(&project, &o, path), Some(path.to_string()))
         };
@@ -283,8 +289,33 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
     Ok(made.value)
 }
 
-/// The files of a split export: one per channel, or per mixer insert, that sounds.
+/// The files of a split export: one per channel, mixer insert or playlist track that sounds.
 fn stems(project: &Project, o: &RenderOptions, path: &str) -> Vec<Part> {
+    let extension = match o.format {
+        Format::Flac => "flac",
+        Format::Mp3 => "mp3",
+        Format::Ogg => "ogg",
+        _ => "wav",
+    };
+    let file = |number: usize, name: &str| {
+        // File names come from channel, insert and track names: keep only what every file system accepts.
+        let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect();
+        format!("{path}/{number:02} {}.{extension}", name.trim())
+    };
+    if o.split == Split::Lanes {
+        // An unmuted track with a clip that plays sound (not only automation) gets a file.
+        let sounds = |lane: usize| project.clips.iter().any(|c| c.track == lane && !c.muted && !matches!(c.source, ClipSource::Automation { .. }));
+        return project
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(i, track)| !track.muted && sounds(*i))
+            .map(|(i, track)| {
+                let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
+                Part { file: file(i + 1, &name), solo: None, lane: Some(i) }
+            })
+            .collect();
+    }
     // (number in the file name, name, the channels it holds)
     let parts: Vec<(usize, String, Vec<usize>)> = if o.split == Split::Channels {
         project.channels.iter().enumerate().map(|(i, c)| (i + 1, c.name.clone(), vec![i])).collect()
@@ -297,18 +328,10 @@ fn stems(project: &Project, o: &RenderOptions, path: &str) -> Vec<Part> {
         };
         project.mixer.iter().enumerate().map(|(i, insert)| (i, name(i, insert), routed(i))).collect()
     };
-    let extension = match o.format {
-        Format::Flac => "flac",
-        Format::Mp3 => "mp3",
-        Format::Ogg => "ogg",
-        _ => "wav",
-    };
     let part = |(number, name, channels): (usize, String, Vec<usize>)| {
         // Mute and solo as set: what is silent in the mix gets no file.
         let sounding: Vec<usize> = channels.into_iter().filter(|i| project.channel_audible(*i)).collect();
-        // File names come from channel and insert names: keep only what every file system accepts.
-        let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect();
-        (!sounding.is_empty()).then(|| Part { file: format!("{path}/{number:02} {}.{extension}", name.trim()), solo: Some(sounding) })
+        (!sounding.is_empty()).then(|| Part { file: file(number, &name), solo: Some(sounding), lane: None })
     };
     parts.into_iter().filter_map(part).collect()
 }
@@ -425,7 +448,7 @@ mod tests {
     use loopcraft_project::{Plugin, PluginKind};
 
     use super::*;
-    use loopcraft_project::Channel;
+    use loopcraft_project::{Channel, Clip, Pattern};
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
         s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
@@ -865,6 +888,62 @@ mod tests {
         let files = out["files"].as_array().unwrap();
         assert!(files.len() == sounding - 1 && files.iter().all(|f| f.as_str().unwrap().ends_with(".flac")), "{out}");
         assert!(!s.project.channels[1].muted && s.project.channels[0].muted, "the project itself is untouched");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn playlist_track_stems_line_up_and_part_lanes_that_share_a_channel() {
+        let (mut s, dir) = demo();
+        // One channel's notes in two one-bar patterns: on track 1 at bar 1, on track 2 at bar 3.
+        let mut project = (*s.project).clone();
+        for insert in &mut project.mixer {
+            insert.effects.clear();
+        }
+        project.mixer[0].volume = 0.25;
+        let (bar, id) = (project.bar_ticks(), project.channels[0].id);
+        let notes = project.patterns[0].notes.get(&id).cloned().unwrap_or_default();
+        assert!(!notes.is_empty(), "the demo's first channel plays in its first pattern");
+        let first = project.patterns.len();
+        for name in ["A", "B"] {
+            project.patterns.push(Pattern { name: name.into(), notes: [(id, notes.clone())].into(), bars: 1, ..Pattern::default() });
+        }
+        let clip = |track: usize, start: u32, index: usize| Clip {
+            track,
+            start,
+            len: bar,
+            offset: 0,
+            source: ClipSource::Pattern { index },
+            muted: false,
+            group: 0,
+            audio: Default::default(),
+        };
+        project.clips = vec![clip(0, 0, first), clip(1, 2 * bar, first + 1)];
+        // Automation alone makes no file.
+        project.automation.push(Default::default());
+        project.clips.push(Clip { source: ClipSource::Automation { index: project.automation.len() - 1 }, ..clip(2, 0, 0) });
+        project.tracks[0].name = "Lane A".into();
+        project.tracks[1].name = String::new();
+        project.tracks[2].name = "Moves".into();
+        s.replace_project(project, None);
+        let options = json!({"mode": "song", "tail_mode": "cut", "sample_rate": 8000, "bits": 32});
+        export(&mut s, "file.export", &dir.join("mix.wav"), &[options.clone()]);
+        let mix = read(dir.join("mix.wav").to_str().unwrap());
+        let out = export(&mut s, "file.export", &dir.join("lanes"), &[options, json!({"split": "lanes"})]);
+        let files: Vec<&str> = out["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+        let names: Vec<&str> = files.iter().map(|f| f.rsplit('/').next().unwrap()).collect();
+        assert_eq!(names, ["01 Lane A.wav", "02 Track 2.wav"], "{out}");
+        let (a, b) = (read(files[0]), read(files[1]));
+        assert!(a.frames() == mix.frames() && b.frames() == mix.frames(), "every file runs from the start of the song");
+        let frame = |tick: u32| (song_secs(&s.project, f64::from(tick)) * 8000.0) as usize;
+        let peak = |audio: &AudioBuffer, from: u32, to: u32| audio.channels[0][frame(from)..frame(to)].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(peak(&a, 0, bar) > 0.01 && peak(&b, 2 * bar, 3 * bar) > 0.01, "each lane plays its notes");
+        assert!(peak(&b, 0, 2 * bar) < 1e-6 && peak(&a, 2 * bar, 3 * bar) < 1e-3, "and only its own");
+        let worst = (0..mix.frames()).map(|i| (a.channels[0][i] + b.channels[0][i] - mix.channels[0][i]).abs()).fold(0.0, f32::max);
+        assert!(worst < 1e-3, "the lanes add up to the mix: {worst}");
+        assert_eq!(s.project.clips.iter().filter(|c| c.muted).count(), 0, "the project itself is untouched");
+        // A pattern has no playlist tracks.
+        let p = json!({"path": dir.join("pattern").to_str().unwrap(), "mode": "pattern", "split": "lanes"});
+        assert!(s.execute("file.export", &p).is_err() && !dir.join("pattern").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 
 use loopcraft_audio::{Offline, PlayMode, SampleBank};
 use loopcraft_dsp::AudioBuffer;
-use loopcraft_project::Project;
+use loopcraft_project::{ClipSource, Project};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -109,10 +109,12 @@ pub struct Output {
     pub audio: Option<AudioBuffer>,
 }
 
-/// One render of a job: the file it becomes and, for a stem, the channels that sound in it.
+/// One render of a job: the file it becomes and, for a stem, the channels or the playlist track
+/// that sound in it.
 pub(crate) struct Part {
     pub file: String,
     pub solo: Option<Vec<usize>>,
+    pub lane: Option<usize>,
 }
 
 /// What a job renders, of which project.
@@ -163,7 +165,7 @@ impl RenderJob {
 
     /// A job that hands back the audio as rendered.
     pub(crate) fn audio(source: Source) -> Self {
-        Self::new(source, None, vec![Part { file: String::new(), solo: None }], None)
+        Self::new(source, None, vec![Part { file: String::new(), solo: None, lane: None }], None)
     }
 
     fn new(source: Source, write: Option<RenderOptions>, parts: Vec<Part>, folder: Option<String>) -> Self {
@@ -197,6 +199,12 @@ impl RenderJob {
         if let Some(sounding) = &part.solo {
             for (i, channel) in project.channels.iter_mut().enumerate() {
                 (channel.muted, channel.solo) = (!sounding.contains(&i), false);
+            }
+        }
+        // Only the lane's clips sound; automation clips on every lane go on moving what they move.
+        if let Some(lane) = part.lane {
+            for clip in project.clips.iter_mut().filter(|c| c.track != lane && !matches!(c.source, ClipSource::Automation { .. })) {
+                clip.muted = true;
             }
         }
         let (project, bank) = (Arc::new(project), bank.clone());
