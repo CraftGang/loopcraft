@@ -1209,29 +1209,19 @@ fn a_cut_goes_to_the_editor_it_came_over() {
     use egui::{Event, Key, Modifiers, PointerButton};
     let cmd = Modifiers::COMMAND;
     let cut = || [Event::ModifiersChanged(cmd), Event::Cut, released(Key::X, cmd)];
-    for case in ["moved away after", "moved away next", "came onto it", "let go first", "browser"] {
-        let mut session = bare();
-        session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: true, piano_roll: true, ..session.view };
-        session.view.floating.piano_roll = true;
-        let mut rig = Rig::windows(session, PACE, |app| app);
-        rig.run("channel.step", json!({"channel": 0, "step": 0}));
-        rig.run("note.add", json!({"start": 0, "len": 48, "key": 60}));
-        // (Right of the piano roll's window, which floats over the start of the song.)
-        rig.run("playlist.addClip", json!({"start": 15 * 384}));
-        rig.h.state_mut().playlist.selected = vec![0];
-        rig.frames(2);
-        let (over, piano) = (rig.rect("playlist.clip0").center(), rig.rect("piano.grid").center());
+    for case in ["moved away after", "moved away next", "came onto it", "let go first", "browser", "browser came onto it"] {
+        let (mut rig, over, piano) = clip_and_notes();
         let notes = rig.app().session.project.patterns[0].notes.clone();
-        let start = if case == "came onto it" { piano } else { over };
+        let start = if case.ends_with("came onto it") { piano } else { over };
         native(&mut rig, vec![Event::PointerMoved(start)]);
         let button = |pressed| Event::PointerButton { pos: over, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         let mut batch = match case {
-            "came onto it" => vec![Event::PointerMoved(over)],
+            "came onto it" | "browser came onto it" => vec![Event::PointerMoved(over)],
             // A button let go of (a click would change the selection) is input that may move the keyboard.
             "let go first" => vec![button(false)],
             _ => vec![],
         };
-        if case == "browser" {
+        if case.starts_with("browser") {
             let press = Event::Key { key: Key::X, physical_key: Some(Key::X), pressed: true, repeat: false, modifiers: cmd };
             batch.extend([Event::ModifiersChanged(cmd), press, Event::Cut, released(Key::X, cmd)]);
         } else {
@@ -1246,6 +1236,50 @@ fn a_cut_goes_to_the_editor_it_came_over() {
         let project = &rig.app().session.project;
         assert!(project.clips.is_empty(), "{case}: the selected clip was cut");
         assert_eq!(project.patterns[0].notes, notes, "{case}: the notes stay");
+    }
+}
+
+/// A pattern with a note in the floating piano roll and a selected clip in the playlist beside
+/// it: the rig, and the middles of the clip and of the piano roll's grid.
+fn clip_and_notes() -> (Rig, egui::Pos2, egui::Pos2) {
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: true, piano_roll: true, ..session.view };
+    session.view.floating.piano_roll = true;
+    let mut rig = Rig::windows(session, PACE, |app| app);
+    rig.run("channel.step", json!({"channel": 0, "step": 0}));
+    rig.run("note.add", json!({"start": 0, "len": 48, "key": 60}));
+    // (Right of the piano roll's window, which floats over the start of the song.)
+    rig.run("playlist.addClip", json!({"start": 15 * 384}));
+    rig.h.state_mut().playlist.selected = vec![0];
+    rig.frames(2);
+    let (over, piano) = (rig.rect("playlist.clip0").center(), rig.rect("piano.grid").center());
+    (rig, over, piano)
+}
+
+/// Two cuts in one batch with the pointer moved between them go each to the editor it came
+/// over: the clip and the notes are both cut, whichever comes first, and whether the window
+/// system lost the presses or sent them too (a browser).
+#[test]
+fn two_cuts_in_a_batch_go_each_to_its_own_editor() {
+    use egui::{Event, Key, Modifiers};
+    let cmd = Modifiers::COMMAND;
+    for (first, browser) in [("clip", false), ("notes", false), ("clip", true), ("notes", true)] {
+        let case = format!("{first} first{}", if browser { ", browser" } else { "" });
+        let (mut rig, over, piano) = clip_and_notes();
+        assert!(!rig.app().session.project.patterns[0].notes.is_empty());
+        let (from, to) = if first == "clip" { (over, piano) } else { (piano, over) };
+        native(&mut rig, vec![Event::PointerMoved(from)]);
+        let press = Event::Key { key: Key::X, physical_key: Some(Key::X), pressed: true, repeat: false, modifiers: cmd };
+        let cut = || if browser { vec![press.clone(), Event::Cut, released(Key::X, cmd)] } else { vec![Event::Cut, released(Key::X, cmd)] };
+        let mut batch = vec![Event::ModifiersChanged(cmd)];
+        batch.extend(cut());
+        batch.push(Event::PointerMoved(to));
+        batch.extend(cut());
+        batch.push(Event::ModifiersChanged(Modifiers::NONE));
+        native(&mut rig, batch);
+        let project = &rig.app().session.project;
+        assert!(project.clips.is_empty(), "{case}: the selected clip was cut");
+        assert!(project.patterns[0].notes.is_empty(), "{case}: the notes were cut");
     }
 }
 
