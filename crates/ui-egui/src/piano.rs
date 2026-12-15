@@ -161,6 +161,7 @@ enum Pick {
     /// A tool of [`pianotools::TOOLS`] whose dialog to open.
     Dialog(&'static str),
     Props,
+    ExportMidi,
     SelectAll,
     Invert,
 }
@@ -539,6 +540,10 @@ fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
     let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.menu", id, label, true);
     // The submenus' own entries, registered once the items have let go of the app.
     let mut subs: Vec<(&str, &str, Response)> = Vec::new();
+    if item(ui, "exportMidi", "Export score as MIDI…") {
+        pick = Some(Pick::ExportMidi);
+    }
+    ui.separator();
     let on_grid = json!({"grid": grid});
     for (id, label, command, params) in [
         ("quantize", "Quantize (Ctrl+Q)", "note.quantize", on_grid.clone()),
@@ -1659,6 +1664,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         Some(Pick::Run(command, params)) => drop(app.note_tool(command, params)),
         // A dialog opens on the grid in use and on the level the lane shows, where its tool has those.
         Some(Pick::Dialog(id)) => pianotools::open(app, id, &json!({"grid": tool_grid, "len": tool_grid, "field": name})),
+        Some(Pick::ExportMidi) => crate::export::piano_score(app),
         Some(Pick::Props) => open_props(app, notes),
         // With a time selection, all is all of it.
         Some(Pick::SelectAll) => app.piano.selected = set.range.map_or_else(|| (0..notes.len()).collect(), |range| in_range(notes, range)),
@@ -1908,6 +1914,44 @@ mod tests {
         h.state_mut().exec("note.add", json!({"start": 960, "key": 72}));
         h.run_steps(1);
         assert!(notes(&h).len() == 3 && h.state().piano.selected.is_empty());
+    }
+
+    #[test]
+    fn the_tools_menu_exports_the_displayed_score_with_its_leading_rest() {
+        let mut h = harness();
+        let app = h.state_mut();
+        app.exec("pattern.add", json!({})).unwrap();
+        let pattern = app.session.pattern;
+        app.session.execute("channel.add", &json!({"kind": "triple-osc", "name": "Melody"})).unwrap();
+        let melody = app.session.channel;
+        for (start, len, key, vel) in [(120, 48, 72, 90_u8), (240, 24, 76, 64)] {
+            app.exec("note.add", json!({"start": start, "len": len, "key": key, "vel": f32::from(vel) / 127.0})).unwrap();
+        }
+        app.session.execute("channel.add", &json!({"kind": "pluck", "name": "Bass"})).unwrap();
+        app.exec("note.add", json!({"start": 0, "key": 36})).unwrap();
+        let source = app.session.project.patterns[pattern].clone();
+        let path = std::env::temp_dir().join(format!("loopcraft-piano-score-{}", std::process::id()));
+        let name = path.to_str().unwrap().to_string();
+        app.picker = Some(Box::new(move |dialog| {
+            assert_eq!(dialog, crate::FileDialog::ExportMidi);
+            Some(name.clone())
+        }));
+        h.run_steps(2);
+        click(&mut h, "piano.channel");
+        click(&mut h, &format!("piano.channel.{melody}"));
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.exportMidi");
+
+        let path = path.with_extension("mid");
+        let app = h.state_mut();
+        app.exec("pattern.add", json!({})).unwrap();
+        app.exec("file.importMidi", json!({"path": path, "mode": "intoPattern", "channel": melody})).unwrap();
+        let imported = &app.session.project.patterns[app.session.pattern].notes;
+        let id = app.session.project.channels[melody].id;
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[&id], source.notes[&id]);
+        assert_eq!(app.session.project.patterns[pattern], source);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

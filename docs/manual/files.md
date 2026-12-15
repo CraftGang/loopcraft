@@ -208,6 +208,8 @@ lies; muted clips and muted tracks give nothing.
 | Muted notes, slide notes | Never written, and counted |
 | A note's own pan and fine pitch | Dropped, and counted: in a MIDI file pan is a setting of the whole channel |
 
+In the piano roll, choose **Tools → Export score as MIDI…** to save the displayed channel’s notes.
+
 By command (`file.exportMidi`) there are three more options. `what: "channel"` writes the score of
 one piano roll: only the notes of one channel (the selected one, or `channel`) in the selected
 pattern, at their own times, so a leading rest stays a rest. `expand: true` writes what is heard

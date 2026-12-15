@@ -26,7 +26,7 @@
 //! Drum instruments go to MIDI channel 10 on the General MIDI percussion keys of their pieces, and
 //! come back from them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -1603,8 +1603,9 @@ pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut r = Report::default();
     let smf = file_of(project, s.pattern, song, only, single, flag(p, "expand").unwrap_or(false), &mut r);
-    if shares_midi_channels(project) {
-        r.warn("more than fifteen melodic channels: some share a MIDI channel (each still has its own track)".into());
+    let mut used = BTreeSet::new();
+    if smf.tracks.iter().filter_map(|t| t.notes.first()).any(|n| n.channel != midi::DRUMS && !used.insert(n.channel)) {
+        r.warn("some exported instruments share a melodic MIDI channel".into());
     }
     let notes: usize = smf.tracks.iter().map(|t| t.notes.len()).sum();
     let bytes = midi::try_write(&smf).map_err(|e| Error::Io(format!("{path}: MIDI encoding failed: {e}")))?;

@@ -52,7 +52,16 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
 /// cancelled file dialog or an export that is refused (its reason is in the hint bar) keeps the
 /// dialog open.
 fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
-    let dialog = match (options.format, options.split) {
+    let Some(path) = pick_path(app, options.format, options.split) else { return false };
+    let mut params = json!(options);
+    params["path"] = json!(path);
+    // (A MIDI file is written at once: there is nothing to render.)
+    params["background"] = json!(true);
+    app.exec("file.export", params).is_some()
+}
+
+fn pick_path(app: &mut LoopcraftApp, format: Format, split: Split) -> Option<String> {
+    let dialog = match (format, split) {
         (Format::Midi, _) => FileDialog::ExportMidi,
         (Format::Wav, Split::Single) => FileDialog::ExportWav,
         (Format::Flac, Split::Single) => FileDialog::ExportFlac,
@@ -60,11 +69,11 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
         (Format::Ogg, Split::Single) => FileDialog::ExportOgg,
         _ => FileDialog::ExportFolder,
     };
-    let Some(mut path) = app.picker.as_mut().and_then(|pick| pick(dialog)) else { return false };
+    let mut path = app.picker.as_mut()?(dialog)?;
     // A name typed without an extension gets the format's, as a saved project gets its own: not
     // every host's file dialog adds it.
     if dialog != FileDialog::ExportFolder && std::path::Path::new(&path).extension().is_none() {
-        let extension = match options.format {
+        let extension = match format {
             Format::Wav => "wav",
             Format::Flac => "flac",
             Format::Mp3 => "mp3",
@@ -73,11 +82,13 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
         };
         path = format!("{path}.{extension}");
     }
-    let mut params = json!(options);
-    params["path"] = json!(path);
-    // (A MIDI file is written at once: there is nothing to render.)
-    params["background"] = json!(true);
-    app.exec("file.export", params).is_some()
+    Some(path)
+}
+
+pub(crate) fn piano_score(app: &mut LoopcraftApp) {
+    if let Some(path) = pick_path(app, Format::Midi, Split::Single) {
+        app.exec("file.exportMidi", json!({"path": path, "what": "channel"}));
+    }
 }
 
 /// The rows of a dialog of options: a caption on the left, the control's rect on the right. Its

@@ -1163,6 +1163,10 @@ fn a_piano_roll_exports_its_own_score_alone() {
     let mut p = Project::default();
     let synth = |name: &str| Channel { name: name.into(), plugin: Plugin::new(PluginKind::TripleOsc), ..Channel::default() };
     let bass = p.add_channel(synth("Bass")).unwrap();
+    // Fifteen melodic MIDI channels later, the melody uses the same MIDI channel as the bass.
+    for _ in 0..14 {
+        p.add_channel(synth("Unused")).unwrap();
+    }
     let melody = p.add_channel(synth("Melody")).unwrap();
     let n = |start: u32, len: u32, key: u8, vel: u8| Note { start, len, key, vel: f32::from(vel) / 127.0, ..Note::default() };
     p.patterns[0].notes.insert(p.channels[bass].id, vec![n(0, 96, 36, 120), n(96, 96, 43, 110)]);
@@ -1175,12 +1179,16 @@ fn a_piano_roll_exports_its_own_score_alone() {
 
     let out = run(&mut s, "file.exportMidi", json!({"path": path, "what": "channel"}));
     assert_eq!((&out["tracks"], &out["notes"]), (&json!(1), &json!(3)));
+    assert_eq!(out["warnings"], json!([]));
     assert_eq!(s.project.patterns[0], source, "the source pattern is left as it was");
     // Back into an empty pattern: the melody, rest and all, and nothing of the bass.
     run(&mut s, "file.importMidi", json!({"path": path, "mode": "intoPattern", "pattern": 1, "channel": melody}));
     assert_eq!(notes_of(&s, 1, melody), notes_of(&s, 0, melody));
     assert_eq!(notes_of(&s, 1, melody)[0], (120, 48, 72, 90));
     assert!(notes_of(&s, 1, bass).is_empty());
+
+    let both = run(&mut s, "file.exportMidi", json!({"path": path, "what": "pattern"}));
+    assert!(both["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("share")));
 
     // Another channel by its index; one that is not there is an error.
     assert_eq!(run(&mut s, "file.exportMidi", json!({"path": path, "what": "channel", "channel": bass}))["notes"], 2);
