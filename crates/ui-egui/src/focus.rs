@@ -1233,6 +1233,29 @@ mod tests {
     }
 
     #[test]
+    fn the_keyboard_brings_an_installed_instrument_out_of_sight_into_it() {
+        crate::pickers::tests::installed();
+        let mut rig = rig();
+        let none = Modifiers::NONE;
+        press(&mut rig, none, Key::F10);
+        while at(&rig) != "menu.add" {
+            press(&mut rig, none, Key::ArrowRight);
+        }
+        press(&mut rig, none, Key::ArrowDown);
+        // End goes to the last installed instrument, far down a list that scrolls: it is brought
+        // into sight, and Enter adds it.
+        press(&mut rig, none, Key::End);
+        assert_eq!(at(&rig), "menu.add.installed.59");
+        let app = rig.app();
+        let shown = app.last_widgets.iter().rposition(|(id, _)| id == "menu.add.installed.59").is_some_and(|n| !app.last_clipped.contains(&n));
+        assert!(shown, "the entry the keyboard is on is in sight");
+        let channels = rig.app().session.project.channels.len();
+        press(&mut rig, none, Key::Enter);
+        let project = &rig.app().session.project;
+        assert_eq!((project.channels.len(), project.channels.last().map(|c| c.plugin.name())), (channels + 1, Some("Pad 59")));
+    }
+
+    #[test]
     fn the_menu_bar_is_opened_walked_and_left_by_keys() {
         let mut rig = rig();
         let none = Modifiers::NONE;

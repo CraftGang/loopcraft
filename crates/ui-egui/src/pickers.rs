@@ -503,7 +503,7 @@ fn align_editors(app: &LoopcraftApp, ctx: &egui::Context, workspace: Rect) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use loopcraft_engine::Session;
 
@@ -541,7 +541,7 @@ mod tests {
 
     /// The installed plugins the tests see, the same in each (they share the list): Keys first,
     /// then more pads than a menu has room for.
-    fn installed() {
+    pub(crate) fn installed() {
         use loopcraft_engine::hosting::{Found, set_installed};
         let found = |n: usize, name: String| Found {
             format: loopcraft_project::Format::Clap,

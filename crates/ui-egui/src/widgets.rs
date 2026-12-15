@@ -179,6 +179,10 @@ pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, l
     app.register_in(ui, &format!("{menu}.{item}"), button.rect);
     access(app, ui, button.id, |node| node.set_role(Role::MenuItem));
     app.focus.entry(&button, label, focus::Menu::Item);
+    // The keyboard can move to an entry a scroll area has out of sight: it is brought into sight.
+    if button.gained_focus() {
+        button.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
     if button.clicked() {
         ui.close();
     }

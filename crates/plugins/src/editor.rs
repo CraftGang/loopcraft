@@ -140,6 +140,8 @@ mod win32 {
         pub fn user_size(&self) -> Option<(u32, u32)> {
             None
         }
+
+        pub fn revert(&mut self) {}
     }
 
     impl Drop for Window {
@@ -202,7 +204,7 @@ mod cocoa {
     use objc2::runtime::ProtocolObject;
     use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
     use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowDelegate, NSWindowStyleMask};
-    use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+    use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
     define_class!(
         // SAFETY: NSObject has no subclassing requirements; the delegate adds no `Drop`.
@@ -223,6 +225,13 @@ mod cocoa {
                 sender.orderOut(None);
                 crate::wake();
                 false
+            }
+
+            // A drag of its edges: the interface is woken to pass the new size on to the editor
+            // (`Window::user_size`), which it would otherwise do only at its next frame.
+            #[unsafe(method(windowDidResize:))]
+            fn window_did_resize(&self, _notification: &NSNotification) {
+                crate::wake();
             }
         }
     );
@@ -298,6 +307,12 @@ mod cocoa {
             self.closed.load(Ordering::Acquire)
         }
 
+        /// Puts the window back to the size the editor was last given.
+        pub fn revert(&mut self) {
+            let (width, height) = self.size.get();
+            resize_window(&self.window, width, height);
+        }
+
         /// The size the user dragged the window to, when it is not the one the editor was given.
         pub fn user_size(&self) -> Option<(u32, u32)> {
             let frame = self.window.contentView()?.frame();
@@ -355,6 +370,7 @@ impl Window {
     pub fn user_size(&self) -> Option<(u32, u32)> {
         None
     }
+    pub fn revert(&mut self) {}
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]

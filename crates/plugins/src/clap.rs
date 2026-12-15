@@ -528,10 +528,12 @@ impl Instance {
                 // The user dragged the window's edges: the plugin is offered that size, rounded
                 // to one it can take, and the window is fitted to what it settled on.
                 // SAFETY: its own editor extension, on the main thread, while the editor shows.
+                // A size it will not adjust to, or will not take, leaves it at the size it has,
+                // which the window goes back to.
                 let taken = self
                     .call(|plugin| unsafe {
-                        (*gui).adjust_size.map(|f| f(plugin, &mut width, &mut height));
-                        if (*gui).set_size.is_some_and(|set| set(plugin, width, height)) {
+                        let adjusted = (*gui).adjust_size.is_some_and(|f| f(plugin, &mut width, &mut height));
+                        if adjusted && (*gui).set_size.is_some_and(|set| set(plugin, width, height)) {
                             return true;
                         }
                         (*gui).get_size.is_some_and(|f| f(plugin, &mut width, &mut height))
@@ -539,6 +541,8 @@ impl Instance {
                     .unwrap_or(false);
                 if taken {
                     window.resize(width, height);
+                } else {
+                    window.revert();
                 }
             }
         }
