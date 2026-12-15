@@ -27,8 +27,8 @@
 //!   letter goes to the next entry that begins with it, Right opens a submenu (or the next menu
 //!   of the bar), Left closes one (or opens the menu before), Escape closes one level;
 //! - **grids** ([`Cell`]): the steps of a rack row, a row's own controls, the drum pads, the
-//!   playlist's pattern list and its track headers (all of them together: Up and Down from track
-//!   to track, Left and Right along a header) are each one Tab stop that remembers where the
+//!   playlist's pattern list and its track headers (all of them together, with the header rows of
+//!   the track groups: Up and Down from row to row, Left and Right along one) are each one Tab stop that remembers where the
 //!   keyboard was in it. The arrows walk the cells (Ctrl+Left and Ctrl+Right a beat of steps, Home
 //!   and End to the ends of the row); the mixer's strips are walked the same way, each control
 //!   staying a Tab stop (a strip as one stop would trap the keyboard on its fader, which Up and
@@ -1905,12 +1905,14 @@ mod tests {
         rig.run("playlist.trackGroup", json!({"group": 1, "folded": true}));
         rig.h.state_mut().playlist.selected.clear();
         let before = clips(&rig);
-        rig.h.state_mut().time_command("playlist.pasteTime");
-        rig.frames(2);
+        // (The playlist's keys are for the pointer over it.)
+        let over = rig.rect("playlist.grid").center();
+        rig.send("ui.move", json!({"x": over.x, "y": over.y}));
+        press(&mut rig, Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
         assert_eq!(clips(&rig), before);
-        // Unfolded, the same paste lands.
+        // Unfolded, the same keys paste.
         rig.run("playlist.trackGroup", json!({"group": 1, "folded": false}));
-        rig.h.state_mut().time_command("playlist.pasteTime");
+        press(&mut rig, Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
         assert_eq!(clips(&rig).len(), before.len() + 1);
     }
 
@@ -2023,20 +2025,59 @@ mod tests {
         focus(&mut rig, Role::Button, "Pattern 1");
         press(&mut rig, none, Key::Tab);
         let tracks = rig.app().session.project.tracks.len();
-        let shown: Vec<usize> = (0..tracks).filter(|t| *t >= 24 || t % 6 < 3).collect();
+        // Each group's header row is a row of the grid too, with its fold arrow under the names.
+        let mut shown = Vec::new();
+        for t in 0..tracks {
+            if t < 24 && t % 6 == 3 {
+                shown.push(format!("playlist.group{}.fold", t / 6 + 1));
+            }
+            if t >= 24 || t % 6 < 3 {
+                shown.push(format!("playlist.track{t}.name"));
+            }
+        }
         let in_sight = |rig: &Rig, id: &str| rig.rect("playlist.grid").y_range().contains(rig.rect(id).center().y);
-        for (step, track) in shown.iter().enumerate() {
+        for (step, row) in shown.iter().enumerate() {
             if step > 0 {
                 press(&mut rig, none, Key::ArrowDown);
             }
-            let name = format!("playlist.track{track}.name");
-            assert!(at(&rig) == name && in_sight(&rig, &name), "down to {track}: at {}", at(&rig));
+            assert!(at(&rig) == *row && in_sight(&rig, row), "down to {row}: at {}", at(&rig));
         }
-        for track in shown.iter().rev().skip(1) {
+        for row in shown.iter().rev().skip(1) {
             press(&mut rig, none, Key::ArrowUp);
-            let name = format!("playlist.track{track}.name");
-            assert!(at(&rig) == name && in_sight(&rig, &name), "up to {track}: at {}", at(&rig));
+            assert!(at(&rig) == *row && in_sight(&rig, row), "up to {row}: at {}", at(&rig));
         }
+    }
+
+    #[test]
+    fn tab_leaves_the_track_headers_past_a_groups_header_row_and_shift_tab_comes_back() {
+        let mut rig = rig();
+        let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+        // A group between tracks in sight: its header row is in the headers' one Tab stop.
+        rig.run("playlist.groupTracks", json!({"from": 1, "to": 2}));
+        focus(&mut rig, Role::Button, "Pattern 1");
+        press(&mut rig, none, Key::Tab);
+        assert_eq!(at(&rig), "playlist.track0.name");
+        press(&mut rig, none, Key::Tab);
+        assert_eq!(at(&rig), "playlist.grid");
+        press(&mut rig, shift, Key::Tab);
+        assert_eq!(at(&rig), "playlist.track0.name");
+        press(&mut rig, shift, Key::Tab);
+        assert_eq!(at(&rig), "playlist.pattern0");
+        // The group's row is reached with the arrows; Tab from it goes on to the grid and back.
+        press(&mut rig, none, Key::Tab);
+        press(&mut rig, none, Key::ArrowDown);
+        assert_eq!(at(&rig), "playlist.group1.fold");
+        press(&mut rig, none, Key::ArrowRight);
+        press(&mut rig, none, Key::ArrowRight);
+        assert_eq!(at(&rig), "playlist.group1.mute");
+        press(&mut rig, none, Key::Space);
+        assert!(rig.app().session.project.track_groups[0].muted);
+        press(&mut rig, none, Key::Tab);
+        assert_eq!(at(&rig), "playlist.grid");
+        press(&mut rig, shift, Key::Tab);
+        assert_eq!(at(&rig), "playlist.group1.mute");
+        press(&mut rig, none, Key::ArrowDown);
+        assert!(at(&rig).starts_with("playlist.track1."), "{}", at(&rig));
     }
 
     #[test]
