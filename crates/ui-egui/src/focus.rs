@@ -1897,17 +1897,21 @@ mod tests {
         let painted = clips(&rig);
         assert!(painted.len() > laid && painted.iter().filter(|c| c.0 != 3).count() == 1, "{painted:?}");
 
-        // An insertion paste (Ctrl+Shift+V) of a clip copied from a track that is now folded away
-        // is refused: nothing moves, nothing is laid.
+        // An insertion paste (Ctrl+Shift+V and the ruler's Paste both run it) of a clip copied
+        // from a track that is now folded away is refused: nothing moves, nothing is laid.
         rig.run("playlist.trackGroup", json!({"group": 1, "folded": false}));
         let copied = rig.run("playlist.addClip", json!({"track": 1, "start": 0}))["clip"].clone();
         rig.run("playlist.copyClips", json!({"clips": [copied]}));
         rig.run("playlist.trackGroup", json!({"group": 1, "folded": true}));
         rig.h.state_mut().playlist.selected.clear();
         let before = clips(&rig);
-        rig.h.get_by_label_contains("Playlist,").focus();
-        press(&mut rig, Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+        rig.h.state_mut().time_command("playlist.pasteTime");
+        rig.frames(2);
         assert_eq!(clips(&rig), before);
+        // Unfolded, the same paste lands.
+        rig.run("playlist.trackGroup", json!({"group": 1, "folded": false}));
+        rig.h.state_mut().time_command("playlist.pasteTime");
+        assert_eq!(clips(&rig).len(), before.len() + 1);
     }
 
     #[test]

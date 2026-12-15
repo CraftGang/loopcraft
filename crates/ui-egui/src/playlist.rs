@@ -193,7 +193,7 @@ impl LoopcraftApp {
 
     /// Runs a command on the selected time. One that takes time out of the song renumbers the
     /// clips, so the clip selection goes; the others keep it, or hand over the clips they name.
-    fn time_command(&mut self, command: &str) {
+    pub(crate) fn time_command(&mut self, command: &str) {
         if matches!(command, "playlist.cutTime" | "playlist.deleteTime") {
             self.playlist.selected.clear();
         }
