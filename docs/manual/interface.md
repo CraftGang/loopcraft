@@ -276,7 +276,7 @@ not have to visit every one:
 | A row of the channel rack | Two stops: the row's controls (mute, pan, volume, mixer track, name, selector), then its steps. Each remembers where you were in it | <kbd>←</kbd> <kbd>→</kbd> along the row, <kbd>↑</kbd> <kbd>↓</kbd> to the same control or step of the row above or below. On the steps <kbd>Ctrl</kbd>+<kbd>←</kbd> <kbd>→</kbd> go a beat; <kbd>Space</kbd> or <kbd>Enter</kbd> switches the step |
 | The drum pads | One stop | From pad to pad; <kbd>Enter</kbd> or <kbd>Space</kbd> strikes the pad for as long as it is held |
 | The playlist's pattern list | One stop | <kbd>↑</kbd> <kbd>↓</kbd> from pattern to pattern; <kbd>Enter</kbd> selects the one to place |
-| The playlist's track headers | One stop for all of them, before the grid. It remembers where you were | <kbd>↑</kbd> <kbd>↓</kbd> from track to track (the playlist scrolls along), <kbd>←</kbd> <kbd>→</kbd> along a header: name, menu key, padlock, record-arm light, mute light (a track under 40 points tall has only the name and the mute light). <kbd>Enter</kbd> on the name renames the track; on the menu key it opens the track's menu; on a light it switches it |
+| The playlist's track headers | One stop for all of them, before the grid. It remembers where you were | <kbd>↑</kbd> <kbd>↓</kbd> from track to track and onto a track group's header row (the playlist scrolls along; a folded group's tracks are stepped over), <kbd>←</kbd> <kbd>→</kbd> along a header: name, menu key, padlock, record-arm light, mute light (a track under 40 points tall has only the name and the mute light), or along a group's row: fold arrow, name, mute light. <kbd>Enter</kbd> on the name renames the track; on the menu key it opens the track's menu; on a light it switches it |
 | The mixer | Every control of a strip, as before | <kbd>←</kbd> <kbd>→</kbd> to the same control of the strip beside it (the mixer scrolls along), <kbd>↑</kbd> <kbd>↓</kbd> along the strip |
 
 A knob or a fader in a grid is turned with <kbd>↑</kbd> and <kbd>↓</kbd> (and
@@ -382,7 +382,6 @@ move further. …". Moving the cursor on lets that go.
   says what a key did. A screen reader can read the notes and clips but not act on one.
 - <kbd>Tab</kbd> reaches what is on screen: scroll a long rack or mixer to get to the rest.
 - The Menu key does not open a control's menu: use <kbd>Shift</kbd>+<kbd>F10</kbd>.
-- Drum pads are played with the mouse or the typing keyboard, not with <kbd>Enter</kbd>.
 - No screen reader was run against this version: what is described is what LoopCraft tells one.
 - The web version does not talk to screen readers: it paints into one canvas. The keys work there as on the desktop.
 - Which windows float, and the snap setting, are not part of the project file.
