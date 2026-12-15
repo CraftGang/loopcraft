@@ -795,10 +795,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // header row) comes into sight before the headers are laid out. A folded group's tracks take
     // no height: the first row shown beyond them, the way the arrow goes, comes into sight instead.
     let heading = app.focus.heading(headed).and_then(|(_, row, down)| {
-        let shown = |r: &usize| if r % 2 == 0 { starts_group(&project, r / 2) } else { shown_height(&project, r / 2) > 0.0 };
+        let shown = |r: &usize| if r.is_multiple_of(2) { starts_group(&project, r / 2) } else { shown_height(&project, r / 2) > 0.0 };
         let row = if down < 0 { (0..=row).rev().find(shown) } else { (row..2 * project.tracks.len()).find(shown) }?;
         let top = *tops.get(row / 2)?;
-        Some(if row % 2 == 0 { (top - GROUP_H, top) } else { (top, top + shown_height(&project, row / 2)) })
+        Some(if row.is_multiple_of(2) { (top - GROUP_H, top) } else { (top, top + shown_height(&project, row / 2)) })
     });
     {
         let view = &mut app.playlist;
