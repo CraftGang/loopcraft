@@ -548,11 +548,12 @@ impl Focus {
         self.on.is_some_and(|(_, cell)| cell.grid == grid && is((cell.col, cell.row))) || self.go.as_ref().is_some_and(|go| go.grid == grid && is(go.to))
     }
 
-    /// The column and row of `grid` an arrow sends the keyboard to this frame: a grid that scrolls
-    /// itself brings that cell into sight before laying it out.
-    pub fn heading(&self, grid: Id) -> Option<(usize, usize)> {
+    /// The column and row of `grid` an arrow sends the keyboard to this frame, and which way it
+    /// goes down the rows (−1, 0 or 1): a grid that scrolls itself brings that cell into sight
+    /// before laying it out.
+    pub fn heading(&self, grid: Id) -> Option<(usize, usize, i32)> {
         let go = self.go.as_ref().filter(|go| go.grid == grid)?;
-        Some((usize::try_from(go.to.0).ok()?, usize::try_from(go.to.1).ok()?))
+        Some((usize::try_from(go.to.0).ok()?, usize::try_from(go.to.1).ok()?, (go.to.1 - go.from.1).signum()))
     }
 
     /// What the keys ask of a grid with the keyboard on `cell`: Tab leaves its Tab stop as one, an
@@ -1895,6 +1896,18 @@ mod tests {
         rig.click("playlist.tool.draw");
         let painted = clips(&rig);
         assert!(painted.len() > laid && painted.iter().filter(|c| c.0 != 3).count() == 1, "{painted:?}");
+
+        // An insertion paste (Ctrl+Shift+V) of a clip copied from a track that is now folded away
+        // is refused: nothing moves, nothing is laid.
+        rig.run("playlist.trackGroup", json!({"group": 1, "folded": false}));
+        let copied = rig.run("playlist.addClip", json!({"track": 1, "start": 0}))["clip"].clone();
+        rig.run("playlist.copyClips", json!({"clips": [copied]}));
+        rig.run("playlist.trackGroup", json!({"group": 1, "folded": true}));
+        rig.h.state_mut().playlist.selected.clear();
+        let before = clips(&rig);
+        rig.h.get_by_label_contains("Playlist,").focus();
+        press(&mut rig, Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+        assert_eq!(clips(&rig), before);
     }
 
     #[test]
@@ -1990,6 +2003,35 @@ mod tests {
             rig.h.event(Event::PointerMoved(rig.rect(&format!("playlist.clip{clip}")).center()));
             rig.frames(3);
             assert!(rig.app().hint_shown.starts_with(hint), "{clip}: {}", rig.app().hint_shown);
+        }
+    }
+
+    #[test]
+    fn the_track_headers_arrows_step_over_folded_groups_into_sight() {
+        let mut rig = rig();
+        let none = Modifiers::NONE;
+        // Three tracks in sight, then three folded away, four times over: one of the folds comes
+        // at the foot of the view, where the next track shown is out of sight.
+        for (n, from) in (3..24).step_by(6).enumerate() {
+            rig.run("playlist.groupTracks", json!({"from": from, "to": from + 2}));
+            rig.run("playlist.trackGroup", json!({"group": n + 1, "folded": true}));
+        }
+        focus(&mut rig, Role::Button, "Pattern 1");
+        press(&mut rig, none, Key::Tab);
+        let tracks = rig.app().session.project.tracks.len();
+        let shown: Vec<usize> = (0..tracks).filter(|t| *t >= 24 || t % 6 < 3).collect();
+        let in_sight = |rig: &Rig, id: &str| rig.rect("playlist.grid").y_range().contains(rig.rect(id).center().y);
+        for (step, track) in shown.iter().enumerate() {
+            if step > 0 {
+                press(&mut rig, none, Key::ArrowDown);
+            }
+            let name = format!("playlist.track{track}.name");
+            assert!(at(&rig) == name && in_sight(&rig, &name), "down to {track}: at {}", at(&rig));
+        }
+        for track in shown.iter().rev().skip(1) {
+            press(&mut rig, none, Key::ArrowUp);
+            let name = format!("playlist.track{track}.name");
+            assert!(at(&rig) == name && in_sight(&rig, &name), "up to {track}: at {}", at(&rig));
         }
     }
 

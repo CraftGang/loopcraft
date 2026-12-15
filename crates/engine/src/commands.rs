@@ -915,6 +915,12 @@ fn playlist_track(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(link) = link {
         *insert = link;
     }
+    // A mute set by hand ends a solo: the soloed track no longer plays through its group's mute.
+    if p.get("muted").is_some() {
+        for track in &mut s.edit().tracks {
+            track.soloed = false;
+        }
+    }
     Ok(Value::Null)
 }
 

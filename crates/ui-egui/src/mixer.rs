@@ -175,7 +175,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (page, total) = (lane.width().max(1.0), m.strip * count.saturating_sub(1) as f32);
     // The strip an arrow sends the keyboard to comes into sight before the strips are laid out,
     // as the selected one does when it changes.
-    let heading = app.focus.heading(grid()).map(|(strip, _)| strip).filter(|strip| *strip < count);
+    let heading = app.focus.heading(grid()).map(|(strip, ..)| strip).filter(|strip| *strip < count);
     let state = &mut app.mixer;
     let selected_now = (std::mem::replace(&mut state.shown, (selected, m.strip)) != (selected, m.strip)).then_some(selected);
     for strip in heading.into_iter().chain(selected_now).filter(|strip| *strip > 0) {

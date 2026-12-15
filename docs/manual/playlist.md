@@ -192,12 +192,13 @@ The header row sits above the group's first track:
   tracks stay where they are when the rest is moved or deleted. Nothing lands on the row or on
   the folded tracks: a click, a drop or a paint stroke over the row lays nothing, a clip dragged
   over it keeps its track and moves only in time, a paste with the pointer over it goes to the
-  copied clips' own tracks, and a move or a paste that would take one of several clips onto a
-  folded track is refused. The arrow again unfolds it.
+  copied clips' own tracks, and a move or a paste (an insertion paste too) that would take one of
+  several clips onto a folded track is refused. **Ungroup** on a clip leaves its clip group's
+  members on folded tracks grouped. The arrow again unfolds it.
 - The light at its right mutes every track of the group, whatever each is set to itself; again
   brings them back. A muted group is left out of an export and the MIDI output as a muted track
   is. **Solo** on one of its tracks lets that track be heard; the group is muted again when the
-  solo ends, or once another track is unmuted by hand.
+  solo ends, or once any track's mute is set by hand.
 - Double-click its name to rename it. Right-click it for **Rename…**, **Color…** and **Ungroup**,
   which leaves the tracks where they are.
 
@@ -348,8 +349,9 @@ the clip under it, <kbd>Shift</kbd>+arrows select, <kbd>Alt</kbd>+arrows move th
 ## Known limits
 
 - A group holds tracks only, not other groups, and has no solo and no mixer track of its own.
-- A group's header row is not a row of the track headers' arrow-key grid: the arrows step over it,
-  and the playlist's cursor steps over a folded group's tracks.
+- A group's header row is not a row of the track headers' arrow-key grid: the arrows step over it
+  and over a folded group's tracks, bringing the next track shown into sight, and so does the
+  playlist's cursor.
 - A clip cut inside one of its fades (split, slice, chop, a cut of time) shares the fade between
   the two parts: the part that keeps the clip's end keeps the whole fade and stops where the fade
   had got to, and the other part fades over what was left of it, to or from silence. So the level

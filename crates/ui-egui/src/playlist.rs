@@ -197,7 +197,8 @@ impl LoopcraftApp {
         if matches!(command, "playlist.cutTime" | "playlist.deleteTime") {
             self.playlist.selected.clear();
         }
-        self.clip_command(command, json!({}));
+        // (A paste lands nothing on a folded group's tracks.)
+        self.clip_command(command, json!({"inSight": true}));
     }
 }
 
@@ -777,8 +778,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     app.playlist.selected.retain(reach);
     let rows_h = tops.last().copied().unwrap_or(0.0);
     let max_scroll_y = (rows_h - grid.height()).max(0.0);
-    // The track header an arrow sends the keyboard to comes into sight before the headers are laid out.
-    let heading = app.focus.heading(headed).and_then(|(_, track)| Some((*tops.get(track)?, tops.get(track)? + shown_height(&project, track))));
+    // The track header an arrow sends the keyboard to comes into sight before the headers are laid
+    // out. A folded group's tracks take no height: the first track shown beyond them, the way the
+    // arrow goes, comes into sight instead.
+    let heading = app.focus.heading(headed).and_then(|(_, track, down)| {
+        let shown = |t: &usize| shown_height(&project, *t) > 0.0;
+        let track = if down < 0 { (0..=track).rev().find(shown) } else { (track..project.tracks.len()).find(shown) }?;
+        Some((*tops.get(track)?, tops.get(track)? + shown_height(&project, track)))
+    });
     {
         let view = &mut app.playlist;
         if let Some((top, foot)) = heading {
@@ -1675,7 +1682,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             action = Some(("playlist.group", json!({"clips": group, "inSight": true})));
         }
         if item(ui, "ungroup", "Ungroup", clip.group != 0) {
-            action = Some(("playlist.ungroup", json!({"clips": [i]})));
+            action = Some(("playlist.ungroup", json!({"clips": [i], "inSight": true})));
         }
         if !matches!(clip.source, ClipSource::Automation { .. }) && item(ui, "consolidate", "Consolidate selected clips to audio…", true) {
             dialog = Some(("consolidate", json!({"clips": group, "effects": true})));

@@ -559,6 +559,14 @@ pub(crate) mod tests {
         run(&mut s, "playlist.copyClips", json!({"clips": [2]}));
         assert!(on_folded(&mut s, "playlist.pasteClips", json!({"track": 1, "inSight": true})));
         assert_eq!(s.project.clips.len(), 4);
+        // A paste that opens the song up is refused before it moves anything.
+        run(&mut s, "playlist.copyClips", json!({"clips": [0, 2]}));
+        assert!(on_folded(&mut s, "playlist.pasteTime", json!({"at": 0, "inSight": true})));
+        assert_eq!((s.project.clips.len(), starts(&s)), (4, vec![96, 480, 768, 1152]));
+        // Ungrouping the clip in sight leaves its folded partner in the group.
+        run(&mut s, "playlist.ungroup", json!({"clips": [1], "inSight": true}));
+        assert_eq!(of(&s)[..2], [1, 0]);
+        run(&mut s, "edit.undo", json!({}));
         run(&mut s, "playlist.trackGroup", json!({"group": 1, "folded": false}));
         run(&mut s, "playlist.ungroupTracks", json!({"group": 1}));
         s.edit().clips[0].track = 0;

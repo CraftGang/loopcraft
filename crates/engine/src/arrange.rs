@@ -372,6 +372,11 @@ fn paste_time(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam("nothing is copied: copy some time or some clips first".into()));
     }
     let at = tick(p, "at").or(s.view.arrange.time.map(|time| time.0)).unwrap_or_else(|| playhead(s));
+    // (Refused before the song opens up: the clips land on their own tracks.)
+    let last = s.project.tracks.len().saturating_sub(1);
+    for clip in &s.clips.clips {
+        in_sight_of(s, p, clip.track.min(last))?;
+    }
     ripple(s.edit(), at, at, len);
     let clips = place(s, at, None, p)?;
     let end = at.saturating_add(len).min(MAX_TICK);
@@ -1648,6 +1653,9 @@ mod tests {
         run(&mut s, "playlist.track", json!({"track": 0, "muted": false}));
         run(&mut s, "playlist.trackGroup", json!({"group": 1, "muted": true}));
         assert_eq!(audible(&s), [0]);
+        // Nor does it come back when that track is muted again.
+        run(&mut s, "playlist.track", json!({"track": 0, "muted": true}));
+        assert_eq!(audible(&s), Vec::<usize>::new());
     }
 
     #[test]
