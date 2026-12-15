@@ -772,6 +772,45 @@ mod tests {
     }
 
     #[test]
+    fn reversed_polarity_cancels_aligned_clips_after_reopening() {
+        use loopcraft_audio::{PlayMode, render_offline};
+        use loopcraft_audiofile::{WavFormat, encode_wav};
+        let dir = std::env::temp_dir().join(format!("loopcraft-mixer-polarity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sample = dir.join("tone.wav");
+        let tone = loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..8000).map(|i| 0.05 * (i as f32 * 0.07).sin()).collect()] };
+        std::fs::write(&sample, encode_wav(&tone, WavFormat::Float32)).unwrap();
+
+        let mut s = Session::default();
+        for (track, insert) in [(0, 1), (1, 2)] {
+            let added = s.execute("file.importSample", &json!({"path": sample})).unwrap();
+            let channel = &added["channel"];
+            s.execute("channel.set", &json!({"channel": channel, "insert": insert})).unwrap();
+            s.execute("playlist.addClip", &json!({"track": track, "audio": channel, "start": 0})).unwrap();
+        }
+        let render = |s: &Session| render_offline(s.project.clone(), s.bank(), 8000, PlayMode::Song, 0.0);
+        let summed = render(&s);
+        assert!(summed.channels.iter().all(|ch| ch.iter().any(|x| x.abs() > 0.02)));
+        s.execute("mixer.set", &json!({"insert": 2, "invert": true})).unwrap();
+        let assert_cancelled = |s: &Session| {
+            let master = render(s);
+            assert_eq!(master.frames(), summed.frames());
+            assert_eq!(master.channels.len(), 2);
+            assert!(master.channels.iter().flatten().all(|x| x.abs() < 1e-6));
+        };
+        assert_cancelled(&s);
+
+        let path = dir.join("mix.loopproj");
+        s.execute("file.save", &json!({"path": path})).unwrap();
+        let mut reopened = Session::default();
+        assert_eq!(reopened.execute("file.open", &json!({"path": path})).unwrap()["warnings"], json!([]));
+        assert_cancelled(&reopened);
+        reopened.execute("mixer.set", &json!({"insert": 2, "invert": false})).unwrap();
+        assert_eq!(render(&reopened).channels, summed.channels);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_track_state_is_copied_saved_and_loaded_without_its_routing() {
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));

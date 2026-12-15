@@ -83,10 +83,10 @@ in the rack), **Copy state to** (name, colour, level, pan, polarity and effects 
 routing stays), **Reverse polarity**, **Move left**, **Move right**, **Add track after**,
 **Save state…** and **Load state…** (a `.loopmix` file), **Reset**, **Delete track**.
 
-**Reverse polarity** (ticked while on) flips both sides of the track upside down after its level and
-pan. Use it when two recordings of the same source cancel each other: with one of two identical
-tracks reversed, they add up to silence. It is saved with the project; choose it again to switch it
-off.
+**Reverse polarity** flips both channels after the track's level and pan controls. If two aligned
+recordings of the same signal have opposite polarity, reversing one makes them add together. If the
+recordings are identical, aligned and at equal levels, reversing one makes them cancel to silence.
+A tick shows that polarity is reversed. The project saves this setting. Choose it again to turn it off.
 
 Deleting a track sends its channels to the master and removes the sends to it, its automation clips
 and its controller links. Moving a track keeps everything that points at it pointing at it. An

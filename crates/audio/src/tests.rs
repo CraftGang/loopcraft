@@ -111,34 +111,6 @@ fn sampler_plays_audio_clips_and_resumes_mid_clip() {
 }
 
 #[test]
-fn a_track_with_its_polarity_reversed_cancels_its_twin_and_sums_again_when_restored() {
-    // The same quiet mono tone twice, on two tracks into mixer tracks 1 and 2 at equal levels.
-    let mut p = Project::default();
-    p.tempo = 60.0;
-    for (track, insert) in [(0, 1), (1, 2)] {
-        let mut plugin = Plugin::new(PluginKind::Sampler);
-        plugin.sample = "tone".into();
-        let ch = p.add_channel(Channel { plugin, insert, ..Channel::default() }).unwrap();
-        let channel = p.channels[ch].id;
-        p.clips.push(Clip { track, start: 0, len: 96, offset: 0, source: ClipSource::Audio { channel }, muted: false, group: 0, audio: Default::default() });
-    }
-    let mut b = SampleBank::new();
-    b.insert("tone".into(), Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![(0..8000).map(|i| 0.05 * (i as f32 * 0.07).sin()).collect()] }));
-    let b = Arc::new(b);
-    let render = |p: &Project| render_offline(Arc::new(p.clone()), b.clone(), 8000, PlayMode::Song, 0.0);
-    let summed = render(&p);
-    assert!(summed.peak() > 0.02, "the two tones add up: {}", summed.peak());
-
-    p.mixer[2].invert = true;
-    let cancelled = render(&p);
-    assert!(cancelled.peak() < 1e-6, "the master is silent: {}", cancelled.peak());
-
-    p.mixer[2].invert = false;
-    let restored = render(&p);
-    assert_eq!(restored.channels, summed.channels, "switched back, the sum is as it was");
-}
-
-#[test]
 fn held_notes_sound_until_released_and_stop_rewinds() {
     let mut p = Project::default();
     let ch = p.add_channel(Channel { plugin: Plugin::new(PluginKind::TripleOsc), ..Channel::default() }).unwrap();
