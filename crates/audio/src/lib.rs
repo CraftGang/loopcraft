@@ -2539,7 +2539,8 @@ impl Renderer {
             let [l, r] = buf;
             unstaged += u32::from(fx.process_at(&ins.effects, l, r, key, impulses, hosts, sent, transports, self.sample_rate, tempo, song));
             let (pl, pr) = pan_gains(ins.pan);
-            let gain = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
+            let audible = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
+            let gain = if ins.invert { -audible } else { audible };
             *peak = [0.0; 2];
             for (s, g, p) in [(l, gain * pl, 0), (r, gain * pr, 1)] {
                 for x in s.iter_mut() {
