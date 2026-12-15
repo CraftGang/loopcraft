@@ -62,10 +62,14 @@ returns fed by sends. Set `include_master` to false to omit the full mix. In the
 ### Templates
 
 `file.saveAsTemplate {"name"}` keeps the project as a template of the user's. `file.templates`
-lists the built-in names, then the user's templates by file name. `file.newFromTemplate {"template"}` opens a built-in starter by its id, or
-else a template of the user's by that name; with `"own": true` it opens only the user's template
-whose file is named exactly that (as `file.templates` lists it), even one called `basic` or
-`empty`. That is what the File menu runs for one of them.
+lists the built-in names, then the user's templates by file name.
+
+`file.newFromTemplate {"template"}` looks for the name in this order: `basic` and `empty` are
+always the built-in ones; then a template of the user's by that name (cleaned as saving cleans it);
+then a starter by its id or title. So a template of the user's saved as `Mixing` opens in place of
+the Mixing starter. With `"own": true` it opens only the user's template whose file is named
+exactly that, as `file.templates` lists it, even one called `basic` or `empty`: that is what the
+File menu runs for one of them.
 
 ### MIDI files
 

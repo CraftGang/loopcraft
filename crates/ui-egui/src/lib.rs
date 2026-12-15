@@ -1934,10 +1934,10 @@ impl LoopcraftApp {
         let mut template = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (top, id) in MENUS {
-                // The Add menu scrolls: a click on its scroll bar must not close it (its entries
-                // close it themselves when chosen).
+                // The Add menu and File's list of templates scroll: a click on a scroll bar must
+                // not close them (their entries close them themselves when chosen).
                 let mut config = egui::containers::menu::MenuConfig::find(ui);
-                if top == "Add" {
+                if matches!(top, "Add" | "File") {
                     config = config.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
                 }
                 let button = egui::containers::menu::MenuButton::new(egui::RichText::new(top).font(t::font(t::BODY))).config(config);

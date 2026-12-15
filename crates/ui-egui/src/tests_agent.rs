@@ -656,8 +656,12 @@ fn a_long_list_of_ones_own_templates_scrolls_inside_a_short_window() {
     let window = rig.h.ctx.content_rect();
     let first = rig.rect("menu.file.template.0");
     assert!(window.contains(first.center()), "{first:?} in {window:?}");
-    // The last is out of sight, scrolled to and opened (once the unsaved tempo is let go).
     assert!(rig.app().out_of_sight("menu.file.template.29"));
+    // A click low on the scroll bar's track scrolls the list down and leaves the menu open.
+    rig.click_at(egui::pos2(first.right() - 3.0, window.bottom() - 40.0), json!({}));
+    assert!(rig.has("menu.file.template.0") && rig.rect("menu.file.template.0").top() < first.top(), "the menu stays open, scrolled");
+    // The last is scrolled to and opened, from a project at a tempo of its own.
+    rig.run("transport.tempo", json!({"bpm": 140}));
     rig.click("menu.file.template.29");
     if rig.has("confirm.dontsave") {
         rig.click("confirm.dontsave");
