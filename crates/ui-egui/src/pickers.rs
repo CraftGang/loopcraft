@@ -16,7 +16,7 @@ use crate::theme as t;
 use crate::widgets::{self, LINE};
 use crate::{LoopcraftApp, Panel, PluginTarget, mixer, workspace};
 
-const PAD: f32 = 12.0;
+pub(crate) const PAD: f32 = 12.0;
 /// A plugin's key in the plugin picker, and the space between two.
 const CELL: egui::Vec2 = vec2(150.0, 30.0);
 const GAP: f32 = 6.0;
