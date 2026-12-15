@@ -802,7 +802,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let add = Rect::from_min_max(pos2(rect.left() + 108.0, rect.bottom() - 30.0), pos2(rect.left() + 220.0, rect.bottom() - 9.0));
     let resp = widgets::icon_button(app, ui, "rack.add", add, Icon::Plus, false, t::TEXT(), "Add a channel");
     let (mut kind, mut installed) = (None, None);
-    egui::Popup::menu(&resp).show(|ui| {
+    // A click on the list's scroll bar must not close it: its entries close it when chosen.
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         widgets::menu_scroll(ui, "rack.add.menu", |ui| {
             for k in loopcraft_engine::workspace::visible_kinds().iter().filter(|k| k.is_generator()) {
                 if widgets::menu_item(app, ui, "rack.add.menu", k.id(), k.label(), true) {

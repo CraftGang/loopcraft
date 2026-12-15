@@ -1845,7 +1845,14 @@ impl LoopcraftApp {
         let mut recent = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (top, id) in MENUS {
-                let bar = ui.menu_button(egui::RichText::new(top).font(t::font(t::BODY)), |ui| {
+                // The Add menu scrolls: a click on its scroll bar must not close it (its entries
+                // close it themselves when chosen).
+                let mut config = egui::containers::menu::MenuConfig::find(ui);
+                if top == "Add" {
+                    config = config.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                }
+                let button = egui::containers::menu::MenuButton::new(egui::RichText::new(top).font(t::font(t::BODY))).config(config);
+                let (bar, _) = button.ui(ui, |ui| {
                     let mut subs: Vec<&str> = Vec::new();
                     for c in COMMANDS.iter() {
                         let Some(rest) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else { continue };
@@ -1914,8 +1921,8 @@ impl LoopcraftApp {
                         }
                     }
                 });
-                self.register(id, bar.response.rect);
-                self.focus.entry(&bar.response, top, focus::Menu::Bar);
+                self.register(id, bar.rect);
+                self.focus.entry(&bar, top, focus::Menu::Bar);
             }
         });
         if let Some(id) = chosen {

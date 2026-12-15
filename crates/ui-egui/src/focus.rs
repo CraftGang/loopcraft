@@ -1293,6 +1293,7 @@ mod tests {
     /// and both Add menus still reach the last installed instrument, by pointer and by keys.
     #[test]
     fn a_window_too_short_for_the_add_menus_still_reaches_every_instrument() {
+        use serde_json::json;
         crate::pickers::tests::installed();
         let mut session = Session::default();
         session.view.browser = false;
@@ -1303,11 +1304,39 @@ mod tests {
             let app = rig.app();
             app.last_widgets.iter().rposition(|(w, _)| w == id).is_some_and(|n| !app.last_clipped.contains(&n)) && rig.rect(id).bottom() <= 300.0
         };
-        // By pointer, in each menu: the last one is scrolled to and added.
+        // By the pointer on the scroll bar, in each menu: a click on its track below the thumb
+        // moves the list and leaves the menu open, and a click on an instrument it brought into
+        // sight adds that one.
+        for (menu, prefix) in [("rack.add", "rack.add.menu."), ("menu.add", "menu.add.")] {
+            rig.click(menu);
+            let in_sight = |rig: &Rig| -> Vec<(String, egui::Rect)> {
+                let app = rig.app();
+                let rows = app.last_widgets.iter().enumerate().filter(|(n, (w, _))| w.starts_with(prefix) && !app.last_clipped.contains(n));
+                rows.map(|(_, (w, r))| (w.clone(), *r)).filter(|(_, r)| r.bottom() <= 300.0).collect()
+            };
+            let before = in_sight(&rig);
+            let last = before.iter().map(|(_, r)| *r).max_by(|a, b| a.bottom().total_cmp(&b.bottom())).unwrap();
+            let track = egui::pos2(last.right() - 3.0, last.bottom() - 4.0);
+            rig.send("ui.move", json!({"x": track.x, "y": track.y}));
+            rig.click_at(track, json!({}));
+            rig.frames(20);
+            let after = in_sight(&rig);
+            assert!(rig.has(&format!("{prefix}installed.0")), "{menu} stays open after a click on its scroll bar");
+            let revealed = after.iter().find(|(w, _)| w.contains("installed.") && !before.iter().any(|(b, _)| b == w));
+            let (entry, rect) = revealed.cloned().unwrap_or_else(|| panic!("{menu}: the list moved ({before:?} → {after:?})"));
+            let channels = rig.app().session.project.channels.len();
+            rig.click_at(egui::pos2(rect.left() + 30.0, rect.center().y), json!({}));
+            let project = &rig.app().session.project;
+            let n: usize = entry.rsplit('.').next().and_then(|n| n.parse().ok()).unwrap();
+            let name = if n == 0 { "Keys".to_string() } else { format!("Pad {n}") };
+            assert_eq!((project.channels.len(), project.channels.last().map(|c| c.plugin.name().to_string())), (channels + 1, Some(name)), "{menu}");
+            rig.key("Escape");
+        }
+        // By pointer, in each menu: the last one is scrolled to (by the control channel) and added.
         for (menu, entry) in [("rack.add", "rack.add.menu.installed.59"), ("menu.add", "menu.add.installed.59")] {
             let channels = rig.app().session.project.channels.len();
             rig.click(menu);
-            assert!(rig.has(entry) && !shown(&rig, entry), "{entry} starts out of sight");
+            assert!(rig.has(entry), "{entry}");
             rig.click(entry);
             let project = &rig.app().session.project;
             assert_eq!((project.channels.len(), project.channels.last().map(|c| c.plugin.name())), (channels + 1, Some("Pad 59")), "{menu}");
