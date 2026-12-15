@@ -226,7 +226,14 @@ pub const CORE: &[Command] = &[
     cmd("automation.removePoint", "Delete automation point", "", "", "automation, index", automation_remove_point),
     cmd("automation.remove", "Delete automation clip", "", "", "automation", automation_remove),
     cmd("automation.favorite", "Star automation clip", "", "", "automation, on? (toggles when omitted)", automation_favorite),
-    cmd("mixer.set", "Mixer track settings", "", "", "insert?, name?, volume? (0–2, 1 = 0 dB), pan?, muted?, solo?, color?", mixer_set),
+    cmd(
+        "mixer.set",
+        "Mixer track settings",
+        "",
+        "",
+        "insert?, name?, volume? (0–2, 1 = 0 dB), pan?, invert? (reverse polarity), muted?, solo?, color?",
+        mixer_set,
+    ),
     cmd("mixer.select", "Select mixer track", "", "", "insert", mixer_select),
     cmd("mixer.addEffect", "Add effect", "", "", "insert?, kind (plugin id)", mixer_add_effect),
     cmd("mixer.removeEffect", "Remove effect", "", "", "insert?, slot", mixer_remove_effect),
@@ -926,6 +933,9 @@ fn mixer_set(s: &mut Session, p: &Value) -> Result<Value> {
     set_f32(p, "pan", &mut ins.pan, -1.0, 1.0);
     if let Some(solo) = flag(p, "solo") {
         ins.solo = solo;
+    }
+    if let Some(invert) = flag(p, "invert") {
+        ins.invert = invert;
     }
     Ok(Value::Null)
 }

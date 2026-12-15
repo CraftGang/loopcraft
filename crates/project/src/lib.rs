@@ -760,6 +760,8 @@ pub struct Insert {
     /// Linear gain; 1.0 = 0 dB.
     pub volume: f32,
     pub pan: f32,
+    /// Reverses the polarity of both sides after the level and pan, to line up recordings that cancel.
+    pub invert: bool,
     pub muted: bool,
     pub solo: bool,
     pub effects: Vec<EffectSlot>,
@@ -775,6 +777,7 @@ impl Default for Insert {
             color: [86, 98, 108],
             volume: 1.0,
             pan: 0.0,
+            invert: false,
             muted: false,
             solo: false,
             effects: Vec::new(),
@@ -1032,6 +1035,17 @@ mod tests {
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
         assert_eq!(p.channels.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_mixer_tracks_reversed_polarity_is_saved_and_older_files_load_it_off() {
+        let mut p = Project::default();
+        p.mixer[2].invert = true;
+        let json = serde_json::to_string(&p).unwrap();
+        let reopened = serde_json::from_str::<Project>(&json).unwrap();
+        assert!(reopened.mixer[2].invert && !reopened.mixer[1].invert);
+        let old: Insert = serde_json::from_str(r#"{"name": "Kick", "volume": 0.5}"#).unwrap();
+        assert!(!old.invert);
     }
 
     #[test]
