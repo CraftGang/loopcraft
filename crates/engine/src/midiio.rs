@@ -15,18 +15,18 @@
 //! counted in the answer's `dropped`, never passed over in silence.
 //!
 //! **Export** (`file.exportMidi`) writes the song (the playlist's pattern clips, as they play: a
-//! clip plays the notes that start inside it, once; muted clips and tracks are left out) or one
-//! pattern, a track per channel, with the tempo map of the tempo automation, the time signature
-//! and the markers. `expand` writes what is heard instead of what is written: arpeggios, echoes
+//! clip plays the notes that start inside it, once; muted clips and tracks are left out), one
+//! pattern, or one channel of a pattern (the score of a piano roll), a track per channel, with
+//! the tempo map of the tempo automation, the time signature and the markers. `expand` writes what is heard instead of what is written: arpeggios, echoes
 //! and layers played out, swing and the channel's time shift applied, silent channels left out.
 //! Cut groups, mono and polyphony limits end sounds, not notes, and are not written. Muted notes
 //! and slide notes are never written; a note's own pan and fine pitch are dropped (a pan would be
 //! a controller for the whole MIDI channel, not for the note) and counted.
 //!
-//! Drum instruments go to MIDI channel 10 on the General MIDI percussion keys of their pieces, and
-//! come back from them.
+//! Songs and patterns use General MIDI percussion keys on channel 10 for drums. A piano-roll
+//! score keeps each drum note at its written pitch on a pitched MIDI channel.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -51,7 +51,7 @@ pub(crate) const IMPORT_PARAMS: &str = "path, mode? (appendChannels|newProject|i
      soundfont? (path of an .sf2: every channel plays its preset of the file's program), tick? (where it lands), track? (the playlist track of its clips), \
      intoPattern: channel?, pattern?, part? (one track or channel of the file; all of them merged when omitted). Answers channels, patterns, notes, bpm, dropped, warnings";
 
-pub(crate) const EXPORT_PARAMS: &str = "path, what? (song|pattern; `mode` says the same), split? (byChannel|single: one track for all), expand? (true writes what is heard: arpeggios, echoes, layers, swing)";
+pub(crate) const EXPORT_PARAMS: &str = "path, what? (song|pattern|channel; channel is the piano roll's score, one channel of the selected pattern; `mode` says the same), channel? (for channel: the selected one when omitted), split? (byChannel|single: one track for all), expand? (true writes what is heard: arpeggios, echoes, layers, swing)";
 
 pub const COMMANDS: &[Command] = &[
     no_history(cmd("file.midiInfo", "MIDI file summary", "", "", "path: answers summary, tracks, notes, seconds, bpm, signature, warnings", |_, p| {
@@ -1454,8 +1454,8 @@ fn tempo_map(project: &Project, song: bool) -> Vec<midi::Tempo> {
     map
 }
 
-/// The file of the song (or of pattern `pattern`): see the module documentation for what is in it.
-fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: bool, r: &mut Report) -> midi::Smf {
+/// The file of the song (or of pattern `pattern`, or of its channel `only`): see the module documentation for what is in it.
+fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, single: bool, expand: bool, r: &mut Report) -> midi::Smf {
     // (pattern, first tick taken, one past the last tick taken, shift into song time)
     let spans: Vec<(usize, u32, u32, i64)> = if song {
         let clips = project.clips.iter().filter(|c| plays(project, c));
@@ -1468,7 +1468,10 @@ fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: 
     } else {
         vec![(pattern, 0, u32::MAX, 0)]
     };
-    let midi_channels: Vec<u8> = (0..project.channels.len()).map(|i| midi_channel(project, i)).collect();
+    let score = only.is_some() && !expand;
+    // A drum score carries piano-roll keys. Channel ten would make a kit interpret them as GM pieces.
+    let midi_channels: Vec<u8> =
+        project.channels.iter().enumerate().map(|(i, ch)| if score && is_drums(ch.plugin.kind) { 0 } else { midi_channel(project, i) }).collect();
     let mut notes: Vec<Vec<midi::Note>> = vec![Vec::new(); project.channels.len()];
     // Swing delays every second sixteenth by up to a third of a step, as playback does.
     let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(STEP) / 3.0;
@@ -1477,7 +1480,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: 
         let Some(pattern) = project.patterns.get(pattern) else { continue };
         for (id, written) in &pattern.notes {
             let Some((ch, live)) = project.channels.iter().enumerate().find(|(_, c)| c.id == *id) else { continue };
-            if expand && !project.channel_audible(ch) {
+            if only.is_some_and(|only| only != ch) || expand && !project.channel_audible(ch) {
                 continue;
             }
             let sounds = |n: &&Note| !n.muted && !n.slide;
@@ -1549,7 +1552,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: 
                     out.push(midi::Note {
                         start: (shift as f64 + at + e.at).round().clamp(0.0, f64::from(MAX_TICK)) as u32,
                         len: e.len.round().clamp(1.0, f64::from(MAX_TICK)) as u32,
-                        key: file_key(&owner.plugin, e.key),
+                        key: if score { e.key } else { file_key(&owner.plugin, e.key) },
                         vel: (e.vel * 127.0).round().clamp(1.0, 127.0) as u8,
                         channel: *on,
                     });
@@ -1583,14 +1586,67 @@ fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: 
     }
 }
 
+/// A note-off ends the oldest note of its key on its MIDI channel. For a written score,
+/// give notes that end out of start order another channel with the same instrument settings.
+/// When the pitched channels run out, format 1 can use another track.
+fn separate_score_notes(smf: &mut midi::Smf) -> Result<()> {
+    let [score] = smf.tracks.as_mut_slice() else { return Ok(()) };
+    let Some(first) = score.notes.first() else { return Ok(()) };
+    let primary = first.channel;
+    let mut channels = vec![primary];
+    channels.extend((0..16).filter(|&ch| ch != primary && ch != midi::DRUMS));
+
+    // For each key, the last end on each voice, in descending order. Reuse the first
+    // voice whose note-off can precede this one's, even if both notes are still sounding.
+    let mut ends: [Vec<u32>; 128] = std::array::from_fn(|_| Vec::new());
+    let mut tracks = Vec::new();
+    let mut voices = 0;
+    for mut note in std::mem::take(&mut score.notes) {
+        let end = note.start.saturating_add(note.len);
+        let last = &mut ends[usize::from(note.key & 127)];
+        let voice = last.partition_point(|&previous| previous > end);
+        if let Some(previous) = last.get_mut(voice) {
+            *previous = end;
+        } else {
+            last.push(end);
+        }
+        let track = voice / channels.len();
+        if track == tracks.len() {
+            if track > 0 && smf.format == 0 {
+                return Err(Error::BadParam("nested notes of one pitch need more MIDI channels than a single track allows; use split byChannel".into()));
+            }
+            if track >= MAX_PARTS {
+                return Err(Error::BadParam("too many nested notes of one pitch to round-trip this score".into()));
+            }
+            tracks.push(midi::Track { name: score.name.clone(), ..midi::Track::default() });
+        }
+        note.channel = channels[voice % channels.len()];
+        let output = &mut tracks[track];
+        if voice == voices {
+            output.changes.extend(score.changes.iter().cloned().map(|c| midi::Change { channel: note.channel, ..c }));
+            voices += 1;
+        }
+        output.notes.push(note);
+    }
+    smf.tracks = tracks;
+    Ok(())
+}
+
 pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
     let project = &s.project;
-    let song = match text(p, "what").or(text(p, "mode")) {
-        Some("song") => true,
-        Some("pattern") => false,
-        None => !project.clips.is_empty(),
-        Some(what) => return Err(Error::BadParam(format!("'{what}' is not song or pattern"))),
+    let (song, only) = match text(p, "what").or(text(p, "mode")) {
+        Some("song") => (true, None),
+        Some("pattern") => (false, None),
+        Some("channel") => {
+            let ch = index(p, "channel", s.channel)?;
+            if ch >= project.channels.len() {
+                return Err(missing("channel", ch));
+            }
+            (false, Some(ch))
+        }
+        None => (!project.clips.is_empty(), None),
+        Some(what) => return Err(Error::BadParam(format!("'{what}' is not song, pattern or channel"))),
     };
     let single = match text(p, "split") {
         None | Some("byChannel") => false,
@@ -1598,9 +1654,22 @@ pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
         Some(split) => return Err(Error::BadParam(format!("'split' is byChannel or single, not '{split}'"))),
     };
     let mut r = Report::default();
-    let smf = file_of(project, s.pattern, song, single, flag(p, "expand").unwrap_or(false), &mut r);
-    if shares_midi_channels(project) {
-        r.warn("more than fifteen melodic channels: some share a MIDI channel (each still has its own track)".into());
+    let expand = flag(p, "expand").unwrap_or(false);
+    let mut smf = file_of(project, s.pattern, song, only, single, expand, &mut r);
+    let mut used = BTreeSet::new();
+    if smf.tracks.iter().filter_map(|t| t.notes.first()).any(|n| n.channel != midi::DRUMS && !used.insert(n.channel)) {
+        r.warn("some exported instruments share a melodic MIDI channel".into());
+    }
+    if only.is_some() && !expand {
+        let omissions = r.dropped.iter().map(|(what, count)| format!("{what} ({count})")).collect::<Vec<_>>().join(", ");
+        if smf.tracks.is_empty() {
+            let detail = if omissions.is_empty() { String::new() } else { format!(": {omissions}") };
+            return Err(Error::BadParam(format!("No exportable notes in the piano roll{detail}")));
+        }
+        if !omissions.is_empty() {
+            r.warn(format!("MIDI score omitted {omissions}"));
+        }
+        separate_score_notes(&mut smf)?;
     }
     let notes: usize = smf.tracks.iter().map(|t| t.notes.len()).sum();
     let bytes = midi::try_write(&smf).map_err(|e| Error::Io(format!("{path}: MIDI encoding failed: {e}")))?;

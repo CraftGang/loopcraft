@@ -79,13 +79,14 @@ pentatonic, blues.
 
 ## The Tools menu
 
-The tools act on the selected notes; with none selected, on the time selection; with neither, on
-every note.
+Note editing tools act on the selected notes. With no notes selected, they use the time selection.
+With neither selection active, they edit every note.
 
 ![The Tools menu of the piano roll](images/piano-roll-tools.png)
 
 | Item | What it does |
 |---|---|
+| Export score as MIDI… | Saves the whole displayed channel in the current pattern, including its leading rest and notes outside the selection or time range |
 | Quantize (<kbd>Ctrl</kbd>+<kbd>Q</kbd>) | Moves note starts onto the grid |
 | Legato (<kbd>Ctrl</kbd>+<kbd>L</kbd>) | Stretches each note to the next |
 | Chop (<kbd>Ctrl</kbd>+<kbd>U</kbd>) | Cuts long notes into repeated short ones |

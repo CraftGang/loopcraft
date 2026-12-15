@@ -219,6 +219,15 @@ notes that start inside it, once, where it lies; muted clips and muted tracks gi
 | Muted notes, slide notes | Never written, and counted |
 | A note's own pan and fine pitch | Dropped, and counted: in a MIDI file pan is a setting of the whole channel |
 
+In the piano roll, choose **Tools → Export score as MIDI…** to save the displayed channel’s notes.
+Nested notes of the same pitch use extra MIDI channels as needed to keep their lengths. If the
+channels run out, the score uses another track. A drum score keeps the pitches written in the piano
+roll on pitched MIDI channels. The hint bar reports omissions, including muted and slide notes.
+If no notes can be exported, the file is left untouched.
+
+With `file.exportMidi`, set `what: "channel"` to export one channel of the selected pattern.
+It uses the selected channel unless you supply `channel`, and keeps the initial rest.
+
 Two choices of the export dialog are for a MIDI file only. **As heard** (`expand: true` by
 command) writes what is heard instead of what is written: arpeggios, note echoes and layered channels played out, swing and the
 channel's time shift applied, the channel's transpose, length and velocity settings applied, and
