@@ -223,6 +223,29 @@ fn save_open_export_round_trip() {
 }
 
 #[test]
+fn a_portamento_note_keeps_its_flag_through_save_and_open() {
+    let dir = std::env::temp_dir().join(format!("loopcraft-engine-porta-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "note.add", json!({"start": 0, "key": 57, "len": 48}));
+    run(&mut s, "note.add", json!({"start": 48, "key": 69, "len": 48, "porta": true}));
+    let path = run(&mut s, "file.save", json!({"path": dir.join("porta").to_str().unwrap()}))["path"].as_str().unwrap().to_string();
+    // Only the flagged note writes the flag: the file of a project without one is what it was.
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("\"porta\": true").count(), 1, "{text}");
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let written = file["patterns"][0]["notes"].as_object().into_iter().flat_map(|m| m.values()).flat_map(|n| n.as_array().into_iter().flatten());
+    assert_eq!(written.map(|n| n.get("porta").is_some()).collect::<Vec<_>>(), [false, true], "{text}");
+    let saved = s.project.clone();
+    run(&mut s, "file.new", json!({}));
+    run(&mut s, "file.open", json!({"path": path}));
+    assert_eq!(*s.project, *saved);
+    let notes = &s.project.patterns[0].notes[&s.project.channels[0].id];
+    assert_eq!(notes.iter().map(|n| n.porta).collect::<Vec<_>>(), [false, true]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn demo_song_renders_music() {
     let mut s = Session::default();
     run(&mut s, "file.openDemo", json!({}));

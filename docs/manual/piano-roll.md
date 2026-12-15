@@ -13,6 +13,7 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 | Control | What it does |
 |---|---|
 | Six tool buttons | Draw, paint, delete, mute, select, slice |
+| **Slide**, **Porta** | The notes the draw and paint tools lay down are slide notes, or portamento notes (see [Portamento notes](#portamento-notes)). One at a time; with both off they lay down plain notes |
 | Channel box | The channel being edited. Pick another without leaving the piano roll |
 | Root and scale boxes | The scale tinted on the keys and rows. Click for the next, right-click for the one before |
 | **Snap** | Notes drawn and moved land on the tinted scale |
@@ -93,7 +94,7 @@ every note.
 | Flip | Mirrors the notes in time or in pitch |
 | Limit to scale | Moves notes onto the tinted scale |
 | Quantize…, Staccato…, Arpeggiate…, Strum…, Chop…, Thin out…, Randomize… (<kbd>Alt</kbd>+<kbd>R</kbd>), Humanize…, Scale levels…, LFO… | The same kind of tool with a dialog for its settings |
-| Mute or unmute, Slide on or off | Per-note switches. A slide note glides the note it overlaps to its pitch |
+| Mute or unmute, Slide on or off, Portamento on or off | Per-note switches. A slide note glides the note it overlaps to its pitch; a portamento note glides in from the note before it |
 | Transpose, Length…, Fine pitch… | Semitones, a fixed length in ticks, cents |
 | Properties… | The note properties dialog |
 | Select all, Invert selection | |
@@ -106,7 +107,7 @@ and has **Apply** (<kbd>Enter</kbd>) and **Close** (<kbd>Esc</kbd>). Apply is on
 ## Note properties
 
 Double-click or <kbd>Alt</kbd>+click a note, or choose **Tools ▸ Properties…**, for its velocity, pan, fine pitch in
-cents, filter cutoff and resonance, start and length in ticks, and its mute and slide switches. With several notes selected the
+cents, filter cutoff and resonance, start and length in ticks, and its mute, slide and portamento switches. With several notes selected the
 dialog changes them all by the amounts you set.
 
 A note's **Filter cutoff** and **Resonance** run from -1 to 1 and are added to the instrument's own
@@ -115,6 +116,21 @@ note alone, 0 leaves it as the knob is. They work on the instruments with a filt
 filter on, Triple Osc, Bass Line, SuperSaw, Wavetable); every other instrument ignores them.
 
 ![The note properties dialog for one note](images/piano-roll-properties.png)
+
+## Portamento notes
+
+A portamento note starts at the pitch of the note its channel played before it and glides to its
+own pitch, on any channel, mono or not, whether that note still sounds or has ended. The glide
+takes the channel's **Porta ms** (see [Channel rack](channel-rack.md)); at 0 a portamento note plays
+as any other. The notes of a chord all glide in from the note before the chord, and in an arpeggio
+only the steps of the flagged notes glide. Starting the song again, or moving the playhead, starts
+afresh: the first portamento note then has nothing to glide from. A slide note is another thing:
+it starts no sound and bends the notes already sounding. A slide that starts while a portamento
+note is still gliding takes over from where the glide has got to.
+
+Flag notes with **Porta** on the bar above the grid as you draw them, with **Tools ▸ Portamento on
+or off**, or in the note properties dialog. A portamento note carries a tab in the corner it starts
+at. The flag goes with the note through copy, paste, the note tools and undo.
 
 ## The event lane
 
@@ -150,7 +166,7 @@ started last):
 
 | Key | Command | What it does |
 |---|---|---|
-| <kbd>Insert</kbd> | Add note at cursor (`pianoRoll.addNote`) | Writes a note at the cursor, as long as the last one drawn, and selects it until the cursor moves |
+| <kbd>Insert</kbd> | Add note at cursor (`pianoRoll.addNote`) | Writes a note at the cursor, as long as the last one drawn (a slide or portamento note while Slide or Porta is on), and selects it until the cursor moves |
 | <kbd>Enter</kbd> | Select note at cursor (`pianoRoll.selectNote`) | Selects the note under the cursor; where there is none, writes one |
 | <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> | Move notes left, right (`pianoRoll.moveLeft`, `pianoRoll.moveRight`) | A snap step earlier or later, the cursor going along; with <kbd>Ctrl</kbd> as well, a bar |
 | <kbd>Alt</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> | Move notes up, down (`pianoRoll.moveUp`, `pianoRoll.moveDown`) | A semitone; with <kbd>Ctrl</kbd> as well, an octave |
@@ -180,4 +196,6 @@ long"), so a screen reader speaks it. The rest is under
 - The keyboard's cursor writes plain notes: stamps, the scale snap, velocity and the event lane
   are the pointer's.
 - Arpeggiate works on chords; on single notes it changes nothing.
-- No per-note release settings. Per-note filter settings are not written to exported MIDI files.
+- No per-note release settings. Per-note filter settings and portamento are not written to
+  exported MIDI files.
+- Portamento notes glide on the built-in instruments; an installed plugin plays them as plain notes.

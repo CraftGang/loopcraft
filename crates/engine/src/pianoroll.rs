@@ -1,6 +1,6 @@
 //! Piano-roll tools: quantize, legato, chords, arpeggios, strumming, humanising, flipping, scale
 //! snapping, slicing, chopping, thinning and gluing, the claw machine and flams, the level tools (scale levels, an LFO over
-//! velocity, pan, fine pitch, filter cutoff or resonance) and the per-note switches and amounts (mute, slide, fine pitch,
+//! velocity, pan, fine pitch, filter cutoff or resonance) and the per-note switches and amounts (mute, slide, portamento, fine pitch,
 //! transpose, length, and all of them at once in `note.props`). Each addresses `channel?`,
 //! `pattern?` and `indexes?` (every note when omitted) like `note.edit`; `note.stamp` lays down a
 //! chord or a scale run from one root. Chord and scale spellings are the textbook interval tables;
@@ -137,6 +137,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("note.glue", "Glue notes", "", "", addressed!(""), glue),
     cmd("note.mute", "Mute notes", "", "", addressed!(", muted? (each note toggles when omitted)"), |s, p| switch(s, p, "muted", |n| &mut n.muted)),
     cmd("note.slide", "Slide notes", "", "", addressed!(", on? (each note toggles when omitted)"), |s, p| switch(s, p, "on", |n| &mut n.slide)),
+    cmd("note.porta", "Portamento notes", "", "", addressed!(", on? (each note toggles when omitted)"), |s, p| switch(s, p, "on", |n| &mut n.porta)),
     cmd("note.transpose", "Transpose notes", "", "", addressed!(", semitones (shortened where the notes would leave the keyboard)"), transpose),
     cmd("note.setLength", "Set note length", "", "", addressed!(", len (ticks)"), set_length),
     cmd("note.fine", "Fine-tune notes", "", "", addressed!(", cents (-100–100)"), fine),
@@ -146,7 +147,7 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         addressed!(
-            ", velocity? (0–1), pan? (-1–1), fine? (cents), cutoff? and resonance? (-1–1, added to the instrument's filter knobs), start?, len? (ticks), muted?, slide?, relative? (the numbers are added to each note's own)"
+            ", velocity? (0–1), pan? (-1–1), fine? (cents), cutoff? and resonance? (-1–1, added to the instrument's filter knobs), start?, len? (ticks), muted?, slide?, porta?, relative? (the numbers are added to each note's own)"
         ),
         props,
     ),
@@ -853,7 +854,7 @@ fn props(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let levels = LEVELS.iter().map(|(key, (min, max, of))| Ok((given(key, f64::from(*min), f64::from(*max))?, *min, *max, *of))).collect::<Result<Vec<_>>>()?;
     let (start, len) = (given("start", 0.0, MAX_TICK as f64)?, given("len", 1.0, MAX_TICK as f64)?);
-    let (muted, slide) = (on_or_off(p, "muted")?, on_or_off(p, "slide")?);
+    let (muted, slide, porta) = (on_or_off(p, "muted")?, on_or_off(p, "slide")?, on_or_off(p, "porta")?);
     let (notes, indexes) = picked(s, p)?;
     Ok(change(notes, &indexes, |n| {
         for (value, min, max, of) in &levels {
@@ -869,7 +870,7 @@ fn props(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(len) = len {
             n.len = to_len(from(n.len) + len as i64);
         }
-        (n.muted, n.slide) = (muted.unwrap_or(n.muted), slide.unwrap_or(n.slide));
+        (n.muted, n.slide, n.porta) = (muted.unwrap_or(n.muted), slide.unwrap_or(n.slide), porta.unwrap_or(n.porta));
     }))
 }
 
@@ -904,6 +905,10 @@ pub struct State {
     pub root: u8,
     /// Whether the pattern's other channels show behind the grid.
     pub ghosts: bool,
+    /// The notes the draw and paint tools lay down are slide notes ([`Note::slide`]).
+    pub slide: bool,
+    /// The notes the draw and paint tools lay down are portamento notes ([`Note::porta`]).
+    pub porta: bool,
 }
 
 impl Default for State {
@@ -920,6 +925,8 @@ impl Default for State {
             scale: String::new(),
             root: 0,
             ghosts: true,
+            slide: false,
+            porta: false,
         }
     }
 }
@@ -1099,6 +1106,38 @@ mod tests {
     }
 
     #[test]
+    fn portamento_flips_each_note_or_sets_them_all_and_is_copied_pasted_and_undone() {
+        let mut s = session(&[(0, 24, 60), (24, 24, 62), (48, 24, 64)]);
+        let porta = |s: &Session| stored(s).iter().map(|n| n.porta).collect::<Vec<_>>();
+        assert_eq!(run(&mut s, "note.porta", json!({"indexes": [1]}))["changed"], 1);
+        assert_eq!(porta(&s), [false, true, false]);
+        run(&mut s, "note.porta", json!({}));
+        assert_eq!(porta(&s), [true, false, true]);
+        assert_eq!(run(&mut s, "note.porta", json!({"on": false, "indexes": [0, 1]}))["changed"], 1);
+        assert_eq!(porta(&s), [false, false, true]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(porta(&s), [true, false, true], "an undo step like any other");
+        assert!(stored(&s).iter().all(|n| !n.slide), "apart from slide");
+        // Copied and pasted with the note, and by the tools that copy a note.
+        run(&mut s, "edit.copy", json!({"indexes": [2]}));
+        run(&mut s, "edit.paste", json!({"start": 96}));
+        assert!(stored(&s)[3].porta && stored(&s)[3].start == 96);
+        run(&mut s, "note.slice", json!({"tick": 108, "indexes": [3]}));
+        assert!(stored(&s)[4].porta);
+        // Laid down so by the draw tool's switch, a note or a stamp; changed as any other property.
+        let added = run(&mut s, "note.add", json!({"start": 192, "key": 60, "porta": true}))["index"].as_u64().unwrap_or(0) as usize;
+        assert!(stored(&s)[added].porta);
+        run(&mut s, "note.set", json!({"index": added, "porta": false}));
+        assert!(!stored(&s)[added].porta);
+        // The draw tool's other switch lays down slide notes the same way.
+        let slide = run(&mut s, "note.add", json!({"start": 240, "key": 64, "slide": true}))["index"].as_u64().unwrap_or(0) as usize;
+        assert!(stored(&s)[slide].slide && !stored(&s)[slide].porta);
+        let chord = run(&mut s, "note.stamp", json!({"start": 288, "key": 60, "kind": "major", "porta": true}));
+        let made: Vec<usize> = chord["indexes"].as_array().into_iter().flatten().filter_map(|i| i.as_u64()).map(|i| i as usize).collect();
+        assert!(made.len() == 3 && made.iter().all(|i| stored(&s)[*i].porta));
+    }
+
+    #[test]
     fn transpose_moves_every_note_alike_and_stops_at_the_keyboard_ends() {
         let mut s = session(&[(0, 24, 60), (0, 24, 64), (0, 24, 120)]);
         assert_eq!(run(&mut s, "note.transpose", json!({"semitones": -12, "indexes": [0, 1]}))["changed"], 2);
@@ -1130,7 +1169,10 @@ mod tests {
     #[test]
     fn notes_saved_before_the_new_properties_load_with_them_off() {
         let old: Note = serde_json::from_value(json!({"start": 48, "len": 24, "key": 64, "vel": 0.5, "pan": -0.25})).unwrap();
-        assert_eq!(old, Note { start: 48, len: 24, key: 64, vel: 0.5, pan: -0.25, fine: 0.0, cutoff: 0.0, resonance: 0.0, muted: false, slide: false });
+        assert_eq!(
+            old,
+            Note { start: 48, len: 24, key: 64, vel: 0.5, pan: -0.25, fine: 0.0, cutoff: 0.0, resonance: 0.0, muted: false, slide: false, porta: false }
+        );
     }
 
     #[test]
@@ -1255,6 +1297,8 @@ mod tests {
             ("note.mute", json!({"muted": 1})),
             ("note.mute", json!({"indexes": [9]})),
             ("note.slide", json!({"on": "yes"})),
+            ("note.porta", json!({"on": "yes"})),
+            ("note.props", json!({"porta": 1})),
             ("note.transpose", json!({})),
             ("note.transpose", json!({"semitones": 128})),
             ("note.setLength", json!({})),
@@ -1400,11 +1444,11 @@ mod tests {
     #[test]
     fn props_set_everything_at_once_or_change_it_by_an_amount() {
         let mut s = session(&[(0, 24, 60), (48, 24, 62)]);
-        let all = json!({"velocity": 0.5, "pan": -0.25, "fine": 30, "cutoff": -0.5, "resonance": 0.25, "start": 12, "len": 36, "muted": true, "slide": true, "indexes": [0]});
+        let all = json!({"velocity": 0.5, "pan": -0.25, "fine": 30, "cutoff": -0.5, "resonance": 0.25, "start": 12, "len": 36, "muted": true, "slide": true, "porta": true, "indexes": [0]});
         assert_eq!(run(&mut s, "note.props", all)["changed"], 1);
         assert_eq!(
             stored(&s)[0],
-            Note { start: 12, len: 36, key: 60, vel: 0.5, pan: -0.25, fine: 30.0, cutoff: -0.5, resonance: 0.25, muted: true, slide: true }
+            Note { start: 12, len: 36, key: 60, vel: 0.5, pan: -0.25, fine: 30.0, cutoff: -0.5, resonance: 0.25, muted: true, slide: true, porta: true }
         );
         // Relative filter changes stop at the ends of their range.
         run(&mut s, "note.props", json!({"relative": true, "cutoff": -2, "resonance": 1, "indexes": [0]}));
