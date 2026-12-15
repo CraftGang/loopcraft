@@ -238,6 +238,7 @@ impl Report {
                 self.float(&mut note.fine, (-100.0, 100.0), 0.0, "a note's fine pitch out of its range was brought into it");
                 self.float(&mut note.cutoff, (-1.0, 1.0), 0.0, "a note's filter cutoff out of its range was brought into it");
                 self.float(&mut note.resonance, (-1.0, 1.0), 0.0, "a note's filter resonance out of its range was brought into it");
+                self.float(&mut note.release, (-1.0, 1.0), 0.0, "a note's release out of its range was brought into it");
             }
         }
     }

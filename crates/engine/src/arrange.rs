@@ -7,7 +7,7 @@ use loopcraft_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, MarkerKi
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, fits_track, flag, index, missing, need, notes_mut, num, text, tick};
+use crate::commands::{Command, channel_ids, cmd, fits_track, flag, index, missing, need, notes_mut, num, rack_full, text, tick};
 use crate::steps::{MANY, each};
 use crate::{COMMANDS as ALL, Error, Result, Session};
 
@@ -84,7 +84,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes)", remove_clips),
     cmd("playlist.duplicateClips", "Duplicate clips", "", "", "clips (indexes; the copies follow the group's span)", duplicate_clips),
     cmd("playlist.muteClips", "Mute clips", "", "", "clips (indexes), muted? (toggles when omitted)", mute_clips),
-    cmd("playlist.makeUnique", "Make clip unique", "", "", "clip (a pattern clip: it gets its own copy of the pattern)", make_unique),
+    cmd("playlist.makeUnique", "Make clip unique", "", "", "clip (it gets its own copy of its pattern, or of its audio channel)", make_unique),
     cmd("playlist.soloTrack", "Solo playlist track", "", "", "track (mutes every other track; again unmutes them all)", solo_track),
     cmd("transport.loop", "Set loop region", "", "", "start, end (ticks; song mode loops over the region)", set_loop),
     cmd("transport.clearLoop", "Clear loop region", "", "", "", clear_loop),
@@ -641,11 +641,18 @@ fn mute_clips(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"muted": muted}))
 }
 
-/// Gives a pattern clip its own copy of its pattern (and selects the copy), so editing it leaves
-/// the other clips of that pattern alone.
+/// Gives a pattern clip its own copy of its pattern, or an audio clip its own copy of its channel
+/// (the same file, its own settings), and selects the copy, so editing it leaves the other clips
+/// of that source alone. The clip keeps its place, trim and fades.
 fn make_unique(s: &mut Session, p: &Value) -> Result<Value> {
     let (i, clip) = clip_at(s, p)?;
-    let ClipSource::Pattern { index } = clip.source else { return Err(Error::BadParam(format!("clip {i} is not a pattern clip"))) };
+    if clip.audio.frozen != 0 {
+        return Err(Error::BadParam("unfreeze the track before making its clip unique".into()));
+    }
+    if let ClipSource::Audio { channel } = clip.source {
+        return unique_channel(s, i, clip.track, channel);
+    }
+    let ClipSource::Pattern { index } = clip.source else { return Err(Error::BadParam(format!("clip {i} is neither a pattern nor an audio clip"))) };
     let clone = ALL.iter().find(|c| c.id == "pattern.clone").ok_or_else(|| Error::UnknownCommand("pattern.clone".into()))?;
     let made = (clone.run)(s, &json!({"pattern": index}))?;
     let pattern = made["pattern"].as_u64().ok_or_else(|| Error::NotFound("the cloned pattern".into()))? as usize;
@@ -655,6 +662,27 @@ fn make_unique(s: &mut Session, p: &Value) -> Result<Value> {
         clip.source = ClipSource::Pattern { index: pattern };
     }
     Ok(json!({"pattern": pattern}))
+}
+
+/// Points audio clip `i` at a copy of channel `id`, placed after it in the rack. Unlike
+/// `channel.clone` the copy takes none of the channel's notes: it plays only this clip.
+fn unique_channel(s: &mut Session, i: usize, track: usize, id: u32) -> Result<Value> {
+    let was = channel_ids(s);
+    let at = was.iter().position(|c| *c == id).ok_or_else(|| Error::NotFound(format!("channel {id} of clip {i}")))?;
+    let project = s.edit();
+    let copy = project.channels.get(at).cloned().ok_or_else(|| missing("channel", at))?;
+    let new = project.add_channel(copy).ok_or_else(rack_full)?;
+    let ch = project.channels.remove(new);
+    let new_id = ch.id;
+    project.channels.insert(at + 1, ch);
+    project.follow_channels(&was);
+    let source = ClipSource::Audio { channel: new_id };
+    fits_track(project, track, &source)?;
+    if let Some(clip) = project.clips.get_mut(i) {
+        clip.source = source;
+    }
+    s.channel = at + 1;
+    Ok(json!({"channel": at + 1}))
 }
 
 /// Mutes every track but this one, which sounds even in a muted group; when that is already so,
@@ -1265,6 +1293,62 @@ mod tests {
         for bad in [json!({"track": 999}), json!({"track": -1}), json!({})] {
             assert!(s.execute("playlist.soloTrack", &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_audio_clip_gets_its_own_channel_on_the_same_file() {
+        use loopcraft_audio::{PlayMode, render_offline, ticks_to_secs};
+        use loopcraft_audiofile::{WavFormat, encode_wav};
+        use loopcraft_dsp::AudioBuffer;
+        let dir = std::env::temp_dir().join(format!("loopcraft-unique-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("loop.wav");
+        let path = dir.join("song.loopproj");
+        let tone = (0..32000).map(|i| (i as f32 * 220.0 * std::f32::consts::TAU / 8000.0).sin() * 0.5).collect();
+        std::fs::write(&wav, encode_wav(&AudioBuffer { sample_rate: 8000, channels: vec![tone] }, WavFormat::Pcm16)).unwrap();
+        let mut s = Session::default();
+        run(&mut s, "file.importSample", json!({"path": wav}));
+        let ch = s.channel;
+        let id = s.project.channels[ch].id;
+        // The channel also plays a step: the copy must not play it a second time.
+        run(&mut s, "channel.step", json!({"channel": ch, "step": 0}));
+        run(&mut s, "playlist.addClip", json!({"audio": ch, "track": 0, "start": 0, "len": 384}));
+        run(&mut s, "playlist.addClip", json!({"audio": ch, "track": 1, "start": 384, "len": 384}));
+        run(&mut s, "playlist.setClip", json!({"clip": 1, "start": 480, "len": 288, "offset": 96}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 1, "fade_in": 24, "fade_out": 48}));
+        let placed = s.project.clips[1].clone();
+        let channels = s.project.channels.len();
+
+        assert_eq!(run(&mut s, "playlist.makeUnique", json!({"clip": 1}))["channel"], ch + 1);
+        assert_eq!((s.project.channels.len(), s.channel), (channels + 1, ch + 1));
+        let copy = s.project.channels[ch + 1].id;
+        assert_ne!(copy, id);
+        assert_eq!(s.project.clips[0].source, ClipSource::Audio { channel: id });
+        assert_eq!(s.project.clips[1], Clip { source: ClipSource::Audio { channel: copy }, ..placed.clone() }, "start, trim and fades stay");
+        assert!(s.project.patterns.iter().all(|p| !p.notes.contains_key(&copy)));
+        run(&mut s, "channel.param", json!({"param": "pitch", "value": 12}));
+
+        // Saved and opened again, only the copy is retuned, and both still play the same file.
+        run(&mut s, "file.saveAs", json!({"path": path}));
+        let mut opened = Session::default();
+        assert_eq!(run(&mut opened, "file.open", json!({"path": path}))["warnings"], json!([]));
+        assert_eq!(opened.project.clips, s.project.clips);
+        for index in [ch, ch + 1] {
+            assert_eq!(std::path::Path::new(&opened.project.channels[index].plugin.sample), wav);
+        }
+        let rendered = render_offline(opened.project.clone(), opened.bank(), 8000, PlayMode::Song, 0.0);
+        for (clip, hz) in opened.project.clips.iter().zip([220.0, 440.0]) {
+            // Count rising zero crossings for a quarter second beyond the attack and fade-in.
+            let start = (ticks_to_secs(&opened.project, clip.start) * 8000.0) as usize + 2000;
+            let cycles = rendered.channels[0][start..start + 2000].windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+            let measured = cycles as f32 * 4.0;
+            assert!((measured - hz).abs() <= 4.0, "expected {hz} Hz, heard {measured} Hz");
+        }
+
+        run(&mut s, "edit.undo", json!({})); // tuning
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((s.project.channels.len(), &s.project.clips[1]), (channels, &placed), "one undo step");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

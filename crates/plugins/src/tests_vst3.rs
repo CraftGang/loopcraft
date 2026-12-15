@@ -315,14 +315,15 @@ impl IEditControllerTrait for Controller {
     }
     unsafe fn normalizedParamToPlain(&self, id: ParamID, value: ParamValue) -> ParamValue {
         match id {
-            GAIN => value * 2.0,
+            // Not laid evenly: what a host makes of the 0..1 is the controller's to say.
+            GAIN => value * value * 2.0,
             MODE => (value * 4.0).round(),
             _ => value,
         }
     }
     unsafe fn plainParamToNormalized(&self, id: ParamID, value: ParamValue) -> ParamValue {
         match id {
-            GAIN => value / 2.0,
+            GAIN => (value / 2.0).sqrt(),
             MODE => value / 4.0,
             _ => value,
         }
@@ -642,9 +643,10 @@ fn a_plugin_is_told_where_the_song_is() {
 fn a_plugin_lists_the_parameters_its_controller_tells() {
     let _module = module();
     let synth = copy(&SYNTH, &[]);
-    let param = |id, name: &str, max, default, steps| Param { id, name: name.into(), min: 0.0, max, default, steps, automatable: true };
+    // Each default 0.25 of the controller's 0..1; the gain's units are its square, twice over.
+    let param = |id, name: &str, max, default, steps| Param { id, name: name.into(), min: 0.0, max, default, normal_default: 0.25, steps, automatable: true };
     let level = Param { automatable: false, ..param(LEVEL, "Level", 1.0, 0.25, 0) };
-    assert_eq!(synth.params(), vec![param(GAIN, "Gain", 2.0, 0.5, 0), param(MODE, "Mode", 4.0, 1.0, 4), level]);
+    assert_eq!(synth.params(), vec![param(GAIN, "Gain", 2.0, 0.125, 0), param(MODE, "Mode", 4.0, 1.0, 4), level]);
     assert!(copy(&HALF, &[]).params().is_empty(), "a plugin with no controller has none");
 }
 

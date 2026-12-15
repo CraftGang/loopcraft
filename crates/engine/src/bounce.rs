@@ -510,6 +510,9 @@ mod tests {
         let out = s.execute("playlist.freezeTrack", &json!({"track": 0, "tail": 3})).unwrap();
         let id = s.project.channels.last().unwrap().id;
         assert!(out["frozen"] == 2 && out["path"].as_str().unwrap().ends_with("Frozen 1.wav"), "{out}");
+        for clip in [4, 0] {
+            assert!(s.execute("playlist.makeUnique", &json!({"clip": clip})).is_err(), "the render and its originals share a freeze tag");
+        }
         let state: Vec<_> = s.project.clips.iter().map(|c| (c.muted, c.audio.frozen, c.frozen_original())).collect();
         // The clip that was muted already is no part of it.
         assert_eq!(state, [(true, id, true), (true, id, true), (false, 0, false), (true, 0, false), (false, id, false)]);

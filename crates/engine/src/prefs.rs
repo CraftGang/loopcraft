@@ -434,6 +434,22 @@ pub const KEYS: &[&str] = &[
     "F34",
     "F35",
     "BrowserBack",
+    "BrowserForward",
+    "BrowserRefresh",
+    "BrowserSearch",
+    "BrowserHome",
+    "BrowserFavorites",
+    "BrowserStop",
+    "MediaPlayPause",
+    "MediaTrackNext",
+    "MediaTrackPrevious",
+    "MediaStop",
+    "AudioVolumeMute",
+    "AudioVolumeDown",
+    "AudioVolumeUp",
+    "LaunchMail",
+    "LaunchApp1",
+    "LaunchApp2",
     "ShiftLeft",
     "ShiftRight",
     "ControlLeft",
@@ -443,6 +459,18 @@ pub const KEYS: &[&str] = &[
     "SuperLeft",
     "SuperRight",
     "IntlBackslash",
+    "CapsLock",
+    "NumLock",
+    "ScrollLock",
+    "PrintScreen",
+    "Pause",
+    "Menu",
+    "Fn",
+    "Eject",
+    "Help",
+    "Power",
+    "Sleep",
+    "Clear",
 ];
 
 /// The other names the frontend knows keys by (beside a letter in lower case, `KeyA`, `Digit0`
@@ -471,7 +499,6 @@ pub const KEY_ALIASES: &[(&str, &str)] = &[
     ("OSRight", "SuperRight"),
     ("MetaLeft", "SuperLeft"),
     ("MetaRight", "SuperRight"),
-    ("Help", "Insert"),
 ];
 
 /// The one name in [`KEYS`] of the key `name` names (by that name or another), if any.
@@ -935,13 +962,11 @@ pub(crate) mod tests {
             (spelled("Ctrl+a"), spelled("Shift+KeyQ"), spelled("Numpad7"), spelled("Return")),
             (Some("Ctrl+A".into()), Some("Shift+Q".into()), Some("7".into()), Some("Enter".into()))
         );
-        // Help is Insert, NumpadEqual is Equals: each takes the key from the command that had it.
-        for (other, holder, own) in [("Help", "pianoRoll.addNote", "Insert"), ("NumpadEqual", "pianoRoll.lengthen", "Equals")] {
-            let out = bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": other})).unwrap();
-            assert_eq!((&out["unbound"], shortcut_of("pianoRoll.deleteNotes")), (&json!([holder]), own.to_string()), "{other}");
-            bind(s, json!({"command": "pianoRoll.deleteNotes"})).unwrap();
-            bind(s, json!({"command": holder})).unwrap();
-        }
+        // NumpadEqual is Equals: it takes the key from the command that had it.
+        let out = bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": "NumpadEqual"})).unwrap();
+        assert_eq!((&out["unbound"], shortcut_of("pianoRoll.deleteNotes")), (&json!(["pianoRoll.lengthen"]), "Equals".to_string()));
+        bind(s, json!({"command": "pianoRoll.deleteNotes"})).unwrap();
+        bind(s, json!({"command": "pianoRoll.lengthen"})).unwrap();
         // A name for no key the keyboard has is refused: it could be another name for one that is taken.
         assert!(matches!(bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": "Ctrl+Hyperspace"})), Err(Error::BadParam(_))));
         for tab in ["Tab", "Shift+Tab", "Escape", "Esc"] {

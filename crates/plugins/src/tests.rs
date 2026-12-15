@@ -553,7 +553,16 @@ fn a_copy_that_goes_with_its_floating_editor_shown_takes_the_editor_down_first()
 fn a_plugin_lists_its_parameters_and_hides_what_it_hides() {
     let _lib = library();
     let synth = load("test.synth", &[]);
-    let param = |id, name: &str, max, default, steps| Param { id, name: name.into(), min: 0.0, max, default, steps, automatable: true };
+    let param = |id, name: &str, max: f64, default: f64, steps| Param {
+        id,
+        name: name.into(),
+        min: 0.0,
+        max,
+        default,
+        normal_default: default / max,
+        steps,
+        automatable: true,
+    };
     let level = Param { automatable: false, ..param(LEVEL, "Level", 1.0, 0.0, 0) };
     assert_eq!(synth.params(), vec![param(MODE, "Mode", 4.0, 1.0, 4), level, param(GAIN, "Gain", 2.0, 0.5, 0)]);
 }

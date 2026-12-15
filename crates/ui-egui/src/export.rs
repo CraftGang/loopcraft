@@ -11,7 +11,7 @@ use crate::theme as t;
 use crate::widgets;
 use crate::{FileDialog, LoopcraftApp};
 
-const SIZE: egui::Vec2 = vec2(500.0, 406.0);
+const SIZE: egui::Vec2 = vec2(500.0, 436.0);
 const PAD: f32 = 12.0;
 const ROW: f32 = 30.0;
 const LABEL_W: f32 = 112.0;
@@ -37,7 +37,7 @@ pub fn open(app: &mut LoopcraftApp, id: &str) -> bool {
 }
 
 fn window_id() -> egui::Id {
-    egui::Id::new("export")
+    egui::Id::unique("export")
 }
 
 pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
@@ -239,7 +239,22 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
     rows.pick(app, when(audio && o.tail_mode != Tail::Cut), "tailSecs", "Longest tail", &mut o.tail, &lengths, "The tail ends at silence, or after this long");
     let peaks = [(None, "off", "Off"), (Some(0.0), "0", "0 dB"), (Some(-0.3), "0.3", "-0.3 dB"), (Some(-1.0), "1", "-1 dB"), (Some(-3.0), "3", "-3 dB")];
     rows.pick(app, u, "normalize", "Normalise", &mut o.normalize, &peaks, "Brings the loudest peak of each file to this level");
-    rows.toggle(app, u, "masterFx", "Master effects", &mut o.master_fx, "Off exports without the effects on the master track");
+    rows.toggle(
+        app,
+        when(audio && o.split == Split::Tracks),
+        "includeMaster",
+        "Include master",
+        &mut o.include_master,
+        "Write the full mix alongside the mixer tracks",
+    );
+    rows.toggle(
+        app,
+        when(audio && (o.split != Split::Tracks || o.include_master)),
+        "masterFx",
+        "Master effects",
+        &mut o.master_fx,
+        "Off exports without the effects on the master track",
+    );
 
     let estimate = estimate(app, o);
     let line = Rect::from_min_max(pos2(inner.left() + 2.0, panel.bottom() + 4.0), pos2(inner.right(), panel.bottom() + 28.0));
