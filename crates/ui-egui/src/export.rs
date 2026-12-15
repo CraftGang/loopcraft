@@ -37,7 +37,7 @@ pub fn open(app: &mut LoopcraftApp, id: &str) -> bool {
 }
 
 fn window_id() -> egui::Id {
-    egui::Id::new("export")
+    egui::Id::unique("export")
 }
 
 pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
