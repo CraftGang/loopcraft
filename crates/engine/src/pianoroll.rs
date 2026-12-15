@@ -66,7 +66,7 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         addressed!(
-            ", field? (velocity|pan|fine|cutoff|resonance, default velocity), multiply? (0–4, default 1), offset? (-1–1 of the field's range, default 0), tension? (-1–1: bends the levels up or down before they are scaled)"
+            ", field? (velocity|pan|fine|cutoff|resonance|release, default velocity), multiply? (0–4, default 1), offset? (-1–1 of the field's range, default 0), tension? (-1–1: bends the levels up or down before they are scaled)"
         ),
         scale_levels,
     ),
@@ -76,7 +76,7 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         addressed!(
-            ", field? (velocity|pan|fine|cutoff|resonance, default velocity), shape? (sine|triangle|saw|random), rate (beats a cycle, 0.0625–64), depth (0–1 of the field's range), phase? (0–1 of a cycle), center? (the level it swings around, in the field's units; each note's own when omitted), seed? (integer, for the random shape)"
+            ", field? (velocity|pan|fine|cutoff|resonance|release, default velocity), shape? (sine|triangle|saw|random), rate (beats a cycle, 0.0625–64), depth (0–1 of the field's range), phase? (0–1 of a cycle), center? (the level it swings around, in the field's units; each note's own when omitted), seed? (integer, for the random shape)"
         ),
         lfo,
     ),
@@ -149,7 +149,7 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         addressed!(
-            ", velocity? (0–1), pan? (-1–1), fine? (cents), cutoff? and resonance? (-1–1, added to the instrument's filter knobs), start?, len? (ticks), muted?, slide?, porta?, relative? (the numbers are added to each note's own)"
+            ", velocity? (0–1), pan? (-1–1), fine? (cents), cutoff? and resonance? (-1–1, added to the instrument's filter knobs), release? (-1–1: the instrument's release times 2^(2×release)), start?, len? (ticks), muted?, slide?, porta?, relative? (the numbers are added to each note's own)"
         ),
         props,
     ),
@@ -569,6 +569,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("fine", (-100.0, 100.0, |n| &mut n.fine)),
     ("cutoff", (-1.0, 1.0, |n| &mut n.cutoff)),
     ("resonance", (-1.0, 1.0, |n| &mut n.resonance)),
+    ("release", (-1.0, 1.0, |n| &mut n.release)),
 ];
 
 fn level(p: &Value) -> Result<Level> {
@@ -861,6 +862,7 @@ fn switch(s: &mut Session, p: &Value, key: &str, of: fn(&mut Note) -> &mut bool)
 fn transpose(s: &mut Session, p: &Value) -> Result<Value> {
     let semitones = ranged(p, "semitones", -127.0, 127.0, None)? as i64;
     let (notes, indexes) = picked(s, p)?;
+    let indexes = grouped(notes, indexes);
     // Every note moves by the same amount, so chords keep their shape at the keyboard's ends.
     let keys = || indexes.iter().filter_map(|i| notes.get(*i)).map(|n| i64::from(n.key));
     let by = semitones.clamp(-keys().min().unwrap_or(0), 127 - keys().max().unwrap_or(127));
@@ -984,6 +986,21 @@ pub struct Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_listing_names_every_level_a_note_command_takes() {
+        let params = |id: &str| crate::COMMANDS.iter().find(|c| c.id == id).map_or("", |c| c.params);
+        // The level tools take every level by name; adding and changing a note take each but the
+        // velocity (`vel`) and the fine pitch (`note.fine`) by its own name.
+        for (name, _) in LEVELS {
+            for id in ["note.scaleLevels", "note.lfo", "note.props"] {
+                assert!(params(id).contains(name), "{id} does not name {name}");
+            }
+            for id in ["note.add", "note.set"].iter().filter(|_| !matches!(*name, "velocity" | "fine")) {
+                assert!(params(id).contains(&format!("{name}?")), "{id} does not name {name}");
+            }
+        }
+    }
 
     /// A session whose selected channel holds `notes` as (start, len, key).
     fn session(notes: &[(u32, u32, u8)]) -> Session {
@@ -1235,6 +1252,7 @@ mod tests {
                 fine: 0.0,
                 cutoff: 0.0,
                 resonance: 0.0,
+                release: 0.0,
                 muted: false,
                 slide: false,
                 porta: false,
@@ -1512,7 +1530,7 @@ mod tests {
     #[test]
     fn props_set_everything_at_once_or_change_it_by_an_amount() {
         let mut s = session(&[(0, 24, 60), (48, 24, 62)]);
-        let all = json!({"velocity": 0.5, "pan": -0.25, "fine": 30, "cutoff": -0.5, "resonance": 0.25, "start": 12, "len": 36, "muted": true, "slide": true, "porta": true, "indexes": [0]});
+        let all = json!({"velocity": 0.5, "pan": -0.25, "fine": 30, "cutoff": -0.5, "resonance": 0.25, "release": -0.75, "start": 12, "len": 36, "muted": true, "slide": true, "porta": true, "indexes": [0]});
         assert_eq!(run(&mut s, "note.props", all)["changed"], 1);
         assert_eq!(
             stored(&s)[0],
@@ -1525,6 +1543,7 @@ mod tests {
                 fine: 30.0,
                 cutoff: -0.5,
                 resonance: 0.25,
+                release: -0.75,
                 muted: true,
                 slide: true,
                 porta: true,
@@ -1532,8 +1551,8 @@ mod tests {
             }
         );
         // Relative filter changes stop at the ends of their range.
-        run(&mut s, "note.props", json!({"relative": true, "cutoff": -2, "resonance": 1, "indexes": [0]}));
-        assert_eq!((stored(&s)[0].cutoff, stored(&s)[0].resonance), (-1.0, 1.0));
+        run(&mut s, "note.props", json!({"relative": true, "cutoff": -2, "resonance": 1, "release": 2, "indexes": [0]}));
+        assert_eq!((stored(&s)[0].cutoff, stored(&s)[0].resonance, stored(&s)[0].release), (-1.0, 1.0, 1.0));
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(run(&mut s, "note.props", json!({"relative": true, "velocity": 0.75, "start": -30, "len": -100, "fine": -50}))["changed"], 2);
         assert_eq!((notes(&s), levels(&s, |n| n.fine), stored(&s)[0].vel), (vec![(0, 1, 60), (18, 1, 62)], vec![-20.0, -50.0], 1.0));

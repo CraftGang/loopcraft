@@ -123,7 +123,8 @@ fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result
     let wav = encode_wav(&audio, WavFormat::Pcm24);
     s.add_sample(&path, audio);
 
-    let placed = sub(s, "record.import", &json!({"path": path, "tick": tick(p, "tick").unwrap_or(0)}))?;
+    // (Rendered audio has its mixer tracks in it: a track's link would play it through one again.)
+    let placed = sub(s, "record.import", &json!({"path": path, "tick": tick(p, "tick").unwrap_or(0), "insert": null}))?;
     let mut replaced = 0;
     if replace {
         let channel = placed["channel"]
@@ -210,7 +211,7 @@ fn place(s: &mut Session, p: &Value, audio: loopcraft_dsp::AudioBuffer, name: &s
     // (With no tail asked for, the clip is the span to the tick.)
     let rang = if tail(p) > 0.0 { ((seconds - body) / loopcraft_audio::ticks_to_secs(&s.project, 1)).ceil().max(0.0) as u32 } else { 0 };
     s.add_sample(&path, audio);
-    let placed = sub(s, "record.import", &json!({"path": path, "tick": start, "track": track}))?;
+    let placed = sub(s, "record.import", &json!({"path": path, "tick": start, "track": track, "insert": null}))?;
     if let Some(clip) = placed["clip"].as_u64().and_then(|i| s.edit().clips.get_mut(i as usize)) {
         clip.len = (end - start).saturating_add(rang).clamp(1, loopcraft_project::MAX_TICK);
     }
@@ -509,6 +510,9 @@ mod tests {
         let out = s.execute("playlist.freezeTrack", &json!({"track": 0, "tail": 3})).unwrap();
         let id = s.project.channels.last().unwrap().id;
         assert!(out["frozen"] == 2 && out["path"].as_str().unwrap().ends_with("Frozen 1.wav"), "{out}");
+        for clip in [4, 0] {
+            assert!(s.execute("playlist.makeUnique", &json!({"clip": clip})).is_err(), "the render and its originals share a freeze tag");
+        }
         let state: Vec<_> = s.project.clips.iter().map(|c| (c.muted, c.audio.frozen, c.frozen_original())).collect();
         // The clip that was muted already is no part of it.
         assert_eq!(state, [(true, id, true), (true, id, true), (false, 0, false), (true, 0, false), (false, id, false)]);

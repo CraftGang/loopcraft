@@ -64,10 +64,11 @@ pub(crate) enum Lane {
     Fine,
     Cutoff,
     Resonance,
+    Release,
 }
 
 impl Lane {
-    const ALL: [Lane; 5] = [Lane::Velocity, Lane::Pan, Lane::Fine, Lane::Cutoff, Lane::Resonance];
+    const ALL: [Lane; 6] = [Lane::Velocity, Lane::Pan, Lane::Fine, Lane::Cutoff, Lane::Resonance, Lane::Release];
 
     /// The label and the automation name, which is also the level's name in the note tools.
     fn names(self) -> (&'static str, &'static str) {
@@ -77,10 +78,11 @@ impl Lane {
             Lane::Fine => ("Fine pitch", "fine"),
             Lane::Cutoff => ("Filter cutoff", "cutoff"),
             Lane::Resonance => ("Resonance", "resonance"),
+            Lane::Release => ("Release", "release"),
         }
     }
 
-    /// Pan, pitch and the filter rest in the middle of the lane.
+    /// Pan, pitch, the filter and the release rest in the middle of the lane.
     fn bipolar(self) -> bool {
         self != Lane::Velocity
     }
@@ -93,6 +95,7 @@ impl Lane {
             Lane::Fine => (n.fine + 100.0) / 200.0,
             Lane::Cutoff => (n.cutoff + 1.0) / 2.0,
             Lane::Resonance => (n.resonance + 1.0) / 2.0,
+            Lane::Release => (n.release + 1.0) / 2.0,
         }
     }
 
@@ -104,6 +107,7 @@ impl Lane {
             Lane::Fine => ("note.fine", json!({"indexes": [index], "cents": (frac * 200.0 - 100.0).round()})),
             Lane::Cutoff => ("note.set", json!({"index": index, "cutoff": frac * 2.0 - 1.0})),
             Lane::Resonance => ("note.set", json!({"index": index, "resonance": frac * 2.0 - 1.0})),
+            Lane::Release => ("note.set", json!({"index": index, "release": frac * 2.0 - 1.0})),
         }
     }
 }
@@ -156,6 +160,7 @@ struct EdgePress {
 
 /// What was picked from the note tools, by menu or by key.
 enum Pick {
+    Move(i64),
     /// A command to run on the notes the tools act on.
     Run(&'static str, Value),
     /// A tool of [`pianotools::TOOLS`] whose dialog to open.
@@ -643,7 +648,7 @@ fn open_props(app: &mut LoopcraftApp, notes: &[Note]) {
     };
     match one {
         Some(n) => {
-            let own = json!({"velocity": n.vel, "pan": n.pan, "fine": n.fine, "cutoff": n.cutoff, "resonance": n.resonance, "start": n.start, "len": n.len, "muted": n.muted, "slide": n.slide, "porta": n.porta});
+            let own = json!({"velocity": n.vel, "pan": n.pan, "fine": n.fine, "cutoff": n.cutoff, "resonance": n.resonance, "release": n.release, "start": n.start, "len": n.len, "muted": n.muted, "slide": n.slide, "porta": n.porta});
             pianotools::open(app, PROPS, &own);
         }
         None => pianotools::open(app, PROPS_MANY, &Value::Null),
@@ -695,6 +700,16 @@ impl LoopcraftApp {
         self.piano.held.keep(&self.session.project);
         true
     }
+}
+
+/// Keep the intervals between moved notes at the time and pitch limits.
+fn move_delta(notes: &[Note], indexes: &[usize], mut ticks: i64, mut keys: i64) -> (i64, i64) {
+    for note in indexes.iter().filter_map(|&i| notes.get(i)) {
+        let (at, key) = (i64::from(note.start), i64::from(note.key));
+        ticks = ticks.clamp(-at, i64::from(MAX_TICK) - at);
+        keys = keys.clamp(-key, 127 - key);
+    }
+    (ticks, keys)
 }
 
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
@@ -1068,7 +1083,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
         // A note of a kit goes by its pad's name, to the eye and to a screen reader.
         let name = || crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
-        focus::item(app, ui, egui::Id::new(("piano.note", i)), nr.intersect(grid), || {
+        focus::item(app, ui, egui::Id::unique(("piano.note", i)), nr.intersect(grid), || {
             let porta = if n.porta { ", portamento" } else { "" };
             (format!("{}, {}{porta}", name(), focus::place(n.start, n.len, project.bar_ticks())), app.piano.selected.contains(&i))
         });
@@ -1405,13 +1420,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 match notes.get(index) {
                     // A selected note drags the whole selection by the same amount.
                     Some(n) if group.len() > 1 && group.contains(&index) => {
-                        let mut dstart = i64::from(start) - i64::from(n.start);
-                        let mut dkey = i64::from(pitch) - i64::from(n.key);
-                        for member in group.iter().filter_map(|&i| notes.get(i)) {
-                            let (tick, key) = (i64::from(member.start), i64::from(member.key));
-                            dstart = dstart.clamp(-tick, i64::from(MAX_TICK) - tick);
-                            dkey = dkey.clamp(-key, 127 - key);
-                        }
+                        let (dstart, dkey) = move_delta(notes, &group, i64::from(start) - i64::from(n.start), i64::from(pitch) - i64::from(n.key));
                         held_note = Some(((channel, (i64::from(n.key) + dkey) as u8), Some(n.vel)));
                         if dstart != 0 || dkey != 0 {
                             app.exec("note.edit", json!({"channel": channel, "indexes": group, "dstart": dstart, "dkey": dkey, "drag": key}));
@@ -1507,13 +1516,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let on_grid = || json!({"grid": tool_grid});
         // Ctrl moves by an octave or a bar, Shift by a semitone or a grid step.
         let nudges = [(Modifiers::SHIFT, i64::from(snap_to)), (Modifiers::COMMAND, i64::from(bar))];
-        let moves = nudges
-            .into_iter()
-            .flat_map(|(modifiers, by)| [(modifiers, Key::ArrowLeft, json!({"dstart": -by})), (modifiers, Key::ArrowRight, json!({"dstart": by}))]);
+        let moves = nudges.into_iter().flat_map(|(modifiers, by)| [(modifiers, Key::ArrowLeft, Pick::Move(-by)), (modifiers, Key::ArrowRight, Pick::Move(by))]);
         let keyed = TRANSPOSE
             .into_iter()
             .map(|(modifiers, key, semitones, ..)| (modifiers, key, Pick::Run("note.transpose", json!({"semitones": semitones}))))
-            .chain(moves.map(|(modifiers, key, by)| (modifiers, key, Pick::Run("note.edit", by))))
+            .chain(moves)
             .chain([
                 (Modifiers::COMMAND, Key::A, Pick::SelectAll),
                 (Modifiers::COMMAND, Key::I, Pick::Invert),
@@ -1681,6 +1688,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     match pick {
+        Some(Pick::Move(by)) => {
+            let targets = app.note_targets().unwrap_or_else(|| (0..notes.len()).collect());
+            let indexes = grouped(notes, targets);
+            let by = if indexes.iter().any(|&i| notes.get(i).is_some_and(|n| n.group != 0)) { move_delta(notes, &indexes, by, 0).0 } else { by };
+            app.exec("note.edit", json!({"channel": channel, "indexes": indexes, "dstart": by}));
+        }
         Some(Pick::Run(command, params)) => {
             if app.note_tool(command, params) && command == "note.ungroup" {
                 app.piano.selected.clear();
@@ -2028,6 +2041,27 @@ mod tests {
         press(&mut h, Modifiers::ALT, Key::G);
         drag(&mut h, to, from);
         assert_eq!(notes(&h), [(96, 48, 60), (0, 48, 64), (96, 48, 67), (240, 48, 72)]);
+    }
+
+    #[test]
+    fn a_partial_box_selection_moves_the_group_in_pitch_and_time() {
+        let mut h = harness();
+        for (start, key) in [(96, 60), (96, 64), (96, 67), (240, 72)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 48}));
+        }
+        h.state_mut().exec("note.group", json!({"indexes": [0, 1, 2]}));
+        h.run_steps(2);
+        click(&mut h, "piano.tool.select");
+        let band = [cell(&h, 80.0, 63), cell(&h, 120.0, 65)];
+        drag_through(&mut h, &band, Modifiers::NONE);
+        assert_eq!(h.state().piano.selected, [1]);
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.transpose");
+        click(&mut h, "piano.menu.transpose.semitoneUp");
+        assert_eq!(notes(&h), [(96, 48, 61), (96, 48, 65), (96, 48, 68), (240, 48, 72)]);
+        h.ctx.memory_mut(|m| m.surrender_focus(egui::Id::new("piano.grid")));
+        press(&mut h, Modifiers::SHIFT, Key::ArrowRight);
+        assert_eq!(notes(&h), [(120, 48, 61), (120, 48, 65), (120, 48, 68), (240, 48, 72)]);
     }
 
     #[test]
@@ -2554,7 +2588,7 @@ mod tests {
         let also = [json!({"start": 384, "key": 67, "len": 48}), json!({"start": 576, "key": 69, "len": 48})];
         resizing_two(&mut h, &also);
         // With the keyboard on the grid, its keys come before the release in the frame.
-        h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("piano.grid")));
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("piano.grid")));
         h.run_steps(1);
         let at = cell(&h, 144.0, 60);
         key_and_release(&mut h, Key::Delete, at);

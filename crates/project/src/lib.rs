@@ -59,6 +59,11 @@ pub struct Note {
     pub cutoff: f32,
     /// What the note adds to its instrument's filter resonance, -1..1 as `cutoff`.
     pub resonance: f32,
+    /// How long the note takes to let go, -1..1: its instrument's release, `2^(2 × release)` times
+    /// as long (a quarter to four times; 0 leaves it). An instrument without a release ignores it.
+    /// Left out of the file at 0.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub release: f32,
     /// A muted note stays in the pattern but makes no sound.
     pub muted: bool,
     /// A slide note starts no sound of its own: it glides the notes its channel is holding to
@@ -85,6 +90,7 @@ impl Default for Note {
             fine: 0.0,
             cutoff: 0.0,
             resonance: 0.0,
+            release: 0.0,
             muted: false,
             slide: false,
             porta: false,
@@ -353,6 +359,10 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
+fn is_zero_f32(x: &f32) -> bool {
+    *x == 0.0
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -416,6 +426,19 @@ pub enum Target {
     ChannelSetting {
         channel: u32,
         setting: usize,
+    },
+    /// A parameter of the installed plugin a channel plays, by the id the plugin gives it (which
+    /// stays the same across its versions, unlike its place in its list). The curve's 0..1 is the
+    /// parameter's own range; the plugin is sent the value as each block starts.
+    ChannelPluginParam {
+        channel: u32,
+        id: u32,
+    },
+    /// A parameter of the installed plugin in an effect slot, as [`Target::ChannelPluginParam`].
+    EffectPluginParam {
+        insert: usize,
+        slot: usize,
+        id: u32,
     },
 }
 
@@ -590,10 +613,24 @@ impl Project {
             Target::EffectMix { insert, slot } | Target::EffectEnabled { insert, slot } => self.slot(insert, slot).map(|_| UNIT),
             Target::EffectParam { insert, slot, param: i } => param(&self.slot(insert, slot)?.plugin, i),
             Target::Tempo => Some(TEMPO),
+            Target::ChannelPluginParam { .. } | Target::EffectPluginParam { .. } => self.plugin_param(target).map(|_| UNIT),
         }
     }
 
-    /// What `target` is set to now, in its own units.
+    /// The installed plugin (the uid of its loaded copy) and the id of the parameter a target of
+    /// one names; `None` for every other target, and for a channel or slot that holds no
+    /// installed plugin.
+    pub fn plugin_param(&self, target: &Target) -> Option<(u64, u32)> {
+        let (plugin, id) = match *target {
+            Target::ChannelPluginParam { channel, id } => (&self.channel(channel)?.plugin, id),
+            Target::EffectPluginParam { insert, slot, id } => (&self.slot(insert, slot)?.plugin, id),
+            _ => return None,
+        };
+        Some((plugin.hosted.as_deref()?.uid, id))
+    }
+
+    /// What `target` is set to now, in its own units; `None` for an installed plugin's parameter,
+    /// which the plugin keeps itself.
     pub fn automation_units(&self, target: &Target) -> Option<f32> {
         Some(match *target {
             Target::ChannelVolume { channel } => self.channel(channel)?.volume,
@@ -608,6 +645,8 @@ impl Project {
             Target::EffectEnabled { insert, slot } => f32::from(u8::from(self.slot(insert, slot)?.enabled)),
             Target::EffectParam { insert, slot, param } => self.slot(insert, slot)?.plugin.get(param),
             Target::Tempo => self.tempo,
+            // The plugin keeps its parameters itself: the project does not know where they stand.
+            Target::ChannelPluginParam { .. } | Target::EffectPluginParam { .. } => return None,
         })
     }
 
@@ -639,6 +678,8 @@ impl Project {
             Target::EffectEnabled { insert, slot: at } => put(self.slot_mut(insert, at), |fx| fx.enabled = units >= 0.5),
             Target::EffectParam { insert, slot: at, param } => put(self.slot_mut(insert, at), |fx| fx.plugin.set(param, units)),
             Target::Tempo => self.tempo = units,
+            // Sent to the plugin by the render instead ([`Project::plugin_param`]).
+            Target::ChannelPluginParam { .. } | Target::EffectPluginParam { .. } => {}
         }
     }
 }
@@ -666,11 +707,14 @@ pub struct Track {
     /// How tall the playlist draws it, in points ([`TRACK_HEIGHT`]).
     #[serde(deserialize_with = "track_height")]
     pub height: f32,
+    /// The mixer track audio placed on it plays into; `None`, where its channel would by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub insert: Option<usize>,
 }
 
 impl Default for Track {
     fn default() -> Self {
-        Track { name: String::new(), color: [86, 98, 108], muted: false, locked: false, height: TRACK_H }
+        Track { name: String::new(), color: [86, 98, 108], muted: false, locked: false, height: TRACK_H, insert: None }
     }
 }
 
@@ -1164,6 +1208,33 @@ mod tests {
             p.apply_automation(&gone, 1.0);
             assert!(p == before && p.automation_scale(&gone).is_none() && p.automation_level(&gone).is_none(), "{gone:?}");
         }
+    }
+
+    #[test]
+    fn a_curve_on_an_installed_plugins_parameter_names_its_loaded_copy_and_leaves_the_project_alone() {
+        let mut p = Project::default();
+        let hosted = |uid: u64| crate::hosted::Hosted { uid, name: "Synth".into(), ..Default::default() };
+        p.channels[0].plugin = Plugin::of_hosted(hosted(7), true);
+        p.mixer[1].effects.push(EffectSlot { plugin: Plugin::of_hosted(hosted(8), false), ..EffectSlot::default() });
+        p.mixer[1].effects.push(EffectSlot::default());
+        let (channel, effect) = (Target::ChannelPluginParam { channel: 1, id: 40 }, Target::EffectPluginParam { insert: 1, slot: 0, id: 41 });
+        assert_eq!((p.plugin_param(&channel), p.plugin_param(&effect)), (Some((7, 40)), Some((8, 41))));
+        assert_eq!(p.automation_scale(&channel).map(|scale| scale.units(0.25)), Some(0.25), "the curve is the parameter's own 0..1");
+        // The plugin keeps where its parameters stand, and the render sends it the curve.
+        let before = p.clone();
+        p.apply_automation(&effect, 1.0);
+        assert!(p == before && p.automation_units(&effect).is_none() && p.automation_level(&effect).is_none());
+        // A built-in plugin, or no plugin at all, has no such parameters.
+        for gone in [
+            Target::EffectPluginParam { insert: 1, slot: 1, id: 41 },
+            Target::EffectPluginParam { insert: 1, slot: 2, id: 41 },
+            Target::ChannelPluginParam { channel: 99, id: 40 },
+        ] {
+            assert!(p.plugin_param(&gone).is_none() && p.automation_scale(&gone).is_none() && !p.can_link(&gone), "{gone:?}");
+        }
+        let json = serde_json::to_string(&(&channel, &effect)).unwrap();
+        assert_eq!(json, r#"[{"type":"channel-plugin-param","channel":1,"id":40},{"type":"effect-plugin-param","insert":1,"slot":0,"id":41}]"#);
+        assert_eq!(serde_json::from_str::<(Target, Target)>(&json).unwrap(), (channel, effect));
     }
 
     #[test]

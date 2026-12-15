@@ -392,6 +392,32 @@ fn track_menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, i: usize, 
         }
     });
     widgets::submenu(app, ui, &format!("{menu}.height"), "Height", &entry);
+    // The mixer track audio dropped on the track plays into.
+    let entry = widgets::sub_menu(ui, "Mixer track", |ui| {
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for at in std::iter::once(None).chain((0..project.mixer.len()).map(Some)) {
+                let (item, label) = match at {
+                    Some(at) => (at.to_string(), format!("{at} {}", crate::mixer::insert_name(&app.session, at))),
+                    None => ("none".to_string(), "None".to_string()),
+                };
+                let row = widgets::MenuRow::new(label.as_str()).mark(widgets::Mark::Radio(track.insert == at));
+                if widgets::menu_entry(app, ui, &format!("{menu}.mixer"), &item, &label, row, true) {
+                    action = Some(("playlist.track", on("insert", json!(at))));
+                }
+            }
+            // Opening the submenu gives its first row focus after layout. Compare with the
+            // focus seen here on the last layout so a later wheel scroll can still move freely.
+            let focused = ui.memory(|m| m.focused());
+            let previous = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(ui.scope_id().with("focus")), focused));
+            if focused != previous
+                && let Some(row) = focused.and_then(|id| ui.ctx().read_response(id))
+                && row.layer_id == ui.layer_id()
+            {
+                row.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+            }
+        });
+    });
+    widgets::submenu(app, ui, &format!("{menu}.mixer"), "Mixer track", &entry);
     action
 }
 
@@ -530,7 +556,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // track headers (a column each for the name, the padlock, the arm light and the mute light).
     // (The grid keeps the room it needs: a narrow playlist has a narrower picker.)
     let picker = Rect::from_min_size(rect.min, vec2((rect.width() - HEAD_W - 400.0).clamp(PICK_MIN, PICK_W), rect.height()));
-    let (listed, headed) = (egui::Id::new("playlist.picker"), egui::Id::new("playlist.heads"));
+    let (listed, headed) = (egui::Id::unique("playlist.picker"), egui::Id::unique("playlist.heads"));
     let item = |row: usize| focus::Cell::at(listed, 0, row).stop(listed);
     p.rect_filled(picker, 0.0, t::INSET());
     let (row_hint, key_hint) = open_hints(prefs::always_piano_roll());
@@ -761,7 +787,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 &format!("{id}.more"),
                 more,
                 Sense::click(),
-                "Track menu: rename, colour, mute, solo, lock, freeze, height, insert, delete, move",
+                "Track menu: rename, colour, mute, solo, lock, freeze, height, mixer track, insert, delete, move",
             );
             app.focus.cell(ui, resp.id, slot(1));
             let ink = widgets::mix(t::TEXT_DIM(), t::TEXT(), widgets::hover(&h, &resp));
@@ -868,7 +894,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             continue;
         }
         app.register(&format!("playlist.clip{i}"), cr.intersect(grid));
-        focus::item(app, ui, egui::Id::new(("playlist.clip", i)), cr.intersect(grid), || {
+        focus::item(app, ui, egui::Id::unique(("playlist.clip", i)), cr.intersect(grid), || {
             // In the bars of the signature in force where the clip starts.
             let metre = bars.at(clip.start);
             let place = focus::place(metre.bar_of(clip.start).saturating_mul(metre.len).saturating_add(metre.offset(clip.start)), clip.len, metre.len);
@@ -1477,7 +1503,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if item(ui, "split", "Split selected at the playhead", true) {
             action = Some(("playlist.split", json!({"clips": group, "tick": playhead})));
         }
-        if matches!(clip.source, ClipSource::Pattern { .. }) && item(ui, "unique", "Make unique", true) {
+        if matches!(clip.source, ClipSource::Pattern { .. } | ClipSource::Audio { .. }) && item(ui, "unique", "Make unique", clip.audio.frozen == 0) {
             action = Some(("playlist.makeUnique", json!({"clip": i})));
         }
         // The selection becomes one group; a grouped clip can leave with the rest of its group.
@@ -1659,6 +1685,48 @@ mod tests {
     use super::*;
     use crate::ControlRequest;
     use loopcraft_engine::Session;
+
+    #[test]
+    fn keyboard_focus_scrolls_the_mixer_track_menu_before_assignment() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        rig.h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("playlist.track0.more")));
+        rig.frames(3);
+        let press = |rig: &mut crate::rig::Rig, key| {
+            rig.h.key_press(key);
+            rig.frames(8);
+        };
+        let open_menu = |rig: &mut crate::rig::Rig| {
+            for key in [Key::Space, Key::End, Key::ArrowRight] {
+                press(rig, key);
+            }
+        };
+        open_menu(&mut rig);
+        let menu = "playlist.track0.menu.mixer";
+        let last = rig.app().session.project.mixer.len() - 1;
+        let first_hidden = (0..last)
+            .find(|i| rig.app().last_clipped.iter().any(|&row| rig.app().last_widgets[row].0 == format!("{menu}.{i}")))
+            .expect("the default mixer extends below the menu");
+        let visible_focus = |rig: &crate::rig::Rig, item: &str| {
+            let id = rig.h.ctx.memory(|m| m.focused()).unwrap();
+            let row = rig.h.ctx.read_response(id).unwrap();
+            assert_eq!(row.rect, rig.rect(&format!("{menu}.{item}")));
+            assert!(row.interact_rect.top() <= row.rect.top() && row.interact_rect.bottom() >= row.rect.bottom());
+        };
+        // None comes first, followed by the master (0) and the inserts.
+        for _ in 0..=first_hidden {
+            press(&mut rig, Key::ArrowDown);
+        }
+        visible_focus(&rig, &first_hidden.to_string());
+        press(&mut rig, Key::End);
+        visible_focus(&rig, &last.to_string());
+        assert_eq!(rig.app().session.project.tracks[0].insert, None);
+        press(&mut rig, Key::Enter);
+        assert_eq!(rig.app().session.project.tracks[0].insert, Some(last));
+        open_menu(&mut rig);
+        visible_focus(&rig, "none");
+        press(&mut rig, Key::Enter);
+        assert_eq!(rig.app().session.project.tracks[0].insert, None);
+    }
 
     /// Only the playlist's own keys and drags: the preferences are one per process, and other tests rebind shortcuts.
     #[test]

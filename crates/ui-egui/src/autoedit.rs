@@ -74,7 +74,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
             continue;
         };
         let title = format!("{title}: {}", auto.name);
-        if !widgets::window(app, ctx, egui::Id::new(id), &title, workspace.center() - size / 2.0, workspace, frame, |app, ui| {
+        if !widgets::window(app, ctx, egui::Id::unique(id), &title, workspace.center() - size / 2.0, workspace, frame, |app, ui| {
             body(app, ui, &project, clip, auto)
         }) {
             app.exec(command, json!({"open": false}));
@@ -123,7 +123,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
     let bar_ticks = project.bar_ticks().max(1);
     let played = project.clips.iter().filter(|c| c.source == ClipSource::Automation { index: clip }).map(|c| c.offset.saturating_add(c.len)).max();
     let total = auto.end().max(played.unwrap_or(0)).max(4 * bar_ticks) as f32 * 1.03;
-    let lens_id = ui.id().with("lens");
+    let lens_id = ui.scope_id().with("lens");
     let mut lens = ui.data(|d| d.get_temp::<Lens>(lens_id)).unwrap_or(Lens { zoom: 1.0, scroll: 0.0 });
     let ppt = area.width() / total * lens.zoom;
     lens.scroll = lens.scroll.clamp(0.0, (total - area.width() / ppt).max(0.0));
