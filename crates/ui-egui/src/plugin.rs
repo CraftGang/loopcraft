@@ -626,7 +626,9 @@ fn installed(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, hosted: &Hosted
         (None, None) => "Loading…".to_string(),
     };
     p.text(inner.left_top() + vec2(0.0, 40.0), Align2::LEFT_TOP, status, font(11.5), t::TEXT_DIM());
-    let params = hosts.params(hosted.uid).iter().filter(|param| param.automatable);
+    // Those of the copy of this very plugin: until it is loaded, none (not the parameters of one
+    // the channel or slot had before under the same uid).
+    let params = hosts.params_of(hosted).unwrap_or_default().iter().filter(|param| param.automatable);
     let (ids, names): (Vec<u32>, Vec<&str>) = params.map(|param| (param.id, param.name.as_str())).unzip();
     let automate = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 60.0), vec2(inner.width(), 26.0));
     if names.is_empty() {

@@ -992,11 +992,13 @@ mod tests {
         use loopcraft_audio::hosted::{self, Loader, Note, Param, Transport};
         use loopcraft_project::Hosted;
         /// `knobs` lists Cutoff (3) and a Meter automation cannot drive (8); `silent` lists none.
+        /// Their default, 1 of 0..4, is half way along their own 0..1 (its units are its square, four times over).
         struct Stand(bool);
         impl hosted::Plugin for Stand {
             fn process(&mut self, _: &[Note], _: &Transport, _: &mut [f32], _: &mut [f32]) {}
             fn params(&self) -> Vec<Param> {
-                let param = |id, name: &str, automatable| Param { id, name: name.into(), min: 0.0, max: 4.0, default: 1.0, steps: 0, automatable };
+                let param =
+                    |id, name: &str, automatable| Param { id, name: name.into(), min: 0.0, max: 4.0, default: 1.0, normal_default: 0.5, steps: 0, automatable };
                 if self.0 { vec![param(3, "Cutoff", true), param(8, "Meter", false)] } else { Vec::new() }
             }
         }
@@ -1032,7 +1034,7 @@ mod tests {
         };
         add(&mut knobs, 3).unwrap();
         let curve = knobs.project.automation.last().unwrap();
-        assert_eq!((curve.name.as_str(), curve.points[0].value), ("knobs Cutoff", 0.25), "named by its copy, at its default");
+        assert_eq!((curve.name.as_str(), curve.points[0].value), ("knobs Cutoff", 0.5), "named by its copy, at its default as the plugin's 0..1 puts it");
         assert!(add(&mut knobs, 8).is_err(), "not one automation can drive");
         assert!(add(&mut knobs, 5).is_err(), "not one it lists");
         // A loaded copy that lists no parameters has none to drive, whatever the other session's says.

@@ -2109,7 +2109,9 @@ impl Renderer {
             let shared = ch.plugin.hosted.as_deref().and_then(|h| self.hosts.get(h.uid));
             let played = match shared.map(|shared| shared.try_lock()) {
                 Some(Ok(mut plugin)) => {
-                    let sent = ch.plugin.hosted.as_deref().map_or(&[][..], |h| self.sent.of(h.uid));
+                    // (Only for the plugin they were meant for: not to one the channel named before
+                    // under the same uid, which plays on until the new one is loaded.)
+                    let sent = ch.plugin.hosted.as_deref().filter(|h| self.hosts.plays(h)).map_or(&[][..], |h| self.sent.of(h.uid));
                     if !sent.is_empty() {
                         plugin.automate(sent);
                     }

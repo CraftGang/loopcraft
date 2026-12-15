@@ -79,6 +79,10 @@ pub struct Param {
     pub min: f64,
     pub max: f64,
     pub default: f64,
+    /// The default as the 0..1 a [`Change`] carries: where the plugin's own 0..1 puts it, which
+    /// need not lie as far along as `default` does from `min` to `max` (a VST3 plugin maps its
+    /// 0..1 to its units as it likes).
+    pub normal_default: f64,
     /// The steps it moves in from `min` to `max` (a switch has one); 0 when it takes every value between.
     pub steps: u32,
     /// The plugin lets the host automate it.
@@ -249,6 +253,11 @@ impl Identity {
     fn of(entry: &Entry) -> Self {
         Identity { format: entry.format, path: entry.path.clone(), id: entry.id.clone() }
     }
+
+    /// It is `entry`'s plugin; asked without making one (on the audio thread too).
+    fn is(&self, entry: &Entry) -> bool {
+        self.format == entry.format && self.path == entry.path && self.id == entry.id
+    }
 }
 
 /// The loaded copies of a project's hosted plugins, by [`Entry::uid`], and why those that did not
@@ -338,8 +347,14 @@ impl Hosts {
     /// The parameters of the loaded copy that plays `entry`, as it said when it was loaded: `None`
     /// when no copy of that very plugin is loaded (not yet, or it would not load).
     pub fn params_of(&self, entry: &Entry) -> Option<&[Param]> {
-        self.live.get(&entry.uid).filter(|(was, _)| *was == Identity::of(entry))?;
-        Some(self.params(entry.uid))
+        self.plays(entry).then(|| self.params(entry.uid))
+    }
+
+    /// A copy of that very plugin is loaded under `entry`'s uid: not one of another plugin the
+    /// project named by it before, which plays on until the copies of the project as it is now
+    /// are loaded. Asked without allocating, on the audio thread too.
+    pub fn plays(&self, entry: &Entry) -> bool {
+        self.live.get(&entry.uid).is_some_and(|(was, _)| was.is(entry))
     }
 
     /// The loaded copy of the hosted plugin `uid`.

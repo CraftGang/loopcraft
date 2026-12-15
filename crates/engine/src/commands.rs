@@ -1298,8 +1298,8 @@ pub(crate) fn describe_target(project: &Project, hosts: &loopcraft_audio::Hosts,
         if !param.automatable {
             return Err(Error::BadParam(format!("{} '{}' cannot be automated", hosted.name, param.name)));
         }
-        let span = param.max - param.min;
-        let default = if span > 0.0 { ((param.default - param.min) / span).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        // As the plugin's own 0..1 puts it, which a curve hands it as it is.
+        let default = if param.normal_default.is_finite() { param.normal_default.clamp(0.0, 1.0) as f32 } else { 0.0 };
         Ok((format!("{} {}", hosted.name, param.name), Some(default)))
     };
     Ok(match target {

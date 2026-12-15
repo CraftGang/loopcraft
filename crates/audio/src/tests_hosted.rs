@@ -146,7 +146,8 @@ impl Hosted for Knobs {
     fn process(&mut self, _notes: &[Note], _transport: &Transport, _l: &mut [f32], _r: &mut [f32]) {}
 
     fn params(&self) -> Vec<hosted::Param> {
-        let knob = |id: u32| hosted::Param { id, name: format!("Knob {id}"), min: 0.0, max: 1.0, default: 0.5, steps: 0, automatable: true };
+        let knob =
+            |id: u32| hosted::Param { id, name: format!("Knob {id}"), min: 0.0, max: 1.0, default: 0.5, normal_default: 0.5, steps: 0, automatable: true };
         (4..7).map(knob).collect()
     }
 
@@ -1238,4 +1239,51 @@ fn an_installed_effect_switched_off_under_a_curve_is_not_left_holding_its_values
     r.set_project(Arc::new(p));
     r.render(&mut out);
     assert_eq!(turned(132), Vec::<Vec<hosted::Change>>::new());
+}
+
+#[test]
+fn a_curve_meant_for_a_plugin_not_loaded_yet_never_reaches_the_one_it_replaces_under_its_uid() {
+    use loopcraft_project::{AutoPoint, AutomationClip, Clip};
+    let mut p = project();
+    p.channels[0].plugin = Plugin::of_hosted(entry("knobs", 133), true);
+    let channel = p.channels[0].id;
+    p.automation.push(AutomationClip {
+        target: Target::ChannelPluginParam { channel, id: 4 },
+        points: vec![AutoPoint::at(0, 0.5), AutoPoint::at(768, 0.5)],
+        ..AutomationClip::default()
+    });
+    p.clips.push(Clip {
+        track: 0,
+        start: 0,
+        len: 768,
+        offset: 0,
+        source: ClipSource::Automation { index: 0 },
+        muted: false,
+        group: 0,
+        audio: Default::default(),
+    });
+    let mut r = Renderer::new(Arc::new(p.clone()), Arc::new(SampleBank::new()), 8000.0);
+    r.mode = PlayMode::Song;
+    r.play();
+    let mut out = vec![0.0; 2 * 256];
+    r.render(&mut out);
+    assert_eq!(turned(133).len(), 1, "its own copy is handed the curve");
+
+    // Another plugin under the same uid: until its copy is loaded, the old one plays on, and
+    // neither its parameters nor the curve meant for the new one are taken for the new one's.
+    let (old, new) = (entry("knobs", 133), Entry { path: "other.clap".into(), ..entry("knobs", 133) });
+    p.channels[0].plugin = Plugin::of_hosted(new.clone(), true);
+    r.set_project(Arc::new(p.clone()));
+    let hosts = r.hosts();
+    assert!(hosts.get(133).is_some() && hosts.params_of(&old).is_some_and(|params| params.len() == 3));
+    assert!(!hosts.plays(&new) && hosts.params_of(&new).is_none());
+    for _ in 0..2 {
+        r.render(&mut out);
+    }
+    assert_eq!(turned(133), Vec::<Vec<hosted::Change>>::new(), "the old copy is handed nothing meant for the new");
+    // Loaded, the new copy takes the curve.
+    drop(r.set_hosts(Arc::new(Hosts::build(&p, 8000.0, &hosts))));
+    assert!(r.hosts().plays(&new));
+    r.render(&mut out);
+    assert_eq!(turned(133), vec![vec![hosted::Change { id: 4, at: 0, value: 0.5 }]]);
 }

@@ -444,7 +444,8 @@ impl FxChain {
                     let shared = slot.plugin.hosted.as_deref().and_then(|h| hosts.get(h.uid));
                     let Some(Ok(mut plugin)) = shared.map(|shared| shared.try_lock()) else { continue };
                     // What automation sends it, for the block it processes now.
-                    let sent = slot.plugin.hosted.as_deref().map_or(&[][..], |h| sent.of(h.uid));
+                    // (Only for the plugin they were meant for, as for an instrument.)
+                    let sent = slot.plugin.hosted.as_deref().filter(|h| hosts.plays(h)).map_or(&[][..], |h| sent.of(h.uid));
                     if !sent.is_empty() {
                         plugin.automate(sent);
                     }
