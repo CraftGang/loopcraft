@@ -174,7 +174,7 @@ only its name and mute light; arm it for recording from its menu.
 | Freeze to audio / Unfreeze | Plays the track's clips as one rendered audio clip, and brings them back: see below |
 | Insert track above, Delete track, Move up, Move down | Clips move with their track |
 | Height | Small (24), normal (48) or large (80 points); <kbd>Alt</kbd>+wheel gives any other |
-| Mixer track | Links the track to a mixer track: sounds dropped on it and takes recorded on it play into that mixer track. The link follows the mixer track when it moves and goes when it is deleted; **None** unlinks it |
+| Mixer track | Routes sounds dropped on this lane to the chosen mixer track. The link follows the mixer track when it moves. Deleting the mixer track or choosing **None** clears the link |
 
 ### Freezing a track
 

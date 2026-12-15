@@ -471,8 +471,7 @@ impl Session {
             None => format!("Track {}", track + 1),
         });
         let track = armed.unwrap_or_else(|| free_track(&self.project));
-        // A track linked to a mixer track takes its takes there; else an armed one's join what it plays through.
-        let insert = self.project.tracks.get(track).and_then(|found| found.insert).or_else(|| armed.and_then(|track| lone_insert(&self.project, track)));
+        let insert = armed.and_then(|track| lone_insert(&self.project, track));
         let group = if passes.len() > 1 { crate::workspace::free_group(&self.project.clips.iter().map(|c| c.group).collect()) } else { 0 };
         let (last, mut out, mut clips, mut step) = (passes.len() - 1, Value::Null, Vec::new(), String::new());
         for (n, pass) in passes.into_iter().enumerate() {
@@ -682,6 +681,20 @@ mod tests {
     }
 
     #[test]
+    fn an_unarmed_take_keeps_its_route_on_a_linked_free_track() {
+        let (mut s, dir) = session("linked-free");
+        let track = free_track(&s.project);
+        s.execute("mixer.set", &json!({"insert": 3, "muted": true})).unwrap();
+        s.execute("playlist.track", &json!({"track": track, "insert": 3})).unwrap();
+        let take = s.commit_take(sine(4800), 0, &Take::default()).unwrap();
+        assert_eq!(take["track"], track);
+        assert_eq!(s.project.channels[take["channel"].as_u64().unwrap() as usize].insert, 0);
+        let drop = s.execute("record.import", &json!({"path": take["path"], "track": track})).unwrap();
+        assert_eq!(s.project.channels[drop["channel"].as_u64().unwrap() as usize].insert, 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn audio_placed_on_a_linked_track_plays_into_its_mixer_track() {
         let (mut s, dir) = session("linked");
         std::fs::create_dir_all(&dir).unwrap();
@@ -714,12 +727,6 @@ mod tests {
         assert_eq!((s.project.tracks[2].insert, s.project.tracks[1].insert), (Some(6), None));
         let third = s.execute("record.import", &json!({"path": vocal, "track": 2})).unwrap();
         assert_eq!((insert_of(&s, &third), s.project.mixer[6].name.as_str()), (6, "Vox"));
-        // A take recorded on it goes there too, though what the track holds plays elsewhere.
-        s.execute("channel.set", &json!({"channel": third["channel"], "insert": 1})).unwrap();
-        s.execute("playlist.armTrack", &json!({"track": 2})).unwrap();
-        let take = s.commit_take(sine(4800), 0, &Take::default()).unwrap();
-        assert_eq!(insert_of(&s, &take), 6);
-
         // Unlinked, or with its mixer track deleted, the track places as any other.
         s.execute("playlist.track", &json!({"track": 2, "insert": null})).unwrap();
         assert_eq!(s.project.tracks[2].insert, None);
@@ -881,7 +888,7 @@ mod tests {
         let out = s.commit_take(sine(4800), 96, &Take::default()).unwrap();
         assert_eq!((out["track"].as_u64(), s.project.channels.last().unwrap().name.as_str()), (Some(2), "Track 3 take 1"));
         // Named, and with what it holds playing into mixer track 3, the next take follows both.
-        s.execute("playlist.track", &json!({"track": 2, "name": " Lead/Vox "})).unwrap();
+        s.execute("playlist.track", &json!({"track": 2, "name": " Lead/Vox ", "insert": 5})).unwrap();
         let first = s.project.channels.len() - 1;
         s.execute("channel.set", &json!({"channel": first, "insert": 3})).unwrap();
         s.commit_take(sine(4800), 480, &Take::default()).unwrap();
