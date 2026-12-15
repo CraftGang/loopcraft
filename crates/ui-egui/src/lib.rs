@@ -963,11 +963,12 @@ impl LoopcraftApp {
     /// a shortcut is being set in the settings (it waits for keys of its own and turns these away).
     ///
     /// Each gesture goes to the editor the pointer was over when it came: a frame has the pointer
-    /// in one place, and the editors judge hover by the frame before. So a batch goes in up to its
-    /// first gesture (from the browser's own press of its key, when it sent one) if pointer input
-    /// or Tab (which may move the keyboard into a field) comes before it, else up to the pointer
-    /// input or Tab after it; the rest waits for the next frame, where it is looked at afresh (a
-    /// text field the keyboard came to then takes the copy, cut and paste as they came).
+    /// in one place, and the editors judge hover by the frame before; and an editor takes a key
+    /// once a frame. So a batch goes in up to its first gesture (from the browser's own press of
+    /// its key, when it sent one) if pointer input or Tab (which may move the keyboard into a
+    /// field) comes before it, else up to the pointer input, Tab or gesture after it; the rest
+    /// waits for the next frame, where it is looked at afresh (a text field the keyboard came to
+    /// then takes the copy, cut and paste as they came).
     pub fn clipboard_input(&mut self, ctx: &egui::Context, events: &mut Vec<egui::Event>) {
         use egui::Event;
         let mut batch = std::mem::take(&mut self.clipboard_waiting);
@@ -976,16 +977,15 @@ impl LoopcraftApp {
         if ctx.text_edit_focused() || self.settings.capture.is_some() {
             return;
         }
-        let Some(at) = events.iter().position(|e| matches!(e, Event::Copy | Event::Cut | Event::Paste(_))) else { return };
-        let letter = match events[at] {
-            Event::Copy => egui::Key::C,
-            Event::Cut => egui::Key::X,
-            _ => egui::Key::V,
-        };
-        let pressed = |e: &Event| matches!(e, Event::Key { key, pressed: true, modifiers, .. } if *key == letter && modifiers.command);
-        let start = events[..at].iter().rposition(pressed).unwrap_or(at);
+        let Some((start, at)) = gesture(events, 0) else { return };
         let moves = |e: &Event| control::is_pointer(e) || matches!(e, Event::PointerGone | Event::Key { key: egui::Key::Tab, pressed: true, .. });
-        let split = if events[..start].iter().any(moves) { Some(start) } else { events[at + 1..].iter().position(moves).map(|n| at + 1 + n) };
+        let split = if events[..start].iter().any(moves) {
+            Some(start)
+        } else {
+            let moved = events[at + 1..].iter().position(moves).map(|n| at + 1 + n);
+            let next = gesture(events, at + 1).map(|(start, _)| start);
+            moved.into_iter().chain(next).min()
+        };
         if let Some(split) = split {
             self.clipboard_waiting = events.split_off(split);
             ctx.request_repaint();
@@ -3497,6 +3497,20 @@ pub mod updates;
 
 /// What a copy or cut of ours leaves on the system clipboard ([`LoopcraftApp::clipboard_after_frame`]).
 pub(crate) const CLIPBOARD_TEXT: &str = "LoopCraft selection";
+
+/// The first copy, cut or paste among `events` from `from` on: where its gesture starts (the
+/// browser's own Ctrl/Cmd press of its key, when it sent one with it) and where the event is.
+fn gesture(events: &[egui::Event], from: usize) -> Option<(usize, usize)> {
+    use egui::{Event, Key};
+    let at = from + events.get(from..)?.iter().position(|e| matches!(e, Event::Copy | Event::Cut | Event::Paste(_)))?;
+    let letter = match events[at] {
+        Event::Copy => Key::C,
+        Event::Cut => Key::X,
+        _ => Key::V,
+    };
+    let pressed = |e: &Event| matches!(e, Event::Key { key, pressed: true, modifiers, .. } if *key == letter && modifiers.command);
+    Some((events[from..at].iter().rposition(pressed).map_or(at, |n| from + n), at))
+}
 
 /// The presses of C, X and V that `events` stand for. The window system hands Ctrl+C, Ctrl+X and
 /// Ctrl+V (Cmd on macOS; Ctrl+Insert, Shift+Insert and Shift+Delete on Windows) to egui as copy,

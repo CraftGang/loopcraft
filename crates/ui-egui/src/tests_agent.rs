@@ -1239,6 +1239,63 @@ fn a_cut_goes_to_the_editor_it_came_over() {
     }
 }
 
+/// Gestures in one batch with nothing between them are each one: two pastes paste the
+/// copied notes twice, whether the window system lost the presses or sent them too (a browser).
+#[test]
+fn two_pastes_in_a_batch_paste_twice() {
+    use egui::{Event, Key, Modifiers};
+    let cmd = Modifiers::COMMAND;
+    for browser in [false, true] {
+        let mut rig = clipboard_rig();
+        native(&mut rig, vec![Event::ModifiersChanged(cmd), Event::Copy, released(Key::C, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
+        let press = Event::Key { key: Key::V, physical_key: Some(Key::V), pressed: true, repeat: false, modifiers: cmd };
+        let paste = || {
+            let mut gesture = if browser { vec![press.clone()] } else { vec![] };
+            gesture.extend([Event::Paste(crate::CLIPBOARD_TEXT.into()), released(Key::V, cmd)]);
+            gesture
+        };
+        let mut batch = vec![Event::ModifiersChanged(cmd)];
+        batch.extend(paste());
+        batch.extend(paste());
+        batch.push(Event::ModifiersChanged(Modifiers::NONE));
+        native(&mut rig, batch);
+        assert_eq!(notes(&rig).len(), 6, "browser {browser}: two sets of notes were pasted");
+    }
+}
+
+/// A cut and a paste in one batch over the audio editor are both done, in that order: the
+/// selection goes, and comes back at the cursor.
+#[test]
+fn a_cut_and_a_paste_in_a_batch_both_edit_the_audio() {
+    use egui::{Event, Key, Modifiers};
+    let mut session = bare();
+    session.view.browser = false;
+    session.jobs.sliced = true;
+    let wave = (0..8000).map(|i| (i as f32 * 0.02).sin() * 0.5).collect::<Vec<f32>>();
+    session.add_sample("pad.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![wave.clone(), wave] });
+    let mut rig = Rig::windows(session, PACE, |app| app);
+    let added = rig.h.state_mut().exec("channel.add", json!({"kind": "sampler", "name": "Pad", "sample": "pad.wav"})).unwrap();
+    rig.h.state_mut().exec("audio.edit", json!({"channel": added["channel"]})).unwrap();
+    rig.frames(3);
+    rig.h.state_mut().session.view.audio_editor.selection = Some((2000, 6000));
+    let wave = rig.rect("audioedit.wave").center();
+    native(&mut rig, vec![Event::PointerMoved(wave)]);
+    let cmd = Modifiers::COMMAND;
+    let batch = vec![
+        Event::ModifiersChanged(cmd),
+        Event::Cut,
+        released(Key::X, cmd),
+        Event::Paste(crate::CLIPBOARD_TEXT.into()),
+        released(Key::V, cmd),
+        Event::ModifiersChanged(Modifiers::NONE),
+    ];
+    native(&mut rig, batch);
+    let app = rig.app();
+    let edits = &app.session.view.audio_editor.edits;
+    assert_eq!(edits.len(), 2, "{edits:?} ({})", app.status);
+    assert_eq!(app.session.editor_audio().map(|a| a.frames()), Some(8000), "{edits:?}");
+}
+
 /// A pattern with a note in the floating piano roll and a selected clip in the playlist beside
 /// it: the rig, and the middles of the clip and of the piano roll's grid.
 fn clip_and_notes() -> (Rig, egui::Pos2, egui::Pos2) {
