@@ -6,6 +6,7 @@
 //! which the audio thread calls. Every call into the plugin's code runs under the crash guard.
 
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -325,9 +326,11 @@ pub struct Instance {
     plugin: *const clap_plugin,
     gui: *const clap_plugin_gui,
     state: *const clap_plugin_state,
-    /// Kept alive for the plugin, which holds pointers to them.
-    _host: Box<clap_host>,
-    data: Box<HostData>,
+    /// Kept alive for the plugin, which holds pointers to them: let go of after it is destroyed,
+    /// and never once it crashed (it is not destroyed then, and a thread of its own may still
+    /// call the host).
+    _host: ManuallyDrop<Box<clap_host>>,
+    data: ManuallyDrop<Box<HostData>>,
     pub name: String,
     /// Channels of its main input and output, read as it was set up (0: none).
     ins: usize,
@@ -403,15 +406,23 @@ impl Instance {
             lib.crashed.store(code, Ordering::Release);
             format!("{name} crashed as it started: {}", guard::describe(code))
         };
+        // A plugin that crashed may still call the host from a thread of its own: what the host
+        // is made of is left for it, never let go of.
+        let leave = |host: Box<clap_host>, data: Box<HostData>, code| {
+            std::mem::forget((host, data));
+            stopped(code)
+        };
         // SAFETY: the factory is the file's; `host` and `cid` outlive the call, and the host
         // outlives the plugin (it is kept in the instance, which destroys the plugin first).
-        let plugin =
-            guard::call(|| unsafe { (*factory).create_plugin.map_or(ptr::null(), |create| create(factory, &*host, cid.as_ptr())) }).map_err(&stopped)?;
+        let plugin = match guard::call(|| unsafe { (*factory).create_plugin.map_or(ptr::null(), |create| create(factory, &*host, cid.as_ptr())) }) {
+            Ok(plugin) => plugin,
+            Err(code) => return Err(leave(host, data, code)),
+        };
         if plugin.is_null() {
             return Err(format!("{} has no plugin {id}", lib.path.display()));
         }
         // SAFETY: a plugin the factory made, used as CLAP says: init first, then its extensions.
-        let (ok, gui, state_ext, ports, params) = guard::call(|| unsafe {
+        let started = guard::call(|| unsafe {
             let ok = (*plugin).init.is_some_and(|init| init(plugin));
             let ext = |id: &CStr| (*plugin).get_extension.map_or(ptr::null(), |get| get(plugin, id.as_ptr()));
             (
@@ -421,15 +432,18 @@ impl Instance {
                 ext(CLAP_EXT_AUDIO_PORTS).cast::<clap_plugin_audio_ports>(),
                 ext(CLAP_EXT_PARAMS).cast::<clap_plugin_params>(),
             )
-        })
-        .map_err(&stopped)?;
+        });
+        let (ok, gui, state_ext, ports, params) = match started {
+            Ok(started) => started,
+            Err(code) => return Err(leave(host, data, code)),
+        };
         let mut made = Instance {
             lib: lib.clone(),
             plugin,
             gui,
             state: state_ext,
-            _host: host,
-            data,
+            _host: ManuallyDrop::new(host),
+            data: ManuallyDrop::new(data),
             name,
             ins: 2,
             outs: 2,
@@ -733,6 +747,13 @@ impl Drop for Instance {
             }
             (*plugin).destroy.inspect(|f| f(plugin));
         });
+        if self.crash().is_none() {
+            // SAFETY: the plugin is destroyed and holds them no more; never used again.
+            unsafe {
+                ManuallyDrop::drop(&mut self._host);
+                ManuallyDrop::drop(&mut self.data);
+            }
+        }
     }
 }
 

@@ -80,6 +80,8 @@ struct Stand {
 }
 
 static DESTROYED: AtomicU32 = AtomicU32::new(0);
+/// The host of the stand-in that crashed telling its parameters, as a thread of its own would keep it.
+static CRASHED_HOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// The times a stand-in was destroyed while its editor still existed.
 static DESTROYED_WITH_EDITOR: AtomicU32 = AtomicU32::new(0);
 /// The times a stand-in was told to stop processing on a thread its host says is not the audio thread.
@@ -280,7 +282,9 @@ unsafe extern "C" fn param_count(_: *const clap_plugin) -> u32 {
 }
 /// Each sent back with a cookie of its own id. The params-crash stand-in crashes telling them.
 unsafe extern "C" fn param_info(plugin: *const clap_plugin, index: u32, info: *mut clap_param_info) -> bool {
-    if unsafe { stand(plugin) }.which == 3 {
+    let s = unsafe { stand(plugin) };
+    if s.which == 3 {
+        CRASHED_HOST.store(s.host as usize, Ordering::SeqCst);
         unsafe { (16 as *mut u8).write_volatile(1) };
     }
     let (id, name, flags, max, default) = match index {
@@ -552,6 +556,14 @@ fn a_plugin_that_crashes_telling_its_parameters_does_not_load() {
     let _lib = library();
     let made = clap::load(Path::new("stand.clap"), "test.params-crash", &[], 48000.0, 512);
     assert!(made.is_err(), "a copy that crashed as it was set up was handed to the render");
+    // The crashed plugin is not destroyed, so a thread of its own may still call its host: the
+    // host is left for it.
+    let host = CRASHED_HOST.load(Ordering::SeqCst) as *const clap_host;
+    assert!(!host.is_null());
+    unsafe {
+        assert_eq!(CStr::from_ptr((*host).name), c"LoopCraft");
+        (*host).request_callback.unwrap()(host);
+    }
 }
 
 #[test]
