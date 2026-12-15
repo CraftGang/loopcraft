@@ -161,6 +161,13 @@ pub fn set_live(hosts: &Arc<Hosts>) -> Option<Arc<Hosts>> {
     LIVE.lock().unwrap_or_else(PoisonError::into_inner).replace(hosts.clone())
 }
 
+/// The parameters of the copy of the hosted plugin `uid` the real-time render plays ([`LIVE`],
+/// [`Hosts::params`]): none while it plays none.
+pub fn live_params(uid: u64) -> Arc<[Param]> {
+    let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    live.as_ref().and_then(|hosts| hosts.params.get(&uid).cloned()).unwrap_or_else(|| Arc::from([]))
+}
+
 /// Sets what loads installed plugins, once for the process; `false` when one was set before.
 pub fn set_loader(loader: Box<dyn Loader>) -> bool {
     LOADER.set(loader).is_ok()
@@ -216,6 +223,9 @@ pub struct Hosts {
     rate: f32,
     /// The frames each loaded copy delays what passes through it, as it said when it was loaded.
     delays: Vec<(u64, usize)>,
+    /// The parameters each loaded copy said it has when it was loaded ([`Plugin::params`]), read
+    /// without its lock.
+    params: HashMap<u64, Arc<[Param]>>,
 }
 
 impl Hosts {
@@ -230,6 +240,9 @@ impl Hosts {
             if let Some((_, shared)) = kept.filter(|_| old.rate == rate) {
                 hosts.live.insert(entry.uid, (identity, shared.clone()));
                 hosts.delays.push((entry.uid, old.delay(entry.uid)));
+                if let Some(params) = old.params.get(&entry.uid) {
+                    hosts.params.insert(entry.uid, params.clone());
+                }
                 continue;
             }
             // One that would not load is not tried again until it names another plugin.
@@ -248,6 +261,7 @@ impl Hosts {
             match loaded.and_then(|loader| loader.load(entry, &state, rate, MAX_BLOCK)) {
                 Ok(plugin) => {
                     hosts.delays.push((entry.uid, plugin.latency().min(MAX_DELAY)));
+                    hosts.params.insert(entry.uid, plugin.params().into());
                     hosts.live.insert(entry.uid, (identity, Arc::new(Mutex::new(plugin)))).map(drop)
                 }
                 Err(reason) => hosts.failed.insert(entry.uid, (identity, reason)).map(drop),
@@ -276,6 +290,12 @@ impl Hosts {
     /// it ([`crate::pdc`], which plans with the copies it plans for, and never holds a copy's lock).
     pub fn delay(&self, uid: u64) -> usize {
         self.delays.iter().find(|(u, _)| *u == uid).map_or(0, |(_, frames)| *frames)
+    }
+
+    /// The parameters of the loaded copy of the hosted plugin `uid`, as it said when it was
+    /// loaded: none for one that is not loaded.
+    pub fn params(&self, uid: u64) -> &[Param] {
+        self.params.get(&uid).map_or(&[][..], |params| &params[..])
     }
 
     /// The loaded copy of the hosted plugin `uid`.

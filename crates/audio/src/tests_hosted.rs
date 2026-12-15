@@ -127,6 +127,25 @@ fn clocked_at(uid: u64) -> Vec<(usize, f32, Transport)> {
     ours.into_iter().map(|(_, frames, rate, t)| (frames, rate, t)).collect()
 }
 
+/// The stand-in that keeps the parameter changes it is handed, by its uid, in [`TURNED`]: it has
+/// three parameters, 4 to 6.
+struct Knobs(u64);
+
+static TURNED: Mutex<Vec<(u64, Vec<hosted::Change>)>> = Mutex::new(Vec::new());
+
+impl Hosted for Knobs {
+    fn process(&mut self, _notes: &[Note], _transport: &Transport, _l: &mut [f32], _r: &mut [f32]) {}
+
+    fn params(&self) -> Vec<hosted::Param> {
+        let knob = |id: u32| hosted::Param { id, name: format!("Knob {id}"), min: 0.0, max: 1.0, default: 0.5, steps: 0, automatable: true };
+        (4..7).map(knob).collect()
+    }
+
+    fn automate(&mut self, changes: &[hosted::Change]) {
+        TURNED.lock().unwrap().push((self.0, changes.to_vec()));
+    }
+}
+
 /// The loads of the plugin with uid [`COUNTED`], which only the test that counts them uses: the
 /// other tests load theirs at the same time.
 static LOADS: AtomicUsize = AtomicUsize::new(0);
@@ -148,6 +167,7 @@ impl Loader for Stand {
             "saving" => Ok(Box::new(Saving)),
             "cued" => Ok(Box::new(Cued)),
             "rated" => Ok(Box::new(Rated(rate))),
+            "knobs" => Ok(Box::new(Knobs(entry.uid))),
             "late" => Ok(Box::new(Late(std::iter::repeat_n((0.0, 0.0), LATE).collect()))),
             _ => Err(format!("no plugin {}", entry.id)),
         }
@@ -1122,4 +1142,50 @@ fn a_plugin_that_reports_a_delay_is_made_up_for_on_the_paths_beside_it() {
     // Both arrive together, where the note is: the export cuts what the mix is late by.
     assert_eq!(left[1999], 0.0);
     assert!((left[2000] - 1.0).abs() < 1e-4, "both notes from the same frame: {}", left[2000]);
+}
+
+#[test]
+fn a_curve_on_an_installed_plugins_parameter_reaches_the_plugin_as_each_block_starts() {
+    use loopcraft_project::{AutoPoint, AutomationClip, Clip};
+    let mut p = project();
+    p.channels[0].plugin = Plugin::of_hosted(entry("knobs", 130), true);
+    p.mixer[0].effects.push(EffectSlot { plugin: Plugin::of_hosted(entry("knobs", 131), false), ..EffectSlot::default() });
+    let channel = p.channels[0].id;
+    let curves = [
+        (Target::ChannelPluginParam { channel, id: 4 }, 0.25, 0),
+        (Target::EffectPluginParam { insert: 0, slot: 0, id: 5 }, 0.75, 0),
+        // Over the first: the curve read last is where the parameter is left.
+        (Target::ChannelPluginParam { channel, id: 4 }, 0.5, 0),
+        // Not under the playhead yet.
+        (Target::ChannelPluginParam { channel, id: 6 }, 1.0, 768),
+    ];
+    for (index, (target, value, start)) in curves.into_iter().enumerate() {
+        p.automation.push(AutomationClip { target, points: vec![AutoPoint::at(0, value), AutoPoint::at(768, value)], ..AutomationClip::default() });
+        p.clips.push(Clip {
+            track: index,
+            start,
+            len: 768,
+            offset: 0,
+            source: ClipSource::Automation { index },
+            muted: false,
+            group: 0,
+            audio: Default::default(),
+        });
+    }
+    let mut r = Renderer::new(Arc::new(p), Arc::new(SampleBank::new()), 8000.0);
+    let ids = |uid: u64| r.hosts().params(uid).iter().map(|param| param.id).collect::<Vec<_>>();
+    assert_eq!((ids(130), ids(131), ids(99)), (vec![4, 5, 6], vec![4, 5, 6], vec![]), "the parameters each copy said it has");
+    let mut out = vec![0.0; 2 * 256];
+    // Stopped, the curves send nothing.
+    r.render(&mut out);
+    r.mode = PlayMode::Song;
+    r.play();
+    for _ in 0..3 {
+        r.render(&mut out);
+    }
+    let turned = std::mem::take(&mut *TURNED.lock().unwrap());
+    let of = |uid: u64| turned.iter().filter(|(u, _)| *u == uid).map(|(_, changes)| changes.clone()).collect::<Vec<_>>();
+    let change = |id: u32, value: f32| hosted::Change { id, at: 0, value };
+    assert_eq!(of(130), vec![vec![change(4, 0.25), change(4, 0.5)]; 3], "a block's curves in one call, in the order they are read");
+    assert_eq!(of(131), vec![vec![change(5, 0.75)]; 3]);
 }

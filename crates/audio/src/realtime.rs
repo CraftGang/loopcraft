@@ -112,6 +112,13 @@ pub(crate) struct Live {
     /// What each controller of the project drives this block (`None`: nothing), worked out before
     /// the copy is put back; made as long as the project has controllers.
     driven: Vec<Option<f32>>,
+    /// What automation and the controllers send installed plugins this block: the uid of the
+    /// plugin's loaded copy, the parameter's id and its value (0..1), in the order they are read,
+    /// so that the last for a parameter is what it is left at. Made with room for every curve and
+    /// controller that drives one ([`Live::hand_over`]).
+    sent: Vec<(u64, u32, f32)>,
+    /// One plugin's share of `sent`, as it is handed to it.
+    changes: Vec<hosted::Change>,
 }
 
 impl Live {
@@ -142,7 +149,20 @@ impl Live {
                     plugin.params.push(plugin.get(missing));
                 }
             }
-            Live { project: copy, moved: false, driven: Vec::with_capacity(controllers(project).count()) }
+            // A curve may be placed on the playlist many times over, and its clips overlap.
+            let curves = project.clips.iter().filter_map(|c| match c.source {
+                ClipSource::Automation { index } => project.automation.get(index),
+                _ => None,
+            });
+            let sent = curves.map(|curve| &curve.target).chain(controllers(project).map(|(.., target)| target));
+            let sent = sent.filter(|target| project.plugin_param(target).is_some()).count();
+            Live {
+                project: copy,
+                moved: false,
+                driven: Vec::with_capacity(controllers(project).count()),
+                sent: Vec::with_capacity(sent),
+                changes: Vec::with_capacity(sent),
+            }
         })
     }
 
@@ -216,16 +236,48 @@ impl Live {
         if std::mem::take(&mut self.moved) {
             self.restore(stored);
         }
+        self.sent.clear();
         for (target, value) in pos.into_iter().flat_map(|pos| automation_at(stored, pos)) {
-            self.project.apply_automation(target, value);
-            self.moved = true;
+            self.write(stored, target, value);
         }
-        for ((.., target), value) in controllers(stored).zip(&self.driven) {
-            let Some(value) = value else { continue };
-            self.project.apply_automation(target, value.clamp(0.0, 1.0));
-            self.moved = true;
+        for (i, (.., target)) in controllers(stored).enumerate() {
+            let Some(Some(value)) = self.driven.get(i).copied() else { continue };
+            self.write(stored, target, value.clamp(0.0, 1.0));
         }
         self.moved
+    }
+
+    /// Writes `value` onto `target` in the copy, or notes it for the installed plugin it is a
+    /// parameter of ([`Live::hand_over`]).
+    fn write(&mut self, stored: &Project, target: &Target, value: f32) {
+        match stored.plugin_param(target) {
+            Some((uid, id)) => {
+                if self.sent.len() < self.sent.capacity() {
+                    self.sent.push((uid, id, value));
+                }
+            }
+            None => {
+                self.project.apply_automation(target, value);
+                self.moved = true;
+            }
+        }
+    }
+
+    /// Hands each installed plugin what [`Live::automate`] noted for its parameters, at the start
+    /// of its next block. A copy whose lock is held this moment (by its editor, say) passes the
+    /// block by, and its values with it. Nothing is allocated.
+    pub fn hand_over(&mut self, hosts: &Hosts) {
+        for (i, &(uid, ..)) in self.sent.iter().enumerate() {
+            if self.sent.iter().take(i).any(|(was, ..)| *was == uid) {
+                continue;
+            }
+            self.changes.clear();
+            let own = self.sent.iter().skip(i).filter(|(of, ..)| *of == uid);
+            self.changes.extend(own.map(|&(_, id, value)| hosted::Change { id, at: 0, value }));
+            if let Some(Ok(mut plugin)) = hosts.get(uid).map(|shared| shared.try_lock()) {
+                plugin.automate(&self.changes);
+            }
+        }
     }
 }
 

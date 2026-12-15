@@ -287,7 +287,11 @@ fn shown(project: &Project, target: &Target) -> Shown {
         if choices.is_empty() { Shown::Plain("") } else { Shown::Choice(choices) }
     };
     match *target {
-        Target::ChannelVolume { .. } | Target::EffectMix { .. } | Target::SendLevel { .. } => Shown::Percent,
+        Target::ChannelVolume { .. }
+        | Target::EffectMix { .. }
+        | Target::SendLevel { .. }
+        | Target::ChannelPluginParam { .. }
+        | Target::EffectPluginParam { .. } => Shown::Percent,
         Target::ChannelPan { .. } | Target::InsertPan { .. } => Shown::Pan,
         Target::InsertVolume { .. } => Shown::Decibels,
         Target::EffectEnabled { .. } => Shown::Switch,

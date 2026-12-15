@@ -2003,6 +2003,9 @@ impl Renderer {
         let (project, mut live) = (self.project.clone(), self.live.take());
         let song = (self.mode == PlayMode::Song).then_some(self.pos);
         let automated = live.as_mut().is_some_and(|live| live.automate(&project, song, &self.fx));
+        if let Some(live) = live.as_mut() {
+            live.hand_over(&self.hosts);
+        }
         let unstaged = self.block(out, &project, live.as_ref().filter(|_| automated).map_or(&project, |live| &live.project));
         self.live = live;
         let allocations = unstaged + std::mem::take(&mut self.spare.made) + u32::from(self.held() != held);

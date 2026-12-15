@@ -223,7 +223,12 @@ fn move_effect(s: &mut Session, p: &Value) -> Result<Value> {
 /// went, `None` that its effect is gone, and what named it with it.
 pub(crate) fn reslot(s: &mut Session, at: usize, to: impl Fn(usize) -> Option<usize>) {
     retarget(s, |target| match target {
-        Target::EffectMix { insert, slot } | Target::EffectParam { insert, slot, .. } | Target::EffectEnabled { insert, slot } if *insert == at => {
+        Target::EffectMix { insert, slot }
+        | Target::EffectParam { insert, slot, .. }
+        | Target::EffectEnabled { insert, slot }
+        | Target::EffectPluginParam { insert, slot, .. }
+            if *insert == at =>
+        {
             to(*slot).map(|new| *slot = new).is_some()
         }
         _ => true,
@@ -231,12 +236,15 @@ pub(crate) fn reslot(s: &mut Session, at: usize, to: impl Fn(usize) -> Option<us
 }
 
 /// The effect in `slot` of insert `at` is of kind `now` where it was of kind `was`: what drove a
-/// parameter of the old one drives the parameter of that id of the new one, or goes.
+/// parameter of the old one drives the parameter of that id of the new one, or goes. What drove
+/// a parameter of an installed plugin goes whatever takes its place: the parameters it names
+/// were that plugin's own.
 fn rekind(s: &mut Session, at: (usize, usize), was: PluginKind, now: PluginKind) {
     retarget(s, |target| match target {
         Target::EffectParam { insert, slot, param } if (*insert, *slot) == at => {
             was.params().get(*param).and_then(|d| now.param_index(d.id)).map(|new| *param = new).is_some()
         }
+        Target::EffectPluginParam { insert, slot, .. } => (*insert, *slot) != at,
         _ => true,
     });
 }
@@ -318,8 +326,10 @@ fn target_insert(target: &mut Target) -> Option<&mut usize> {
         | Target::EffectMix { insert, .. }
         | Target::EffectParam { insert, .. }
         | Target::SendLevel { insert, .. }
-        | Target::EffectEnabled { insert, .. } => Some(insert),
+        | Target::EffectEnabled { insert, .. }
+        | Target::EffectPluginParam { insert, .. } => Some(insert),
         Target::ChannelVolume { .. }
+        | Target::ChannelPluginParam { .. }
         | Target::ChannelPan { .. }
         | Target::ChannelParam { .. }
         | Target::ChannelPitch { .. }
@@ -940,6 +950,41 @@ mod tests {
             run(&mut s, "mixer.pasteEffect", json!({"insert": 3}));
         }
         assert!(s.execute("mixer.pasteEffect", &json!({"insert": 3})).is_err(), "the track is full");
+    }
+
+    #[test]
+    fn a_curve_on_an_installed_plugins_parameter_follows_its_plugin_and_goes_with_it() {
+        use loopcraft_project::Hosted;
+        let mut s = Session::default();
+        let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+        let installed =
+            |name: &str, uid: u64, instrument: bool| Plugin::of_hosted(Hosted { id: name.into(), name: name.into(), uid, ..Hosted::default() }, instrument);
+        let project = s.edit();
+        project.mixer[2].effects =
+            [("Verb", 9101), ("Echo", 9102)].map(|(name, uid)| EffectSlot { plugin: installed(name, uid, false), ..EffectSlot::default() }).to_vec();
+        project.channels[1].plugin = installed("Synth", 9103, true);
+        let synth = project.channels[1].id;
+        run(&mut s, "automation.add", json!({"target": {"type": "effect-plugin-param", "insert": 2, "slot": 1, "id": 9}, "place": true}));
+        run(&mut s, "automation.add", json!({"target": {"type": "channel-plugin-param", "channel": synth, "id": 4}, "place": true}));
+        let automated = |s: &Session| s.project.automation.iter().map(|a| (a.name.clone(), a.target.clone())).collect::<Vec<_>>();
+        let echo = |slot: usize| ("Echo parameter 9".to_string(), Target::EffectPluginParam { insert: 2, slot, id: 9 });
+        let synth_curve = ("Synth parameter 4".to_string(), Target::ChannelPluginParam { channel: synth, id: 4 });
+        assert_eq!(automated(&s), [echo(1), synth_curve.clone()], "named by the plugin, and by the id while its copy is not loaded");
+        // A built-in effect or instrument has no parameters by id.
+        let built_in = json!({"target": {"type": "effect-plugin-param", "insert": 1, "slot": 0, "id": 9}});
+        run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "reverb"}));
+        assert!(s.execute("automation.add", &built_in).is_err());
+        assert!(s.execute("automation.add", &json!({"target": {"type": "channel-plugin-param", "channel": s.project.channels[0].id, "id": 4}})).is_err());
+
+        // The plugin before it goes: the curve follows its plugin to its new slot.
+        run(&mut s, "mixer.removeEffect", json!({"insert": 2, "slot": 0}));
+        assert_eq!(automated(&s), [echo(0), synth_curve.clone()]);
+        // Another plugin in its slot has parameters of its own: the curve goes, and its clip.
+        run(&mut s, "mixer.replaceEffect", json!({"insert": 2, "slot": 0, "kind": "reverb"}));
+        assert_eq!(automated(&s), [synth_curve]);
+        assert_eq!(s.project.clips.iter().filter(|c| matches!(c.source, ClipSource::Automation { .. })).count(), 1);
+        run(&mut s, "channel.remove", json!({"channel": 1}));
+        assert!(automated(&s).is_empty());
     }
 
     #[test]

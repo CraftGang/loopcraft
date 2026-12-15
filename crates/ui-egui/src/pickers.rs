@@ -570,6 +570,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_installed_plugins_window_makes_an_automation_clip_of_a_parameter_picked_there() {
+        use loopcraft_audio::hosted::{self, Loader, Note, Param, Transport};
+        use loopcraft_project::{ClipSource, Target};
+        /// A plugin of three parameters, the second of which automation cannot drive.
+        struct Knobs;
+        impl hosted::Plugin for Knobs {
+            fn process(&mut self, _: &[Note], _: &Transport, _: &mut [f32], _: &mut [f32]) {}
+            fn params(&self) -> Vec<Param> {
+                let param = |id, name: &str, automatable| Param { id, name: name.into(), min: 0.0, max: 10.0, default: 2.5, steps: 0, automatable };
+                vec![param(3, "Cutoff", true), param(8, "Meter", false), param(12, "Drive", true)]
+            }
+        }
+        struct Stand;
+        impl Loader for Stand {
+            fn load(&self, _: &loopcraft_project::Hosted, _: &[u8], _: f32, _: usize) -> Result<Box<dyn hosted::Plugin>, String> {
+                Ok(Box::new(Knobs))
+            }
+        }
+        // The only test of this process that loads plugins: the others see none loaded, as before.
+        hosted::set_loader(Box::new(Stand));
+        installed();
+        let mut h = harness();
+        run(&mut h, "plugin.addInstalled", json!({"plugin": 0}));
+        let id = h.state().session.project.channels.last().unwrap().id;
+        h.state_mut().open_plugin(PluginTarget::Channel(id));
+        // Its parameters are listed once its copy is loaded, by another thread.
+        let channel = h.state().session.project.channels.len() - 1;
+        let automate = format!("plugin.Channel({channel}).automate");
+        for _ in 0..500 {
+            h.run_steps(1);
+            if h.state().widgets.iter().any(|(w, _)| *w == automate) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        click(&mut h, &automate);
+        // The second listed is Drive: Meter is left out.
+        click(&mut h, &format!("{automate}.1"));
+        let project = &h.state().session.project;
+        let curve = project.automation.last().unwrap();
+        assert_eq!((curve.name.as_str(), &curve.target), ("Keys Drive", &Target::ChannelPluginParam { channel: id, id: 12 }));
+        assert!(curve.points.iter().all(|point| point.value == 0.25), "it starts at the parameter's default: {:?}", curve.points);
+        let index = project.automation.len() - 1;
+        assert!(project.clips.iter().any(|clip| clip.source == ClipSource::Automation { index }), "and lies on the playlist");
+    }
+
+    #[test]
     fn the_add_menus_offer_installed_instruments() {
         installed();
         let mut session = Session::default();
