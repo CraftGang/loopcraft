@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use loopcraft_project::{Clip, PluginKind, Project};
+use loopcraft_project::{PluginKind, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -400,21 +400,24 @@ pub fn grouped(project: &Project, mut clips: Vec<usize>) -> Vec<usize> {
     clips
 }
 
-/// The lowest group number no clip in `used` carries.
+/// The lowest group number not in `used`.
 pub(crate) fn free_group(used: &BTreeSet<u32>) -> u32 {
     (1..=u32::MAX).find(|group| !used.contains(group)).unwrap_or(0)
 }
 
-/// Gives the clips from `from` on (copies that were just made) groups of their own: copies of one
-/// group stay together, apart from the clips they were copied from.
-pub(crate) fn fresh_groups(clips: &mut [Clip], from: usize) {
-    let mut used: BTreeSet<u32> = clips.iter().map(|c| c.group).collect();
+/// Gives the clips or notes from `from` on (copies that were just made) groups of their own:
+/// copies of one group stay together, apart from the ones they were copied from.
+pub(crate) fn fresh_groups<T>(items: &mut [T], from: usize, group_of: fn(&mut T) -> &mut u32) {
+    if !items.iter_mut().skip(from).any(|item| *group_of(item) != 0) {
+        return;
+    }
+    let mut used: BTreeSet<u32> = items.iter_mut().map(|item| *group_of(item)).collect();
     let mut renamed = BTreeMap::new();
-    for clip in clips.iter_mut().skip(from).filter(|c| c.group != 0) {
-        clip.group = *renamed.entry(clip.group).or_insert_with(|| {
-            let group = free_group(&used);
-            used.insert(group);
-            group
+    for group in items.iter_mut().skip(from).map(group_of).filter(|g| **g != 0) {
+        *group = *renamed.entry(*group).or_insert_with(|| {
+            let fresh = free_group(&used);
+            used.insert(fresh);
+            fresh
         });
     }
 }
@@ -437,6 +440,8 @@ fn regroup(s: &mut Session, p: &Value, group: bool) -> Result<Value> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use loopcraft_project::Clip;
+
     use super::*;
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
@@ -560,7 +565,7 @@ pub(crate) mod tests {
         let old: Clip = serde_json::from_str(r#"{"track": 0, "start": 0, "len": 96, "source": {"type": "pattern", "index": 0}}"#).unwrap();
         assert_eq!(old.group, 0);
         let mut copies = vec![Clip { group: u32::MAX, ..old.clone() }, Clip { group: 7, ..old.clone() }, Clip { group: 7, ..old }];
-        fresh_groups(&mut copies, 1);
+        fresh_groups(&mut copies, 1, |c| &mut c.group);
         assert_eq!(copies.iter().map(|c| c.group).collect::<Vec<_>>(), [u32::MAX, 1, 1]);
     }
 

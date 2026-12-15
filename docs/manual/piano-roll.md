@@ -46,6 +46,8 @@ Click a key at the left to hear it.
 
 With notes selected:
 
+- <kbd>Ctrl</kbd>+<kbd>G</kbd> groups two or more notes. Drag any member to move the group, even
+  after reopening the project. Select a member and press <kbd>Alt</kbd>+<kbd>G</kbd> to ungroup.
 - <kbd>Shift</kbd>+<kbd>Up</kbd> / <kbd>Down</kbd> moves them a semitone,
   <kbd>Ctrl</kbd>+<kbd>Up</kbd> / <kbd>Down</kbd> an octave.
 - <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd> copy, cut and

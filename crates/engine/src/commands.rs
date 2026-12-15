@@ -1204,6 +1204,7 @@ fn note_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     let offset = tick(p, "offset").unwrap_or_else(|| last.saturating_sub(first).div_ceil(STEP).max(1) * STEP);
     let from = notes.len();
     notes.extend(picked.into_iter().map(|n| Note { start: n.start.saturating_add(offset).min(MAX_TICK), ..n }));
+    crate::workspace::fresh_groups(notes, from, |n| &mut n.group);
     Ok(json!({"indexes": (from..notes.len()).collect::<Vec<_>>()}))
 }
 
@@ -1225,6 +1226,7 @@ fn paste_notes(s: &mut Session, p: &Value) -> Result<Value> {
     let notes = notes_mut(s, p)?;
     let from = notes.len();
     notes.extend(clip.into_iter().map(|n| Note { start: (n.start - first).saturating_add(at).min(MAX_TICK), ..n }));
+    crate::workspace::fresh_groups(notes, from, |n| &mut n.group);
     Ok(json!({"indexes": (from..notes.len()).collect::<Vec<_>>()}))
 }
 
@@ -1243,6 +1245,7 @@ fn paste_pattern(s: &mut Session, p: &Value) -> Result<Value> {
     let notes = notes_mut(s, p)?;
     let first = notes.len();
     notes.extend(picked.into_iter().map(|n| Note { start: n.start.saturating_add(at).min(MAX_TICK), ..n }));
+    crate::workspace::fresh_groups(notes, first, |n| &mut n.group);
     Ok(json!({"indexes": (first..notes.len()).collect::<Vec<_>>()}))
 }
 

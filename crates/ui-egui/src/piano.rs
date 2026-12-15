@@ -13,7 +13,7 @@
 //! it); the tools that take numbers open the dialog in [`crate::pianotools`].
 
 use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale, stamped};
+use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, grouped, in_scale, nearest_in_scale, stamped};
 use loopcraft_engine::{Held, gridkeys, prefs};
 use loopcraft_project::{MAX_TICK, Note, Project, STEP};
 use serde_json::{Value, json};
@@ -274,17 +274,20 @@ impl View {
         if self.selected.contains(&i) { self.selected.clone() } else { vec![i] }
     }
 
-    /// The selection after a press on note `i`: with Shift it is taken out of the selection or
-    /// added to it; without, it alone is selected unless it already is.
-    fn pressed(&self, i: usize, shift: bool) -> Vec<usize> {
-        let mut selected = self.selected.clone();
-        match (shift, selected.iter().position(|s| *s == i)) {
-            (true, Some(at)) => drop(selected.remove(at)),
-            (true, None) => selected.push(i),
-            (false, Some(_)) => {}
-            (false, None) => selected = vec![i],
+    /// A press selects the note and its group, keeping an existing selection it belongs to.
+    /// Shift toggles the group in the selection.
+    fn pressed(&self, notes: &[Note], i: usize, shift: bool) -> Vec<usize> {
+        if !shift {
+            return grouped(notes, self.group(i));
         }
-        selected
+        let mut selected = self.selected.clone();
+        if selected.contains(&i) {
+            let members = grouped(notes, vec![i]);
+            selected.retain(|j| members.binary_search(j).is_err());
+            return selected;
+        }
+        selected.push(i);
+        grouped(notes, selected)
     }
 
     /// Selects `notes` of `project`, the project as a command run from outside the roll (a
@@ -615,7 +618,12 @@ fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
         pick = Some(Pick::Props);
     }
     ui.separator();
-    for (id, label, picked) in [("selectAll", "Select all (Ctrl+A)", Pick::SelectAll), ("invertSelection", "Invert selection (Ctrl+I)", Pick::Invert)] {
+    for (id, label, picked) in [
+        ("group", "Group notes (Ctrl+G)", Pick::Run("note.group", json!({}))),
+        ("ungroup", "Ungroup notes (Alt+G)", Pick::Run("note.ungroup", json!({}))),
+        ("selectAll", "Select all (Ctrl+A)", Pick::SelectAll),
+        ("invertSelection", "Invert selection (Ctrl+I)", Pick::Invert),
+    ] {
         if item(ui, id, label) {
             pick = Some(picked);
         }
@@ -1256,7 +1264,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let edge_press_at = |at: Pos2, modifiers: Modifiers, list: &[Note], view: &View| {
         let mine = !modifiers.command && matches!(tool, Tool::Draw | Tool::Paint | Tool::Select) && grid.contains(at) && ctx.layer_id_at(at) == Some(layer);
         let (index, _) = list.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(at)).filter(|(_, n)| mine && on_end(at, n))?;
-        let selected = view.pressed(index, modifiers.shift);
+        let selected = view.pressed(list, index, modifiers.shift);
         let group = if selected.contains(&index) { selected.clone() } else { vec![index] };
         Some(EdgePress { at, index, within: (channel, pattern), selected, group, notes: (ch.id, list.to_vec()) })
     };
@@ -1334,7 +1342,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 app.exec("note.slice", json!({"channel": channel, "indexes": [i], "tick": tick}));
             }
             (_, Some((i, n))) => {
-                app.piano.selected = app.piano.pressed(i, shift);
+                // Shift-click can deselect a group, but dragging it still takes every member.
+                let toggle = shift && !(resp.drag_started() && n.group != 0 && app.piano.selected.contains(&i));
+                app.piano.selected = app.piano.pressed(notes, i, toggle);
                 if resp.drag_started() {
                     app.piano.drag = Some(if on_end(origin, n) {
                         app.piano.resizing = app.piano.group(i).into_iter().filter_map(|j| Some((j, notes.get(j)?.clone()))).collect();
@@ -1492,6 +1502,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             .chain([
                 (Modifiers::COMMAND, Key::A, Pick::SelectAll),
                 (Modifiers::COMMAND, Key::I, Pick::Invert),
+                (Modifiers::COMMAND, Key::G, Pick::Run("note.group", json!({}))),
+                (Modifiers::ALT, Key::G, Pick::Run("note.ungroup", json!({}))),
                 (Modifiers::COMMAND, Key::Q, Pick::Run("note.quantize", on_grid())),
                 (Modifiers::COMMAND, Key::L, Pick::Run("note.legato", json!({}))),
                 (Modifiers::COMMAND, Key::U, Pick::Run("note.chop", on_grid())),
@@ -1656,7 +1668,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     match pick {
-        Some(Pick::Run(command, params)) => drop(app.note_tool(command, params)),
+        Some(Pick::Run(command, params)) => {
+            if app.note_tool(command, params) && command == "note.ungroup" {
+                app.piano.selected.clear();
+            }
+        }
         // A dialog opens on the grid in use and on the level the lane shows, where its tool has those.
         Some(Pick::Dialog(id)) => pianotools::open(app, id, &json!({"grid": tool_grid, "len": tool_grid, "field": name})),
         Some(Pick::Props) => open_props(app, notes),
@@ -1974,6 +1990,28 @@ mod tests {
         click(&mut h, "piano.view");
         click(&mut h, "piano.view.fit");
         assert!(h.state().piano.px_per_tick > 2.0, "the one bar fills the grid");
+    }
+
+    #[test]
+    fn grouped_notes_move_together_after_reopening_until_ungrouped() {
+        let mut h = harness();
+        for (start, key) in [(0, 60), (0, 64), (0, 67), (240, 72)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 48}));
+        }
+        h.run_steps(2);
+        h.state_mut().piano.selected = vec![0, 1, 2];
+        press(&mut h, Modifiers::COMMAND, Key::G);
+        h.state_mut().piano.selected.clear();
+        let saved = serde_json::to_vec_pretty(&*h.state().session.project).unwrap();
+        let mut h = harness();
+        h.state_mut().session.project = std::sync::Arc::new(serde_json::from_slice(&saved).unwrap());
+        h.run_steps(2);
+        let (from, to) = (cell(&h, 20.0, 64), cell(&h, 116.0, 64));
+        drag(&mut h, from, to);
+        assert_eq!(notes(&h), [(96, 48, 60), (96, 48, 64), (96, 48, 67), (240, 48, 72)]);
+        press(&mut h, Modifiers::ALT, Key::G);
+        drag(&mut h, to, from);
+        assert_eq!(notes(&h), [(96, 48, 60), (0, 48, 64), (96, 48, 67), (240, 48, 72)]);
     }
 
     #[test]

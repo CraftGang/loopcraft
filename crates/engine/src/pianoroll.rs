@@ -135,6 +135,8 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd("note.slice", "Slice notes", "", "", addressed!(", tick"), slice),
     cmd("note.glue", "Glue notes", "", "", addressed!(""), glue),
+    cmd("note.group", "Group notes", "", "", "channel?, pattern?, indexes (at least two notes)", |s, p| regroup(s, p, true)),
+    cmd("note.ungroup", "Ungroup notes", "", "", "channel?, pattern?, indexes (members of the groups to dissolve)", |s, p| regroup(s, p, false)),
     cmd("note.mute", "Mute notes", "", "", addressed!(", muted? (each note toggles when omitted)"), |s, p| switch(s, p, "muted", |n| &mut n.muted)),
     cmd("note.slide", "Slide notes", "", "", addressed!(", on? (each note toggles when omitted)"), |s, p| switch(s, p, "on", |n| &mut n.slide)),
     cmd("note.porta", "Portamento notes", "", "", addressed!(", on? (each note toggles when omitted)"), |s, p| switch(s, p, "on", |n| &mut n.porta)),
@@ -279,6 +281,30 @@ fn picked<'a>(s: &'a mut Session, p: &Value) -> Result<(&'a mut Vec<Note>, Vec<u
     out.sort_unstable();
     out.dedup();
     Ok((notes, out))
+}
+
+/// Include the other members of every group touched in this channel and pattern.
+pub fn grouped(notes: &[Note], mut indexes: Vec<usize>) -> Vec<usize> {
+    let groups: BTreeSet<_> = indexes.iter().filter_map(|&i| notes.get(i)).map(|n| n.group).filter(|&g| g != 0).collect();
+    if !groups.is_empty() {
+        indexes.extend(notes.iter().enumerate().filter(|(_, n)| groups.contains(&n.group)).map(|(i, _)| i));
+        indexes.sort_unstable();
+        indexes.dedup();
+    }
+    indexes
+}
+
+fn regroup(s: &mut Session, p: &Value, group: bool) -> Result<Value> {
+    if !p["indexes"].is_array() {
+        return Err(bad("Select notes first".into()));
+    }
+    let (notes, indexes) = picked(s, p)?;
+    let indexes = grouped(notes, indexes);
+    if indexes.is_empty() || group && indexes.len() < 2 {
+        return Err(bad("Select a group or at least two notes".into()));
+    }
+    let id = if group { crate::workspace::free_group(&notes.iter().map(|n| n.group).collect()) } else { 0 };
+    Ok(change(notes, &indexes, |n| n.group = id))
 }
 
 /// Applies `f` to each picked note and reports how many it changed.
@@ -1086,6 +1112,26 @@ mod tests {
     }
 
     #[test]
+    fn note_groups_are_undoable_and_copies_have_their_own_groups() {
+        let mut s = session(&[(0, 24, 60), (0, 24, 64), (96, 24, 67)]);
+        for invalid in [json!({}), json!({"indexes": [1, 1]}), json!({"indexes": [0, 3]})] {
+            assert!(s.execute("note.group", &invalid).is_err());
+        }
+        run(&mut s, "note.group", json!({"indexes": [0, 1]}));
+        run(&mut s, "note.ungroup", json!({"indexes": [1]}));
+        assert!(stored(&s).iter().all(|n| n.group == 0));
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "edit.copy", json!({}));
+        run(&mut s, "edit.paste", json!({"start": 192}));
+        run(&mut s, "note.duplicate", json!({"indexes": [0, 1, 2]}));
+        run(&mut s, "note.pastePattern", json!({"from": 0, "start": 384}));
+        for i in (0..18).step_by(3) {
+            assert_eq!(grouped(stored(&s), vec![i]), [i, i + 1]);
+            assert_eq!(stored(&s)[i + 2].group, 0);
+        }
+    }
+
+    #[test]
     fn mute_and_slide_flip_each_note_or_set_them_all() {
         let mut s = session(&[(0, 24, 60), (24, 24, 62), (48, 24, 64)]);
         let muted = |s: &Session| stored(s).iter().map(|n| n.muted).collect::<Vec<_>>();
@@ -1171,7 +1217,20 @@ mod tests {
         let old: Note = serde_json::from_value(json!({"start": 48, "len": 24, "key": 64, "vel": 0.5, "pan": -0.25})).unwrap();
         assert_eq!(
             old,
-            Note { start: 48, len: 24, key: 64, vel: 0.5, pan: -0.25, fine: 0.0, cutoff: 0.0, resonance: 0.0, muted: false, slide: false, porta: false }
+            Note {
+                start: 48,
+                len: 24,
+                key: 64,
+                vel: 0.5,
+                pan: -0.25,
+                fine: 0.0,
+                cutoff: 0.0,
+                resonance: 0.0,
+                muted: false,
+                slide: false,
+                porta: false,
+                group: 0
+            }
         );
     }
 
@@ -1448,7 +1507,20 @@ mod tests {
         assert_eq!(run(&mut s, "note.props", all)["changed"], 1);
         assert_eq!(
             stored(&s)[0],
-            Note { start: 12, len: 36, key: 60, vel: 0.5, pan: -0.25, fine: 30.0, cutoff: -0.5, resonance: 0.25, muted: true, slide: true, porta: true }
+            Note {
+                start: 12,
+                len: 36,
+                key: 60,
+                vel: 0.5,
+                pan: -0.25,
+                fine: 30.0,
+                cutoff: -0.5,
+                resonance: 0.25,
+                muted: true,
+                slide: true,
+                porta: true,
+                group: 0
+            }
         );
         // Relative filter changes stop at the ends of their range.
         run(&mut s, "note.props", json!({"relative": true, "cutoff": -2, "resonance": 1, "indexes": [0]}));

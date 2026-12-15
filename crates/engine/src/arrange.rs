@@ -332,7 +332,7 @@ fn place(s: &mut Session, at: Tick, top: Option<usize>) -> Result<Vec<usize>> {
     let clips = &mut s.edit().clips;
     let from = clips.len();
     clips.extend(copies);
-    crate::workspace::fresh_groups(clips, from);
+    crate::workspace::fresh_groups(clips, from, |c| &mut c.group);
     Ok((from..clips.len()).collect())
 }
 
@@ -536,7 +536,7 @@ fn duplicate_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let clips = &mut s.edit().clips;
     let first = clips.len();
     clips.extend(chosen.into_iter().map(|c| Clip { start: c.start.saturating_add(span).min(MAX_TICK), ..c }));
-    crate::workspace::fresh_groups(clips, first);
+    crate::workspace::fresh_groups(clips, first, |c| &mut c.group);
     Ok(json!({"clips": (first..clips.len()).collect::<Vec<_>>()}))
 }
 
