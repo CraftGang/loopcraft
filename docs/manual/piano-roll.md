@@ -31,7 +31,7 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 | Delete | Click or drag over notes to remove them |
 | Mute | Click a note to silence it or bring it back |
 | Select | Drag a box around notes; click one to pick it |
-| Slice | Click a note to cut it in two |
+| Slice | Click a note to cut it in two. Drag up or down across a chord to cut every note of the pitches it spans where you let go, in one undo step |
 
 With Draw, Paint or Select, the pointer over a note's right edge turns into a left-right arrow: drag
 it to change the note's length. The new length shows see-through, ending on the grid line nearest
