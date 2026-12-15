@@ -613,6 +613,10 @@ pub struct LoopcraftApp {
     /// Which of `widgets` / `last_widgets` (by place) a scroll area has scrolled out of sight.
     clipped: Vec<usize>,
     last_clipped: Vec<usize>,
+    /// A copy or cut this frame took something ([`Self::clipboard_keys`]).
+    copied: bool,
+    /// A text field had the keyboard as this frame began ([`Self::clipboard_keys`]).
+    typing: bool,
     /// Which of them (by place) are painted controls that show nothing in the hint bar.
     unhinted: Vec<usize>,
     last_unhinted: Vec<usize>,
@@ -728,6 +732,8 @@ impl LoopcraftApp {
             spare_ids: Vec::new(),
             clipped: Vec::new(),
             last_clipped: Vec::new(),
+            copied: false,
+            typing: false,
             unhinted: Vec::new(),
             last_unhinted: Vec::new(),
             reveal: None,
@@ -949,6 +955,36 @@ impl LoopcraftApp {
     }
 
     /// Synthetic input queued by the control channel (the headless harness feeds it itself).
+    /// At the end of a frame, when the keyboard has gone where this frame's clicks sent it: a
+    /// copy, cut or paste from the window system that no text field took comes back next frame
+    /// as its keys ([`clipboard_keys`]), and a copy or cut of ours leaves [`CLIPBOARD_TEXT`] on
+    /// the system clipboard, without which egui-winit drops the Ctrl+V (Cmd+V) that follows.
+    /// (A shortcut being set in the settings waits for keys of its own, and turns these away.)
+    pub(crate) fn clipboard_keys(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.copied) {
+            ctx.copy_text(CLIPBOARD_TEXT.into());
+        }
+        if self.settings.capture.is_some() {
+            return;
+        }
+        let clipboard = |e: &egui::Event| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_));
+        let keys = if ctx.text_edit_focused() {
+            // A field the keyboard came to this frame (the paste came with the click into it) did
+            // not see them, egui handing a field only what comes while it has the keyboard: they
+            // are its next frame. One that had the keyboard took them.
+            if self.typing {
+                return;
+            }
+            ctx.input(|i| i.events.iter().filter(|e| clipboard(e)).cloned().collect())
+        } else {
+            ctx.input(|i| clipboard_keys(&i.events, i.modifiers))
+        };
+        if !keys.is_empty() {
+            self.synthetic.extend(keys);
+            ctx.request_repaint();
+        }
+    }
+
     pub fn take_synthetic_input(&mut self) -> Vec<egui::Event> {
         let mut n = self.synthetic.iter().position(control::is_pointer).map_or(self.synthetic.len(), |i| i + 1);
         // A press straight after a release (no move between them) is the second click of a
@@ -1046,6 +1082,14 @@ impl LoopcraftApp {
         self.notice.clear();
         match self.session.execute(id, &params) {
             Ok(v) => {
+                // A copy or cut that took something leaves text on the system clipboard, for the
+                // paste that follows to reach us ([`Self::clipboard_keys`]).
+                let cuts = matches!(params["op"].as_str(), Some("copy" | "cut"));
+                let copies = matches!(id, "edit.copy" | "edit.cut" | "playlist.copyClips" | "playlist.cutClips" | "playlist.copyTime" | "playlist.cutTime")
+                    || (id == "audio.op" && cuts);
+                if copies && v["copied"].as_u64() != Some(0) {
+                    self.copied = true;
+                }
                 // What the command did but warns about (a file it could not read or play) is shown
                 // as an error would be: the command still did what it could.
                 let warned: Vec<&str> = v["warnings"].as_array().map_or(Vec::new(), |w| w.iter().filter_map(Value::as_str).collect());
@@ -2913,14 +2957,7 @@ impl eframe::App for LoopcraftApp {
         }
     }
 
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        // (A shortcut being set in the settings waits for keys of its own, and turns these away.)
-        let typing = ctx.text_edit_focused() || self.settings.capture.is_some();
-        if clipboard_keys(&mut raw_input.events, ctx.input(|i| i.modifiers), typing) {
-            // egui-winit reports Ctrl+V (Cmd+V) only while the system clipboard holds text: a
-            // copy of ours leaves some there, so that the paste that follows reaches us.
-            ctx.copy_text(CLIPBOARD_TEXT.into());
-        }
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let events = self.take_synthetic_input();
         raw_input.events.extend(events);
     }
@@ -2937,6 +2974,7 @@ impl eframe::App for LoopcraftApp {
             }
             return;
         }
+        self.typing = ctx.text_edit_focused();
         self.begin_frame(ctx);
         self.drain_control(ctx);
         self.collect_screenshots(ctx);
@@ -2966,6 +3004,7 @@ impl eframe::App for LoopcraftApp {
             return;
         }
         self.frame(ui);
+        self.clipboard_keys(ui.ctx());
     }
 }
 
@@ -3433,40 +3472,24 @@ mod tests {
 #[cfg(not(target_arch = "wasm32"))]
 pub mod updates;
 
-/// What a copy or cut outside a text field leaves on the system clipboard ([`clipboard_keys`]).
+/// What a copy or cut of ours leaves on the system clipboard ([`LoopcraftApp::clipboard_keys`]).
 pub(crate) const CLIPBOARD_TEXT: &str = "LoopCraft selection";
 
-/// The window system hands Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS; Ctrl+Insert, Shift+Insert and
-/// Shift+Delete on Windows) to egui as copy, cut and paste, the keys pressed lost. Out of a text
-/// field, which takes them as they are, they are given back as the presses of C, X and V with the
-/// modifiers held (Ctrl being Cmd on macOS), which is what Edit ▸ Copy, Cut and Paste and the
-/// editors' own clipboard keys answer to. `held` is what was held before these events. Returns
-/// whether one was a copy or a cut.
-pub(crate) fn clipboard_keys(events: &mut Vec<egui::Event>, mut held: egui::Modifiers, typing: bool) -> bool {
+/// The presses of C, X and V that `events` stand for. The window system hands Ctrl+C, Ctrl+X and
+/// Ctrl+V (Cmd on macOS; Ctrl+Insert, Shift+Insert and Shift+Delete on Windows) to egui as copy,
+/// cut and paste, the keys pressed lost; what Edit ▸ Copy, Cut and Paste and the editors' own
+/// clipboard keys answer to is the keys. `held` is what was held: with Ctrl (Cmd) it goes with
+/// the key, so Ctrl+Shift+V stays itself; without (Shift+Insert, the Paste key) the key is plain
+/// Ctrl+V.
+pub(crate) fn clipboard_keys(events: &[egui::Event], held: egui::Modifiers) -> Vec<egui::Event> {
     use egui::{Event, Key, Modifiers};
-    if typing {
-        return false;
-    }
-    let mut copied = false;
-    let mut keys = Vec::new();
-    for event in events.iter() {
-        let key = match event {
-            Event::ModifiersChanged(now) => {
-                held = *now;
-                continue;
-            }
-            Event::Copy => Key::C,
-            Event::Cut => Key::X,
-            Event::Paste(_) => Key::V,
-            _ => continue,
-        };
-        copied |= key != Key::V;
-        let modifiers = held | Modifiers::COMMAND;
-        for pressed in [true, false] {
-            keys.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
-        }
-    }
-    events.retain(|e| !matches!(e, Event::Copy | Event::Cut | Event::Paste(_)));
-    events.extend(keys);
-    copied
+    let modifiers = if held.command { held } else { Modifiers::COMMAND };
+    let key = |event: &Event| match event {
+        Event::Copy => Some(Key::C),
+        Event::Cut => Some(Key::X),
+        Event::Paste(_) => Some(Key::V),
+        _ => None,
+    };
+    let keys = events.iter().filter_map(key);
+    keys.flat_map(|key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers })).collect()
 }
