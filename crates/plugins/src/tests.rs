@@ -16,7 +16,9 @@ use clap_sys::events::{
     CLAP_TRANSPORT_HAS_TEMPO, CLAP_TRANSPORT_HAS_TIME_SIGNATURE, CLAP_TRANSPORT_IS_PLAYING, clap_event_note, clap_event_param_value, clap_event_transport,
 };
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_gui_resize_hints, clap_host_gui, clap_plugin_gui, clap_window};
-use clap_sys::ext::params::{CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_STEPPED, clap_param_info, clap_plugin_params};
+use clap_sys::ext::params::{
+    CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED, clap_param_info, clap_plugin_params,
+};
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
@@ -52,8 +54,12 @@ const fn descriptor(id: &'static CStr, name: &'static CStr, features: &'static [
     }
 }
 
-static DESCRIPTORS: Sync<[clap_plugin_descriptor; 3]> =
-    Sync([descriptor(c"test.synth", c"Synth", INSTRUMENT), descriptor(c"test.half", c"Half", EFFECT), descriptor(c"test.crash", c"Crash", EFFECT)]);
+static DESCRIPTORS: Sync<[clap_plugin_descriptor; 4]> = Sync([
+    descriptor(c"test.synth", c"Synth", INSTRUMENT),
+    descriptor(c"test.half", c"Half", EFFECT),
+    descriptor(c"test.crash", c"Crash", EFFECT),
+    descriptor(c"test.params-crash", c"Params crash", EFFECT),
+]);
 
 /// A stand-in's own memory: which it is, the keys it holds and its gain, and its host.
 struct Stand {
@@ -112,9 +118,11 @@ thread_local! {
     static CHANGED: std::cell::RefCell<Vec<(u32, u32, usize, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The synth's parameters: its gain (0..2), a stepped mode (0..4) and one it hides.
+/// The synth's parameters: its gain (0..2), a stepped mode (0..4), a level it only reports and
+/// one it hides.
 const GAIN: u32 = 7;
 const MODE: u32 = 3;
+const LEVEL: u32 = 5;
 const HIDDEN: u32 = 9;
 
 unsafe extern "C" fn process(plugin: *const clap_plugin, p: *const clap_process) -> clap_process_status {
@@ -267,14 +275,18 @@ static GUI: clap_plugin_gui = clap_plugin_gui {
 };
 
 unsafe extern "C" fn param_count(_: *const clap_plugin) -> u32 {
-    3
+    4
 }
-/// Each sent back with a cookie of its own id.
-unsafe extern "C" fn param_info(_: *const clap_plugin, index: u32, info: *mut clap_param_info) -> bool {
+/// Each sent back with a cookie of its own id. The params-crash stand-in crashes telling them.
+unsafe extern "C" fn param_info(plugin: *const clap_plugin, index: u32, info: *mut clap_param_info) -> bool {
+    if unsafe { stand(plugin) }.which == 3 {
+        unsafe { (16 as *mut u8).write_volatile(1) };
+    }
     let (id, name, flags, max, default) = match index {
         0 => (GAIN, c"Gain", CLAP_PARAM_IS_AUTOMATABLE, 2.0, 0.5),
         1 => (MODE, c"Mode", CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED, 4.0, 1.0),
         2 => (HIDDEN, c"Hidden", CLAP_PARAM_IS_HIDDEN, 1.0, 0.0),
+        3 => (LEVEL, c"Level", CLAP_PARAM_IS_READONLY, 1.0, 0.0),
         _ => return false,
     };
     let info = unsafe { &mut *info };
@@ -302,7 +314,7 @@ unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *con
 }
 
 unsafe extern "C" fn count(_: *const clap_plugin_factory) -> u32 {
-    3
+    4
 }
 unsafe extern "C" fn get(_: *const clap_plugin_factory, i: u32) -> *const clap_plugin_descriptor {
     DESCRIPTORS.0.get(i as usize).map_or(ptr::null(), |d| d as *const _)
@@ -367,7 +379,7 @@ fn load(id: &str, state: &[u8]) -> Box<dyn Played> {
 fn the_stand_ins_are_listed_with_what_they_are() {
     let lib = library();
     let listed: Vec<(&str, bool)> = lib.plugins.iter().map(|d| (d.id.as_str(), d.instrument)).collect();
-    assert_eq!(listed, vec![("test.synth", true), ("test.half", false), ("test.crash", false)]);
+    assert_eq!(listed, vec![("test.synth", true), ("test.half", false), ("test.crash", false), ("test.params-crash", false)]);
 }
 
 #[test]
@@ -528,8 +540,16 @@ fn a_copy_that_goes_with_its_floating_editor_shown_takes_the_editor_down_first()
 fn a_plugin_lists_its_parameters_and_hides_what_it_hides() {
     let _lib = library();
     let synth = load("test.synth", &[]);
-    let param = |id, name: &str, max, default, stepped| Param { id, name: name.into(), min: 0.0, max, default, stepped, automatable: true };
-    assert_eq!(synth.params(), vec![param(MODE, "Mode", 4.0, 1.0, true), param(GAIN, "Gain", 2.0, 0.5, false)]);
+    let param = |id, name: &str, max, default, steps| Param { id, name: name.into(), min: 0.0, max, default, steps, automatable: true };
+    let level = Param { automatable: false, ..param(LEVEL, "Level", 1.0, 0.0, 0) };
+    assert_eq!(synth.params(), vec![param(MODE, "Mode", 4.0, 1.0, 4), level, param(GAIN, "Gain", 2.0, 0.5, 0)]);
+}
+
+#[test]
+fn a_plugin_that_crashes_telling_its_parameters_does_not_load() {
+    let _lib = library();
+    let made = clap::load(Path::new("stand.clap"), "test.params-crash", &[], 48000.0, 512);
+    assert!(made.is_err(), "a copy that crashed as it was set up was handed to the render");
 }
 
 #[test]
@@ -538,11 +558,12 @@ fn a_parameter_change_reaches_the_plugin_at_its_frame_and_only_in_its_block() {
     let mut synth = load("test.synth", &[]);
     let note = [Note { at: 0, key: 60, vel: 1.0, touch: Touch::Key }];
     // The gain to its top at frame 10, the mode to 0.6 of its four steps, one past the block's end,
-    // and the hidden parameter and an unknown one, which are not sent.
+    // and the hidden, read-only and unknown parameters, which are not sent.
     synth.automate(&[
         Change { id: MODE, at: 0, value: 0.6 },
         Change { id: GAIN, at: 10, value: 1.0 },
         Change { id: HIDDEN, at: 12, value: 1.0 },
+        Change { id: LEVEL, at: 13, value: 1.0 },
         Change { id: 99, at: 14, value: 1.0 },
         Change { id: MODE, at: 500, value: 0.0 },
     ]);
@@ -556,4 +577,9 @@ fn a_parameter_change_reaches_the_plugin_at_its_frame_and_only_in_its_block() {
     synth.process(&[], &Transport::default(), &mut l, &mut r);
     assert!(CHANGED.with_borrow(Vec::is_empty));
     assert!(l.iter().all(|x| *x == 2.0), "the gain stays where the change left it");
+    // Nor is a block after an empty one handed the empty one's.
+    synth.automate(&[Change { id: GAIN, at: 0, value: 0.0 }]);
+    synth.process(&[], &Transport::default(), &mut [], &mut []);
+    synth.process(&[], &Transport::default(), &mut l, &mut r);
+    assert!(CHANGED.with_borrow(Vec::is_empty), "an empty block's changes reached the next one");
 }

@@ -482,6 +482,17 @@ impl Queue {
         }
         Some(at)
     }
+
+    /// Adds the point the host sends (`offset`, `value`), as [`Queue::put`] does; in a full queue
+    /// it takes the place of the last point, from the later of their frames, so that the block
+    /// still ends at the value last sent.
+    fn send(&self, offset: int32, value: ParamValue) {
+        if self.put(offset, value).is_none()
+            && let Some(last) = self.points.borrow_mut().last_mut()
+        {
+            *last = (last.0.max(offset), value);
+        }
+    }
 }
 
 impl IParamValueQueueTrait for Queue {
@@ -632,8 +643,10 @@ pub struct Instance {
     crashed: AtomicU32,
     latency: AtomicU32,
     editor: Mutex<Option<Editor>>,
-    /// Its parameters as its controller described them once set up, by id.
+    /// Its parameters as its controller described them once set up, by id, and the value (0..1)
+    /// each had then.
     params: Vec<Param>,
+    values: Vec<ParamValue>,
 }
 
 /// The most parameters read of one plugin.
@@ -714,6 +727,7 @@ impl Instance {
             latency: AtomicU32::new(0),
             editor: Mutex::new(None),
             params: Vec::new(),
+            values: Vec::new(),
         };
         made.connect();
         if let Some(controller) = made.controller.clone() {
@@ -727,45 +741,46 @@ impl Instance {
             made.sync_controller();
         }
         made.set_up(rate, max_block, instrument)?;
-        made.params = made.read_params();
+        (made.params, made.values) = made.read_params()?.into_iter().unzip();
         Ok(made)
     }
 
     /// Its parameters, as its controller describes them: those it hides left out, in order of
-    /// id, their range and default in its own units. None without a controller. Main thread.
-    fn read_params(&self) -> Vec<Param> {
-        let Some(controller) = self.controller.clone() else { return Vec::new() };
+    /// id, their range and default in its own units, with the value (0..1) each has now. None
+    /// without a controller; an error if it crashed telling them. Main thread.
+    fn read_params(&self) -> Result<Vec<(Param, ParamValue)>, String> {
         use ParameterInfo_::ParameterFlags_ as flag;
+        let Some(controller) = self.controller.as_ref() else { return Ok(Vec::new()) };
         // SAFETY: the controller's own answers, into plain structs it fills.
-        let mut params = self
-            .call(|| unsafe {
-                (0..controller.getParameterCount().clamp(0, MOST_PARAMS))
-                    .filter_map(|i| {
-                        let mut info: ParameterInfo = std::mem::zeroed();
-                        if controller.getParameterInfo(i, &mut info) != kResultOk || info.flags & flag::kIsHidden != 0 {
-                            return None;
-                        }
-                        let title: Vec<u16> = info.title.iter().take_while(|c| **c != 0).map(|c| u16::from_ne_bytes(c.to_ne_bytes())).collect();
-                        let plain = |normal: f64| controller.normalizedParamToPlain(info.id, normal.clamp(0.0, 1.0));
-                        let (min, max) = (plain(0.0), plain(1.0));
-                        let (min, max) = if min.is_finite() && max.is_finite() { (min.min(max), max.max(min)) } else { (0.0, 1.0) };
-                        let default = plain(info.defaultNormalizedValue);
-                        Some(Param {
-                            id: info.id,
-                            name: String::from_utf16_lossy(&title),
-                            min,
-                            max,
-                            default: if default.is_finite() { default.clamp(min, max) } else { min },
-                            stepped: info.stepCount > 0,
-                            automatable: info.flags & flag::kCanAutomate != 0 && info.flags & flag::kIsReadOnly == 0,
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        params.sort_by_key(|p| p.id);
-        params.dedup_by_key(|p| p.id);
-        params
+        let mut params = self.call(|| unsafe {
+            (0..controller.getParameterCount().clamp(0, MOST_PARAMS))
+                .filter_map(|i| {
+                    let mut info: ParameterInfo = std::mem::zeroed();
+                    if controller.getParameterInfo(i, &mut info) != kResultOk || info.flags & flag::kIsHidden != 0 {
+                        return None;
+                    }
+                    let title: Vec<u16> = info.title.iter().take_while(|c| **c != 0).map(|c| u16::from_ne_bytes(c.to_ne_bytes())).collect();
+                    let plain = |normal: f64| controller.normalizedParamToPlain(info.id, normal.clamp(0.0, 1.0));
+                    let (min, max) = (plain(0.0), plain(1.0));
+                    let (min, max) = if min.is_finite() && max.is_finite() { (min.min(max), max.max(min)) } else { (0.0, 1.0) };
+                    let default = plain(info.defaultNormalizedValue);
+                    let now = controller.getParamNormalized(info.id);
+                    let param = Param {
+                        id: info.id,
+                        name: String::from_utf16_lossy(&title),
+                        min,
+                        max,
+                        default: if default.is_finite() { default.clamp(min, max) } else { min },
+                        steps: u32::try_from(info.stepCount).unwrap_or(0),
+                        automatable: info.flags & flag::kCanAutomate != 0 && info.flags & flag::kIsReadOnly == 0,
+                    };
+                    Some((param, if now.is_finite() { now.clamp(0.0, 1.0) } else { 0.0 }))
+                })
+                .collect::<Vec<_>>()
+        })?;
+        params.sort_by_key(|(p, _)| p.id);
+        params.dedup_by_key(|(p, _)| p.id);
+        Ok(params)
     }
 
     /// Calls into the plugin under the guard; once it crashed, never again.
@@ -1028,6 +1043,9 @@ pub struct Vst3 {
     reported: ComWrapper<Changes>,
     /// The parameter changes of the next block.
     pending: Vec<Change>,
+    /// The value (0..1) each of its parameters was last sent, in the order of `Instance::params`:
+    /// where a change jumps from.
+    last: Vec<ParamValue>,
     /// The sound handed to an effect, and room for output channels past the render's two.
     input: Vec<Vec<f32>>,
     extra: Vec<Vec<f32>>,
@@ -1055,6 +1073,7 @@ impl Vst3 {
         let ins = instance.ins.first().copied().unwrap_or(0).max(0) as usize;
         let outs = instance.outs.first().copied().unwrap_or(0).max(0) as usize;
         let handle = NEXT.fetch_add(1, Ordering::Relaxed);
+        let last = instance.values.clone();
         let instance = Arc::new(instance);
         INSTANCES.lock().unwrap_or_else(PoisonError::into_inner).push((handle, Arc::downgrade(&instance)));
         let room = |n: usize| (0..n).map(|_| vec![0.0; max_block]).collect::<Vec<_>>();
@@ -1068,6 +1087,7 @@ impl Vst3 {
             changes: Changes::new(),
             reported: Changes::new(),
             pending: Vec::with_capacity(MAX_EDITS),
+            last,
             input: room(ins),
             extra: room(outs.saturating_sub(2)),
             in_ptrs: Vec::with_capacity(ins),
@@ -1113,10 +1133,12 @@ impl Played for Vst3 {
                 l.fill(0.0);
                 r.fill(0.0);
             }
+            self.pending.clear();
             return;
         };
         let frames = l.len().min(r.len()).min(self.input.first().map_or(usize::MAX, Vec::len)).min(self.extra.first().map_or(usize::MAX, Vec::len));
         if frames == 0 {
+            self.pending.clear();
             return;
         }
         AUDIO.with(|audio| audio.set(true));
@@ -1159,18 +1181,35 @@ impl Played for Vst3 {
         if let Ok(mut edits) = instance.edits.try_lock() {
             for (id, value) in edits.drain(..) {
                 if let Some(queue) = self.changes.queue(id).and_then(|at| self.changes.queues.get(at)) {
-                    queue.put(0, value);
+                    queue.send(0, value);
+                }
+                if let Ok(at) = instance.params.binary_search_by_key(&id, |p| p.id)
+                    && let Some(was) = self.last.get_mut(at)
+                {
+                    *was = value;
                 }
             }
         }
-        // The automation's, on the block's frames.
-        let last = frames as int32 - 1;
+        // The automation's, on the block's frames, to the parameters it may change. A change is a
+        // jump: the value it comes from stays to the frame before (a plugin that ramps between
+        // points would otherwise start toward it early).
+        let end = frames as int32 - 1;
         for c in self.pending.drain(..) {
-            if !c.value.is_finite() {
+            let Ok(at) = instance.params.binary_search_by_key(&c.id, |p| p.id) else { continue };
+            if !c.value.is_finite() || !instance.params[at].automatable {
                 continue;
             }
-            if let Some(queue) = self.changes.queue(c.id).and_then(|at| self.changes.queues.get(at)) {
-                queue.put(int32::try_from(c.at).unwrap_or(int32::MAX).min(last), f64::from(c.value.clamp(0.0, 1.0)));
+            let (frame, value) = (int32::try_from(c.at).unwrap_or(int32::MAX).min(end), f64::from(c.value.clamp(0.0, 1.0)));
+            if let Some(queue) = self.changes.queue(c.id).and_then(|q| self.changes.queues.get(q)) {
+                if frame > 0
+                    && let Some(was) = self.last.get(at)
+                {
+                    queue.send(frame - 1, *was);
+                }
+                queue.send(frame, value);
+            }
+            if let Some(was) = self.last.get_mut(at) {
+                *was = value;
             }
         }
         // Room for the changes it reports (its meters, say), which are not read yet.

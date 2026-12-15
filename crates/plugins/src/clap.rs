@@ -342,9 +342,11 @@ pub struct Instance {
 const MOST_PARAMS: u32 = 1 << 16;
 
 /// A CLAP parameter's value for `value` (0..1 across its range): a whole step for a stepped one.
+/// Weighed between the two ends, so that no range of finite ends overflows.
 fn plain(param: &Param, value: f32) -> f64 {
-    let x = param.min + f64::from(value.clamp(0.0, 1.0)) * (param.max - param.min);
-    if param.stepped { x.round() } else { x }
+    let v = f64::from(value.clamp(0.0, 1.0));
+    let x = (param.min * (1.0 - v) + param.max * v).clamp(param.min, param.max);
+    if param.steps > 0 { x.round() } else { x }
 }
 
 // SAFETY: CLAP has a copy called from the main thread and the audio thread; which call is made on
@@ -437,7 +439,7 @@ impl Instance {
             log::warn!("{} did not take its saved state: it starts from its defaults", made.name);
         }
         (made.ins, made.outs) = made.channels(ports);
-        made.params = made.read_params(params);
+        made.params = made.read_params(params)?;
         let max = u32::try_from(max_block).unwrap_or(u32::MAX);
         // SAFETY: an initialised plugin, not active yet.
         let active = made.call(|plugin| unsafe { (*plugin).activate.is_some_and(|activate| activate(plugin, f64::from(rate), 1, max)) })?;
@@ -476,40 +478,39 @@ impl Instance {
         Some(self.crashed.load(Ordering::Acquire)).filter(|code| *code != 0)
     }
 
-    /// Its parameters, those it hides left out, in order of id. Main thread.
-    fn read_params(&self, ext: *const clap_plugin_params) -> Vec<(Param, usize)> {
+    /// Its parameters, those it hides left out, in order of id; an error if it crashed telling them. Main thread.
+    fn read_params(&self, ext: *const clap_plugin_params) -> Result<Vec<(Param, usize)>, String> {
         // SAFETY: the plugin's own extension, asked as CLAP says; `info` is plain data it fills.
-        let mut params = self
-            .call(|plugin| unsafe {
-                let Some((count, get)) = ext.as_ref().and_then(|ext| ext.count.zip(ext.get_info)) else { return Vec::new() };
-                (0..count(plugin).min(MOST_PARAMS))
-                    .filter_map(|i| {
-                        let mut info: clap_param_info = std::mem::zeroed();
-                        if !get(plugin, i, &mut info) || info.flags & CLAP_PARAM_IS_HIDDEN != 0 {
-                            return None;
-                        }
-                        let name: Vec<u8> = info.name.iter().take_while(|c| **c != 0).map(|c| u8::from_ne_bytes(c.to_ne_bytes())).collect();
-                        let (min, max) = (info.min_value, info.max_value);
-                        if !(min.is_finite() && max.is_finite() && min <= max) {
-                            return None;
-                        }
-                        let param = Param {
-                            id: info.id,
-                            name: String::from_utf8_lossy(&name).into_owned(),
-                            min,
-                            max,
-                            default: if info.default_value.is_finite() { info.default_value.clamp(min, max) } else { min },
-                            stepped: info.flags & CLAP_PARAM_IS_STEPPED != 0,
-                            automatable: info.flags & CLAP_PARAM_IS_AUTOMATABLE != 0 && info.flags & CLAP_PARAM_IS_READONLY == 0,
-                        };
-                        Some((param, info.cookie as usize))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let mut params = self.call(|plugin| unsafe {
+            let Some((count, get)) = ext.as_ref().and_then(|ext| ext.count.zip(ext.get_info)) else { return Vec::new() };
+            (0..count(plugin).min(MOST_PARAMS))
+                .filter_map(|i| {
+                    let mut info: clap_param_info = std::mem::zeroed();
+                    if !get(plugin, i, &mut info) || info.flags & CLAP_PARAM_IS_HIDDEN != 0 {
+                        return None;
+                    }
+                    let name: Vec<u8> = info.name.iter().take_while(|c| **c != 0).map(|c| u8::from_ne_bytes(c.to_ne_bytes())).collect();
+                    let (min, max) = (info.min_value, info.max_value);
+                    if !(min.is_finite() && max.is_finite() && min <= max) {
+                        return None;
+                    }
+                    let param = Param {
+                        id: info.id,
+                        name: String::from_utf8_lossy(&name).into_owned(),
+                        min,
+                        max,
+                        default: if info.default_value.is_finite() { info.default_value.clamp(min, max) } else { min },
+                        // A stepped parameter takes whole values (CLAP), one a step.
+                        steps: if info.flags & CLAP_PARAM_IS_STEPPED != 0 { (max - min).round().clamp(1.0, f64::from(u32::MAX)) as u32 } else { 0 },
+                        automatable: info.flags & CLAP_PARAM_IS_AUTOMATABLE != 0 && info.flags & CLAP_PARAM_IS_READONLY == 0,
+                    };
+                    Some((param, info.cookie as usize))
+                })
+                .collect::<Vec<_>>()
+        })?;
         params.sort_by_key(|(p, _)| p.id);
         params.dedup_by_key(|(p, _)| p.id);
-        params
+        Ok(params)
     }
 
     /// Channels of its main input and output (stereo for a plugin that does not say). Main thread, inactive.
@@ -861,10 +862,12 @@ impl Played for Clap {
                 l.fill(0.0);
                 r.fill(0.0);
             }
+            self.pending.clear();
             return;
         };
         let frames = l.len().min(r.len()).min(self.input.first().map_or(usize::MAX, Vec::len)).min(self.extra.first().map_or(usize::MAX, Vec::len));
         if frames == 0 {
+            self.pending.clear();
             return;
         }
         AUDIO.with(|audio| audio.set(true));
@@ -908,7 +911,7 @@ impl Played for Clap {
         for c in self.pending.drain(..) {
             let Ok(at) = instance.params.binary_search_by_key(&c.id, |(p, _)| p.id) else { continue };
             let (param, cookie) = &instance.params[at];
-            if !c.value.is_finite() {
+            if !c.value.is_finite() || !param.automatable {
                 continue;
             }
             self.values.push(clap_event_param_value {

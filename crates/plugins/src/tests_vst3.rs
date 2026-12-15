@@ -230,10 +230,12 @@ impl IAudioProcessorTrait for Stand {
 /// The stand-in effect's meter, as a parameter it reports.
 const METER: ParamID = 7;
 
-/// The synth's parameters: its gain (0..2), a mode of four steps, and one it hides.
+/// The synth's parameters: its gain (0..2), a mode of four steps, one it hides and a level it
+/// only reports.
 const GAIN: ParamID = 11;
 const MODE: ParamID = 12;
 const HIDDEN: ParamID = 13;
+const LEVEL: ParamID = 14;
 
 /// The synth's edit controller: its parameters, and no state or editor of its own.
 struct Controller;
@@ -262,7 +264,7 @@ impl IEditControllerTrait for Controller {
         kResultOk
     }
     unsafe fn getParameterCount(&self) -> int32 {
-        3
+        4
     }
     unsafe fn getParameterInfo(&self, index: int32, info: *mut ParameterInfo) -> tresult {
         use ParameterInfo_::ParameterFlags_ as flag;
@@ -271,6 +273,7 @@ impl IEditControllerTrait for Controller {
             0 => (GAIN, "Gain", 0, flag::kCanAutomate),
             1 => (MODE, "Mode", 4, flag::kCanAutomate),
             2 => (HIDDEN, "Hidden", 0, flag::kIsHidden),
+            3 => (LEVEL, "Level", 0, flag::kIsReadOnly),
             _ => return kInvalidArgument,
         };
         (info.id, info.stepCount, info.defaultNormalizedValue, info.flags) = (id, steps, 0.25, flags);
@@ -612,8 +615,9 @@ fn a_plugin_is_told_where_the_song_is() {
 fn a_plugin_lists_the_parameters_its_controller_tells() {
     let _module = module();
     let synth = copy(&SYNTH, &[]);
-    let param = |id, name: &str, max, default, stepped| Param { id, name: name.into(), min: 0.0, max, default, stepped, automatable: true };
-    assert_eq!(synth.params(), vec![param(GAIN, "Gain", 2.0, 0.5, false), param(MODE, "Mode", 4.0, 1.0, true)]);
+    let param = |id, name: &str, max, default, steps| Param { id, name: name.into(), min: 0.0, max, default, steps, automatable: true };
+    let level = Param { automatable: false, ..param(LEVEL, "Level", 1.0, 0.25, 0) };
+    assert_eq!(synth.params(), vec![param(GAIN, "Gain", 2.0, 0.5, 0), param(MODE, "Mode", 4.0, 1.0, 4), level]);
     assert!(copy(&HALF, &[]).params().is_empty(), "a plugin with no controller has none");
 }
 
@@ -622,12 +626,33 @@ fn a_parameter_change_reaches_the_processor_at_its_frame_and_only_in_its_block()
     let _module = module();
     let mut synth = copy(&SYNTH, &[]);
     let note = [Note { at: 0, key: 60, vel: 1.0, touch: Touch::Key }];
-    // The gain to its top at frame 10; the mode one past the block's end lands on its last frame.
-    synth.automate(&[Change { id: GAIN, at: 10, value: 1.0 }, Change { id: MODE, at: 40, value: 0.5 }]);
+    // The gain to its top at frame 10; the mode one past the block's end lands on its last frame;
+    // the hidden, read-only and unknown parameters are not sent. Each change is a jump: the value
+    // it comes from (0.25 as the controller said) holds to the frame before.
+    synth.automate(&[
+        Change { id: GAIN, at: 10, value: 1.0 },
+        Change { id: HIDDEN, at: 11, value: 1.0 },
+        Change { id: LEVEL, at: 12, value: 1.0 },
+        Change { id: 99, at: 13, value: 1.0 },
+        Change { id: MODE, at: 40, value: 0.5 },
+    ]);
     let (mut l, mut r) = (vec![0.0; 32], vec![0.0; 32]);
     synth.process(&note, &Transport::default(), &mut l, &mut r);
     assert_eq!((l[9], l[10]), (0.5, 2.0), "the gain changed at its frame");
-    assert_eq!(CHANGED.with_borrow(Clone::clone), vec![(GAIN, 10, 1.0), (MODE, 31, 0.5)]);
+    assert_eq!(CHANGED.with_borrow(Clone::clone), vec![(GAIN, 9, 0.25), (GAIN, 10, 1.0), (MODE, 30, 0.25), (MODE, 31, 0.5)]);
     synth.process(&[], &Transport::default(), &mut l, &mut r);
     assert!(CHANGED.with_borrow(Vec::is_empty), "a change is for its block only");
+}
+
+#[test]
+fn a_parameter_changed_more_often_than_its_queue_holds_ends_at_its_last_value() {
+    let _module = module();
+    let mut synth = copy(&SYNTH, &[]);
+    let note = [Note { at: 0, key: 60, vel: 1.0, touch: Touch::Key }];
+    let changes: Vec<Change> = (0..32).map(|at| Change { id: GAIN, at, value: (at + 1) as f32 / 32.0 }).collect();
+    synth.automate(&changes);
+    let (mut l, mut r) = (vec![0.0; 32], vec![0.0; 32]);
+    synth.process(&note, &Transport::default(), &mut l, &mut r);
+    assert_eq!(CHANGED.with_borrow(|changed| changed.last().copied()), Some((GAIN, 31, 1.0)));
+    assert_eq!(l[31], 2.0, "the block ends at the gain last sent");
 }

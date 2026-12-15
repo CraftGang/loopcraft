@@ -79,8 +79,8 @@ pub struct Param {
     pub min: f64,
     pub max: f64,
     pub default: f64,
-    /// It takes whole steps (a switch, a choice), not every value between.
-    pub stepped: bool,
+    /// The steps it moves in from `min` to `max` (a switch has one); 0 when it takes every value between.
+    pub steps: u32,
     /// The plugin lets the host automate it.
     pub automatable: bool,
 }
@@ -125,9 +125,12 @@ pub trait Plugin: Send {
         Vec::new()
     }
     /// The parameter changes of the next [`Plugin::process`], in frame order; a change past the
-    /// block's end lands on its last frame. They are for that block only, and a later call takes
-    /// the place of an earlier one's. On the audio thread: a copy has room made for a block's
-    /// changes, and leaves out what does not fit.
+    /// block's end lands on its last frame. Each is a jump to its value at its frame. Only the
+    /// [`Param::automatable`] parameters of [`Plugin::params`] are changed. They are for that
+    /// block only (an empty block drops them), and a later call takes the place of an earlier
+    /// one's. On the audio thread: a copy has room made for 512 changes a block and leaves out
+    /// what does not fit, and one that holds fewer points a parameter than it is handed keeps
+    /// its last value.
     fn automate(&mut self, _changes: &[Change]) {}
 }
 
