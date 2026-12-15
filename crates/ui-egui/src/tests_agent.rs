@@ -68,13 +68,37 @@ fn choose_a_moved_sample_on_startup_and_reopen() {
     rig.click("relink.skip");
     assert!(!rig.has("relink.skip") && !rig.app().session.dirty);
     check(&rig, &old);
-    for path in [a, b] {
-        rig.run("file.open", json!({"path": project}));
+    std::fs::write(&a, b"broken WAV").unwrap();
+    rig.run("file.open", json!({"path": project}));
+    rig.h.get_by_role_and_label(Role::Button, a.to_str().unwrap()).click_accesskit();
+    rig.frames(4);
+    let error = &rig.app().status;
+    assert!(error.strip_prefix(&format!("{}: ", a.display())).is_some_and(|reason| !reason.is_empty()));
+    rig.h.get_by_label(&format!("Could not load replacement: {error}"));
+    check(&rig, &old);
+    assert!(!rig.app().session.dirty);
+    for path in [&b, &a] {
         rig.h.get_by_role_and_label(Role::Button, path.to_str().unwrap()).click_accesskit();
         rig.frames(4);
         assert!(!rig.has("relink.skip") && rig.app().session.dirty);
-        check(&rig, &path);
+        check(&rig, path);
+        if path == &b {
+            std::fs::copy(&b, &a).unwrap();
+            rig.run("file.open", json!({"path": project}));
+        }
     }
+
+    // A sole, unreadable match fails before the desktop is constructed on startup.
+    std::fs::remove_file(&b).unwrap();
+    std::fs::write(&a, b"broken WAV").unwrap();
+    let mut session = bare();
+    let opened = session.execute("file.open", &json!({"path": project})).unwrap();
+    let error = opened["warnings"][0].as_str().unwrap();
+    assert!(error.contains(a.to_str().unwrap()));
+    let startup = Rig::with(session, PACE);
+    startup.h.get_by_label(&format!("Could not load replacement: {error}"));
+    check(&startup, &old);
+    assert!(startup.has("relink.skip") && !startup.app().session.dirty);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

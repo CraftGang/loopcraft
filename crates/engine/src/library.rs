@@ -532,6 +532,12 @@ mod tests {
         for folder in ["Samples", "Samples/Kicks"] {
             s.execute("browser.addFolder", &json!({"path": at(folder)})).unwrap();
         }
+        fresh.execute("channel.add", &json!({"kind": "triple-osc", "at": 0})).unwrap();
+        assert_eq!(samples(&fresh), [old.clone(), old.clone()], "adding a synth leaves missing sample paths alone");
+        fresh.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(samples(&fresh), [old.clone(), old.clone()]);
+        fresh.execute("file.open", &json!({"path": project})).unwrap();
+        assert_eq!(samples(&fresh), [moved.clone(), moved.clone()]);
         assert!(s.sample(&old).is_some());
         assert_eq!(warnings(s.execute("file.open", &json!({"path": project})).unwrap()), Vec::<String>::new(), "one file, though two folders reach it");
         assert_eq!(samples(&s), [moved.clone(), moved.clone()]);

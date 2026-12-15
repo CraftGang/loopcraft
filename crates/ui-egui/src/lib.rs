@@ -1240,16 +1240,21 @@ impl LoopcraftApp {
 
     fn show_missing_file(&mut self, ctx: &egui::Context) {
         let mut missing = std::mem::take(&mut self.session.missing_files);
-        let Some((from, files)) = missing.first_key_value() else { return };
+        let Some((from, file)) = missing.first_key_value() else { return };
         let id = egui::Id::new(("missing-file", from));
         self.focus.dialog(id);
         let mut selected = None;
         let modal = egui::Modal::new(id).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() * 0.8).min(560.0));
             ui.heading("Choose a replacement file");
-            ui.label(from);
+            if let Some(error) = &file.error {
+                egui::ScrollArea::vertical().id_salt("relink-error").max_height(ctx.content_rect().height() * 0.25).show(ui, |ui| {
+                    ui.add(egui::Label::new(format!("Could not load replacement: {error}")).wrap());
+                });
+            }
             egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.5).show(ui, |ui| {
-                for (i, file) in files.iter().enumerate() {
+                ui.add(egui::Label::new(from).wrap());
+                for (i, file) in file.candidates.iter().enumerate() {
                     let button = ui.add(egui::Button::new(file.as_str()).wrap());
                     self.focus.control(ui, &button);
                     self.register_in(ui, &format!("relink.match{i}"), button.rect);
@@ -1268,13 +1273,18 @@ impl LoopcraftApp {
                 ui.close();
             }
         });
-        let choice = selected.map(|to| json!({"from": from, "to": to}));
-        if modal.should_close() {
+        let choice = if modal.should_close() {
             missing.pop_first();
-        }
+            None
+        } else {
+            selected.map(|to| json!({"from": from, "to": to}))
+        };
         self.session.missing_files = missing;
-        if let Some(params) = choice {
-            self.exec("file.relink", params);
+        if let Some(params) = choice
+            && self.exec("file.relink", params).is_none()
+            && let Some(mut entry) = self.session.missing_files.first_entry()
+        {
+            entry.get_mut().error = Some(self.status.clone());
         }
     }
 

@@ -15,11 +15,12 @@ Work down the list.
 3. **Is the master up?** The knob after the menus in the toolbar is the master volume.
 4. **Does the channel reach the master?** Select its mixer track: the light at the foot of the
    master strip is its route to the master.
-5. **Is a sample missing?** When a file a project plays is gone from where it was saved,
-   LoopCraft looks for a file of the same name in the folders added to the browser. If it finds
-   exactly one in a complete search and can load it, every channel that used the old file plays
-   the replacement. Save the project to keep the new path. If several files match or the search
-   was incomplete, choose a listed path or select **Keep original path**. The command
+5. **Is a sample missing?** When you open a project and a sample is missing, LoopCraft looks for
+   a file of the same name in the folders added to the browser. If it finds exactly one in a
+   complete search and can load it, every channel that used the old file plays the replacement.
+   Save the project to keep the new path. If several files match or the search
+   was incomplete, choose a listed path or select **Keep original path**. If a replacement fails
+   to load, the chooser shows the error and lets you pick again. The command
    `file.relink` also accepts the original path as `from` and the replacement as `to`. If it finds none, the
    Sampler shows "not found — click to replace" on its waveform bar and is silent.
 6. **Is the output open?** **Options ▸ Audio settings** says which device is open, or "No audio" and

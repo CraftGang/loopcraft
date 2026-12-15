@@ -321,6 +321,15 @@ fn prune(project: &mut Arc<Project>) {
 const UNDO_LIMIT: usize = 200;
 pub const DEFAULT_SAMPLE_RATE: f32 = 48000.0;
 
+/// Pending recovery for one saved path. The command result lists candidates, with failures in its warnings.
+#[derive(Serialize)]
+#[serde(transparent)]
+pub struct MissingFile {
+    pub candidates: Vec<String>,
+    #[serde(skip)]
+    pub error: Option<String>,
+}
+
 pub struct Session {
     pub project: Arc<Project>,
     /// Earlier states, oldest first, each with the label of the command that left it.
@@ -330,7 +339,7 @@ pub struct Session {
     pub renderer: Arc<Mutex<Renderer>>,
     bank: Arc<SampleBank>,
     /// Missing paths in the opened project and the Browser files available to choose from.
-    pub missing_files: BTreeMap<String, Vec<String>>,
+    pub missing_files: BTreeMap<String, MissingFile>,
     /// The stretched sampler audio waiting to be made for the renderer.
     restretch: Arc<Mutex<stretch::Restretch>>,
     /// Selected pattern, channel and mixer insert.
@@ -525,43 +534,57 @@ impl Session {
         if self.song_mode { loopcraft_audio::song_secs(&self.project, tick) } else { tick * loopcraft_audio::ticks_to_secs(&self.project, 1) }
     }
 
-    /// Decodes every file a plugin plays (audio, a SoundFont for its player, a convolution
-    /// reverb's impulse response) that isn't in the bank yet. Missing or unreadable files stay
-    /// silent (a reverb plays its synthesised space) and are reported, never fatal. A file that is
-    /// gone from where the project says is looked for by name in the browser's folders: when one
-    /// file there has its name, everything that played it plays that one (see [`Session::relink`]);
-    /// when several do, they are reported to choose from (`file.relink`) and nothing is changed.
-    pub(crate) fn load_samples(&mut self) -> Vec<String> {
-        self.load_files(&mut BTreeMap::new()).0
-    }
-
-    /// [`Session::load_samples`], and the files it relinked, from where to where.
-    fn load_files(&mut self, choices: &mut BTreeMap<String, Vec<String>>) -> (Vec<String>, Vec<(String, String)>) {
-        let (mut problems, mut tried, mut relinked) = (Vec::new(), std::collections::BTreeSet::new(), Vec::new());
-        let project = self.project.clone();
-        let gone: Vec<&str> = (project.plugins().flat_map(Plugin::files))
+    /// Search the Browser folders on project open. Report unresolved paths once, along with any choices.
+    fn recover_files(&mut self) -> BTreeMap<String, String> {
+        let gone: Vec<&str> = self
+            .project
+            .plugins()
+            .flat_map(Plugin::files)
             .filter(|path| !self.bank.contains_key(*path) && !self.bank.fonts.contains_key(*path) && !std::path::Path::new(path).exists())
             .map(String::as_str)
             .collect();
-        let (mut moved, incomplete) = if gone.is_empty() { Default::default() } else { library::moved(&gone) };
-        moved.retain(|_, candidates| incomplete || !candidates.is_empty());
-        for (path, candidates) in &moved {
-            match candidates.as_slice() {
-                [to] if !incomplete => match self.relink(path, to) {
-                    Ok(()) => relinked.push((path.clone(), to.clone())),
-                    Err(e) => problems.push(e.to_string()),
+        let mut warnings = BTreeMap::new();
+        if gone.is_empty() {
+            return warnings;
+        }
+        let (moved, incomplete) = library::moved(&gone);
+        for (path, candidates) in moved {
+            let mut error = None;
+            let warning = match candidates.as_slice() {
+                [to] if !incomplete => match self.relink(&path, to) {
+                    Ok(()) => continue,
+                    Err(e) => {
+                        let message = e.to_string();
+                        error = Some(message.clone());
+                        message
+                    }
                 },
-                [] => problems.push(format!("{path}: missing; Browser search incomplete")),
+                [] if !incomplete => continue,
+                [] => format!("{path}: missing; Browser search incomplete"),
                 files => {
                     let reason = if incomplete { "Browser search incomplete" } else { "multiple matches" };
-                    problems.push(format!("{path}: missing; {reason}, choose one with file.relink: {}", files.join(", ")));
-                    choices.insert(path.clone(), candidates.clone());
+                    format!("{path}: missing; {reason}, choose one with file.relink: {}", files.join(", "))
                 }
+            };
+            if !candidates.is_empty() {
+                self.missing_files.insert(path.clone(), MissingFile { candidates, error });
             }
+            warnings.insert(path, warning);
         }
+        warnings
+    }
+
+    /// Decode the files at their current paths, without changing the project.
+    pub(crate) fn load_samples(&mut self) -> Vec<String> {
+        self.load_files(BTreeMap::new())
+    }
+
+    fn load_files(&mut self, reported: BTreeMap<String, String>) -> Vec<String> {
+        let (mut problems, mut tried) = (Vec::new(), std::collections::BTreeSet::new());
+        let project = self.project.clone();
         for (plugin, path) in project.plugins().flat_map(|plugin| plugin.files().map(move |path| (plugin, path))) {
             let font = plugin.kind == PluginKind::SoundFont;
-            if moved.contains_key(path) {
+            if reported.contains_key(path) {
                 continue;
             }
             let held = if font { self.bank.fonts.contains_key(path) } else { self.bank.contains_key(path) };
@@ -572,7 +595,8 @@ impl Session {
                 problems.push(e.to_string());
             }
         }
-        (problems, relinked)
+        problems.extend(reported.into_values());
+        problems
     }
 
     fn decode_file(&mut self, path: &str, font: bool) -> Result<()> {
@@ -612,14 +636,13 @@ impl Session {
     /// played, or not at the output's rate, whether its file was read now or was in the bank
     /// already. A file is reported once.
     pub(crate) fn load_impulses(&mut self, plugins: &[Plugin]) -> Vec<String> {
-        self.load_project_files(plugins, &mut BTreeMap::new())
+        self.load_project_files(plugins, BTreeMap::new())
     }
 
-    fn load_project_files(&mut self, plugins: &[Plugin], choices: &mut BTreeMap<String, Vec<String>>) -> Vec<String> {
-        let (mut problems, relinked) = self.load_files(choices);
+    fn load_project_files(&mut self, plugins: &[Plugin], reported: BTreeMap<String, String>) -> Vec<String> {
+        let mut problems = self.load_files(reported);
         let rate = self.with_renderer(|r| r.sample_rate()) as u32;
         for path in plugins.iter().filter(|p| p.kind == PluginKind::Convolution).flat_map(Plugin::files) {
-            let path = relinked.iter().find(|(from, _)| from == path).map_or(path, |(_, to)| to);
             let told = format!("{path}: ");
             let why = self.bank.get(path).and_then(|audio| {
                 loopcraft_audio::unplayable_impulse(audio)
@@ -735,11 +758,11 @@ impl Session {
         midiio::forget_places(self);
         autoedit::forget(self);
         // Its reverbs' impulse responses are checked whether they are read now or were in the bank.
-        let (opened, reverbs): (_, Vec<Plugin>) =
-            (self.project.clone(), self.project.plugins().filter(|p| p.kind == PluginKind::Convolution).cloned().collect());
-        let mut choices = BTreeMap::new();
-        warnings.extend(self.load_project_files(&reverbs, &mut choices));
-        self.missing_files = choices;
+        let opened = self.project.clone();
+        self.missing_files.clear();
+        let reported = if self.path.is_some() { self.recover_files() } else { BTreeMap::new() };
+        let reverbs: Vec<_> = self.project.plugins().filter(|p| p.kind == PluginKind::Convolution).cloned().collect();
+        warnings.extend(self.load_project_files(&reverbs, reported));
         // Samples found in the browser's folders changed where the project points: saving keeps that.
         self.dirty = !Arc::ptr_eq(&opened, &self.project);
         warnings
