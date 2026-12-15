@@ -540,11 +540,32 @@ impl Instance {
         }
         let resize = self.data.resize.lock().unwrap_or_else(PoisonError::into_inner).take();
         let mut editor = self.editor.lock().unwrap_or_else(PoisonError::into_inner);
-        if let (Some((width, height)), Some(window)) = (resize, editor.as_mut()) {
+        if let Some(window) = editor.as_mut() {
             let gui = self.gui;
-            // SAFETY: its own editor extension, on the main thread, while the editor shows.
-            if self.call(|plugin| unsafe { (*gui).set_size.is_some_and(|set| set(plugin, width, height)) }).unwrap_or(false) {
+            if let Some((width, height)) = resize {
+                // The plugin has resized itself: CLAP has the host resize the window around it,
+                // without telling the plugin back through `set_size`.
                 window.resize(width, height);
+            } else if let Some((mut width, mut height)) = window.user_size() {
+                // The user dragged the window's edges: the plugin is offered that size, rounded
+                // to one it can take, and the window is fitted to what it settled on.
+                // SAFETY: its own editor extension, on the main thread, while the editor shows.
+                // A size it will not adjust to, or will not take, leaves it at the size it has,
+                // which the window goes back to.
+                let taken = self
+                    .call(|plugin| unsafe {
+                        let adjusted = (*gui).adjust_size.is_some_and(|f| f(plugin, &mut width, &mut height));
+                        if adjusted && (*gui).set_size.is_some_and(|set| set(plugin, width, height)) {
+                            return true;
+                        }
+                        (*gui).get_size.is_some_and(|f| f(plugin, &mut width, &mut height))
+                    })
+                    .unwrap_or(false);
+                if taken {
+                    window.resize(width, height);
+                } else {
+                    window.revert();
+                }
             }
         }
         // Closed by the user, or stopped by a crash: the editor goes.
@@ -595,16 +616,20 @@ impl Instance {
         if !made {
             return Err(format!("{} could not make its editor", self.name));
         }
+        // From here on a failure takes the editor down again, as CLAP has it destroyed.
+        let destroy = || {
+            // SAFETY: its own editor extension, on the main thread, after a successful `create`.
+            let _ = self.call(|plugin| unsafe { (*gui).destroy.inspect(|f| f(plugin)) });
+        };
         if floating {
             let title = CString::new(title).unwrap_or_default();
             // SAFETY: as above; `title` outlives the calls.
             let shown = self.call(|plugin| unsafe {
                 (*gui).suggest_title.inspect(|f| f(plugin, title.as_ptr()));
                 (*gui).show.is_some_and(|f| f(plugin))
-            })?;
-            if !shown {
-                // SAFETY: as above.
-                let _ = self.call(|plugin| unsafe { (*gui).destroy.inspect(|f| f(plugin)) });
+            });
+            if !shown.unwrap_or(false) {
+                destroy();
                 return Err(format!("{} would not show its editor", self.name));
             }
             self.floating.store(true, Ordering::Release);
@@ -612,23 +637,30 @@ impl Instance {
         }
         let (mut width, mut height) = (640u32, 480u32);
         let scale = crate::editor::scale();
-        // SAFETY: as above.
+        // SAFETY: as above. Cocoa sizes are logical and the plugin reads its scale from AppKit:
+        // CLAP has the host leave `set_scale` out there.
         let resizable = self.call(|plugin| unsafe {
-            (*gui).set_scale.map(|f| f(plugin, scale));
+            if !cfg!(target_os = "macos") {
+                (*gui).set_scale.map(|f| f(plugin, scale));
+            }
             (*gui).get_size.map(|f| f(plugin, &mut width, &mut height));
             (*gui).can_resize.is_some_and(|f| f(plugin))
-        })?;
-        let window = crate::editor::Window::open(title, width.clamp(16, 8192), height.clamp(16, 8192), resizable)?;
+        });
+        let resizable = resizable.inspect_err(|_| destroy())?;
+        let window = crate::editor::Window::open(title, width.clamp(16, 8192), height.clamp(16, 8192), resizable).inspect_err(|_| destroy())?;
         let parent = clap_window { api, specific: clap_window_handle { win32: window.handle() } };
         // SAFETY: as above; `parent` names a window that outlives the editor in it.
-        let parented = self.call(|plugin| unsafe { (*gui).set_parent.is_some_and(|f| f(plugin, &parent)) })?;
-        if !parented {
-            // SAFETY: as above.
-            let _ = self.call(|plugin| unsafe { (*gui).destroy.inspect(|f| f(plugin)) });
+        let parented = self.call(|plugin| unsafe { (*gui).set_parent.is_some_and(|f| f(plugin, &parent)) });
+        if !parented.unwrap_or(false) {
+            destroy();
             return Err(format!("{} would not show its editor in a window of ours", self.name));
         }
         // SAFETY: as above.
-        self.call(|plugin| unsafe { (*gui).show.map(|f| f(plugin)) })?;
+        let shown = self.call(|plugin| unsafe { (*gui).show.is_some_and(|f| f(plugin)) });
+        if !shown.unwrap_or(false) {
+            destroy();
+            return Err(format!("{} would not show its editor", self.name));
+        }
         window.show();
         *self.editor.lock().unwrap_or_else(PoisonError::into_inner) = Some(window);
         Ok(())

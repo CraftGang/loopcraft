@@ -872,7 +872,8 @@ impl Instance {
     }
 
     pub fn has_editor(&self) -> bool {
-        crate::editor::EMBEDS && self.controller.is_some()
+        // The editor is embedded as an HWND, so on Windows only (VST3 bundles do not load on macOS).
+        cfg!(windows) && crate::editor::EMBEDS && self.controller.is_some()
     }
 
     /// Shows its editor in a window of ours. Main thread.
