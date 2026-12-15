@@ -183,6 +183,8 @@ pub(crate) struct View {
     resize_dropped: bool,
     /// A press on a note's right edge that has not become a resize yet, kept until the press ends.
     edge_press: Option<EdgePress>,
+    /// First pitch of a keyboard drag, kept for the frame that releases the pointer.
+    pitch_anchor: Option<u8>,
     /// The note sounding while the pointer is held (channel, key).
     previewing: Option<(usize, u8)>,
     /// Whether the last press on the grid landed on a note.
@@ -251,6 +253,7 @@ impl Default for View {
             resize_list: (0, Vec::new()),
             resize_dropped: false,
             edge_press: None,
+            pitch_anchor: None,
             previewing: None,
             on_note: false,
             selected: Vec::new(),
@@ -1135,8 +1138,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let hint = "Keyboard: press to hear a note. Ctrl+click selects every note of that pitch, Ctrl+drag every note in a range of pitches";
     let key_resp = widgets::hit(app, ui, "piano.keys", keys, Sense::click_and_drag(), hint);
     let key_pos = key_resp.interact_pointer_pos();
-    if ctrl && let Some(pos) = key_pos.filter(|_| key_resp.clicked() || key_resp.dragged()) {
-        let (a, b) = (key_of(origin.unwrap_or(pos).y), key_of(pos.y));
+    let primary = PointerButton::Primary;
+    let released = key_resp.drag_stopped_by(primary);
+    if ui.input(|i| i.pointer.button_pressed(primary)) {
+        app.piano.pitch_anchor = origin.filter(|_| key_resp.is_pointer_button_down_on()).map(|p| key_of(p.y));
+    }
+    if ctrl && let Some(pos) = key_pos.filter(|_| key_resp.clicked() || key_resp.dragged_by(primary) || released) {
+        let b = key_of(pos.y);
+        let a = if key_resp.clicked() { b } else { app.piano.pitch_anchor.unwrap_or(b) };
         let pitches = a.min(b)..=a.max(b);
         app.piano.selected = notes.iter().enumerate().filter(|(_, n)| pitches.contains(&n.key)).map(|(i, _)| i).collect();
     }
@@ -2490,18 +2499,21 @@ mod tests {
         click_at(&mut h, d, Modifiers::COMMAND);
         assert_eq!(h.state().piano.selected, [1, 4, 7]);
         assert_eq!(h.state().piano.previewing, None, "a Ctrl+click selects, it does not sound");
-        // Ctrl+drag from C up through D, Ctrl held all the way: the Cs and the Ds.
+        // Only a primary drag replaces the selected Ds. D is reached on the release frame.
         let ctrl = Modifiers::COMMAND;
-        h.event_modifiers(egui::Event::PointerMoved(c), ctrl);
-        h.event_modifiers(egui::Event::PointerButton { pos: c, button: PointerButton::Primary, pressed: true, modifiers: ctrl }, ctrl);
-        h.run_steps(2);
-        for to in [c_sharp, d] {
-            h.event_modifiers(egui::Event::PointerMoved(to), ctrl);
-            h.run_steps(2);
+        h.input_mut().events.push(egui::Event::ModifiersChanged(ctrl));
+        for (button, held, released) in [(PointerButton::Secondary, [1, 4, 7], &[1, 4, 7][..]), (PointerButton::Primary, [0, 3, 6], &[0, 1, 3, 4, 6, 7][..])] {
+            let pointer = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: ctrl };
+            h.input_mut().events.extend([egui::Event::PointerMoved(c), pointer(c, true)]);
+            h.run_steps(1);
+            h.input_mut().events.push(egui::Event::PointerMoved(c_sharp));
+            h.run_steps(1);
+            assert_eq!(h.state().piano.selected, held);
+            h.input_mut().events.extend([egui::Event::PointerMoved(d), pointer(d, false)]);
+            h.run_steps(1);
+            assert_eq!(h.state().piano.selected, released);
         }
-        assert_eq!(h.state().piano.selected, [0, 1, 3, 4, 6, 7]);
-        release(&mut h, d, ctrl);
-        assert_eq!(h.state().piano.selected, [0, 1, 3, 4, 6, 7]);
+        h.input_mut().events.push(egui::Event::ModifiersChanged(Modifiers::NONE));
         // Moving the selection leaves every E where it was.
         press(&mut h, Modifiers::SHIFT, Key::ArrowUp);
         let keys: Vec<u8> = notes(&h).iter().map(|n| n.2).collect();
