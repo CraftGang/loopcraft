@@ -404,7 +404,7 @@ fn file_open(s: &mut Session, p: &Value) -> Result<Value> {
     let project: Project = serde_json::from_slice(&bytes).map_err(|e| Error::Io(format!("{path} is not a LoopCraft project: {e}")))?;
     let warnings = s.replace_project(project, Some(path.to_string()));
     prefs::remember(s, path);
-    Ok(json!({"warnings": warnings}))
+    Ok(json!({"warnings": warnings, "matches": s.missing_files}))
 }
 
 fn file_save(s: &mut Session, p: &Value) -> Result<Value> {

@@ -992,7 +992,12 @@ impl LoopcraftApp {
     /// docked, they do not ask.
     fn keyed(&self, ctx: &egui::Context, id: egui::Id, key: egui::Key) -> bool {
         // Asked by every open window every frame: the key itself comes first.
-        if !ctx.input(|i| i.key_pressed(key)) || self.prompt.is_some() || self.confirm.is_some() || self.drag.is_some() {
+        if !ctx.input(|i| i.key_pressed(key))
+            || self.prompt.is_some()
+            || self.confirm.is_some()
+            || !self.session.missing_files.is_empty()
+            || self.drag.is_some()
+        {
             return false;
         }
         if self.session.view.tools.picker.is_some() || ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
@@ -1231,6 +1236,46 @@ impl LoopcraftApp {
             project.channels.get(at("channel", session.channel)).map(|channel| &channel.plugin)
         };
         plugin.zip(p["name"].as_str()).is_some_and(|(plugin, name)| loopcraft_engine::userpresets::find(plugin.kind, name).is_some())
+    }
+
+    fn show_missing_file(&mut self, ctx: &egui::Context) {
+        let mut missing = std::mem::take(&mut self.session.missing_files);
+        let Some((from, files)) = missing.first_key_value() else { return };
+        let id = egui::Id::new(("missing-file", from));
+        self.focus.dialog(id);
+        let mut selected = None;
+        let modal = egui::Modal::new(id).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() * 0.8).min(560.0));
+            ui.heading("Choose a replacement file");
+            ui.label(from);
+            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.5).show(ui, |ui| {
+                for (i, file) in files.iter().enumerate() {
+                    let button = ui.add(egui::Button::new(file.as_str()).wrap());
+                    self.focus.control(ui, &button);
+                    self.register_in(ui, &format!("relink.match{i}"), button.rect);
+                    if i == 0 && !ui.memory(|m| m.areas().visible_last_frame(&ui.layer_id())) {
+                        button.request_focus();
+                    }
+                    if button.clicked() {
+                        selected = Some(file);
+                    }
+                }
+            });
+            let skip = ui.button("Keep original path");
+            self.focus.control(ui, &skip);
+            self.register("relink.skip", skip.rect);
+            if skip.clicked() {
+                ui.close();
+            }
+        });
+        let choice = selected.map(|to| json!({"from": from, "to": to}));
+        if modal.should_close() {
+            missing.pop_first();
+        }
+        self.session.missing_files = missing;
+        if let Some(params) = choice {
+            self.exec("file.relink", params);
+        }
     }
 
     fn show_prompt(&mut self, ctx: &egui::Context) {
@@ -1693,7 +1738,7 @@ impl LoopcraftApp {
     /// takes the computer keyboard whole.
     fn keyboards(&mut self, ctx: &egui::Context) {
         self.forget_said();
-        if !settings::capture(self, ctx) {
+        if self.session.missing_files.is_empty() && !settings::capture(self, ctx) {
             self.shortcuts(ctx);
             focus::keys(self, ctx);
             self.typing_keyboard(ctx);
@@ -2887,6 +2932,7 @@ impl LoopcraftApp {
             self.autosave(&ctx);
         }
         self.show_about(&ctx);
+        self.show_missing_file(&ctx);
         self.resize_edges(&ctx, full);
         self.focus.end(&ctx);
         if let Some(request) = self.focus.wanted() {

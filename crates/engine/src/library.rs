@@ -225,9 +225,7 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     if !Path::new(to).is_file() {
         return Err(Error::NotFound(format!("file {to}")));
     }
-    if !s.relink(from, to) {
-        return Err(Error::NotFound(format!("nothing in the project plays {from}")));
-    }
+    s.relink(from, to)?;
     Ok(json!({"warnings": s.load_samples()}))
 }
 
@@ -259,10 +257,9 @@ pub fn kind_of(path: &Path) -> &'static str {
 
 /// One entry of a folder: whether it is a folder itself, its name, full path and kind. Hidden
 /// entries and files LoopCraft can do nothing with stay out of the way.
-fn usable(entry: &std::fs::DirEntry) -> Option<(bool, String, String, &'static str)> {
+fn usable(entry: &std::fs::DirEntry, dir: bool) -> Option<(bool, String, String, &'static str)> {
     let name = entry.file_name().to_string_lossy().into_owned();
     let full = entry.path();
-    let dir = full.is_dir();
     let kind = if dir { "folder" } else { kind_of(&full) };
     (!name.starts_with('.') && kind != "other").then(|| (dir, name, full.to_string_lossy().into_owned(), kind))
 }
@@ -273,7 +270,8 @@ fn describe((_, name, path, kind): (bool, String, String, &'static str)) -> Valu
 
 fn list(_: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
-    let mut entries: Vec<_> = std::fs::read_dir(path).map_err(|e| Error::Io(format!("{path}: {e}")))?.flatten().filter_map(|e| usable(&e)).collect();
+    let mut entries: Vec<_> =
+        std::fs::read_dir(path).map_err(|e| Error::Io(format!("{path}: {e}")))?.flatten().filter_map(|e| usable(&e, e.path().is_dir())).collect();
     entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
     let truncated = entries.len() > MAX_ENTRIES;
     entries.truncate(MAX_ENTRIES);
@@ -292,41 +290,59 @@ const MAX_MOVED: usize = 16;
 /// Where the files a project plays at `paths` may have gone, now they are not there: for each,
 /// the files of its name (any case) under the added folders, nearest the top first, each once.
 /// The folders are walked once for them all.
-pub(crate) fn moved(paths: &[&str]) -> BTreeMap<String, Vec<String>> {
+pub(crate) fn moved(paths: &[&str]) -> (BTreeMap<String, Vec<String>>, bool) {
     // (A project saved on another system may use either separator.)
     let name = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase();
     let names: std::collections::HashSet<String> = paths.iter().map(|p| name(p)).collect();
     let mut seen = std::collections::HashSet::new();
-    let found: Vec<String> = walk(|file| names.contains(&file.to_lowercase()), MAX_ENTRIES)
-        .0
+    let (found, mut incomplete) = walk(|file| names.contains(&file.to_lowercase()), MAX_ENTRIES);
+    let found: Vec<String> = found
         .into_iter()
         .filter_map(|f| f["path"].as_str().map(str::to_string))
         // A file reached through two added folders (one inside the other) is one file.
-        .filter(|f| f.len() <= loopcraft_project::MAX_PATH && seen.insert(std::fs::canonicalize(f).unwrap_or_else(|_| PathBuf::from(f))))
+        .filter(|f| {
+            if f.len() > loopcraft_project::MAX_PATH {
+                incomplete = true;
+                return false;
+            }
+            seen.insert(std::fs::canonicalize(f).unwrap_or_else(|_| PathBuf::from(f)))
+        })
         .collect();
     let of = |path: &str| -> Vec<String> { found.iter().filter(|f| name(f) == name(path)).take(MAX_MOVED).cloned().collect() };
-    paths.iter().map(|path| (path.to_string(), of(path))).collect()
+    (paths.iter().map(|path| (path.to_string(), of(path))).collect(), incomplete)
 }
 
 fn walk(hit: impl Fn(&str) -> bool, limit: usize) -> (Vec<Value>, bool) {
     let mut queue: VecDeque<(PathBuf, usize)> = folders().into_iter().map(|f| (PathBuf::from(f), 0)).collect();
     let (mut found, mut budget) = (Vec::new(), MAX_WALK);
+    let mut incomplete = false;
     while let Some((dir, depth)) = queue.pop_front() {
-        // A folder that cannot be read (gone, or not ours to read) has nothing to offer.
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            incomplete = true;
+            continue;
+        };
+        for entry in entries {
             if budget == 0 || found.len() >= limit {
                 return (found, true);
             }
             budget -= 1;
-            match usable(&entry) {
+            let Ok(entry) = entry else {
+                incomplete = true;
+                continue;
+            };
+            let Ok(metadata) = entry.path().metadata() else {
+                incomplete = true;
+                continue;
+            };
+            match usable(&entry, metadata.is_dir()) {
                 Some((true, ..)) if depth < MAX_DEPTH => queue.push_back((entry.path(), depth + 1)),
+                Some((true, ..)) => incomplete = true,
                 Some(file) if !file.0 && hit(&file.1) => found.push(describe(file)),
                 _ => {}
             }
         }
     }
-    (found, false)
+    (found, incomplete)
 }
 
 /// Everything the browser shows whose name contains the query, whatever the case: patterns,
@@ -504,19 +520,19 @@ mod tests {
         assert_eq!(samples(&s), [old.clone(), old.clone()]);
 
         // Gone, and found nowhere: it is reported, as before, and the project is left as it was.
-        std::fs::remove_file(&old).unwrap();
-        let mut s = Session::default();
-        let said = warnings(s.execute("file.open", &json!({"path": project})).unwrap());
+        s.execute("file.new", &json!({})).unwrap();
+        std::fs::rename(&old, &moved).unwrap();
+        let mut fresh = Session::default();
+        let said = warnings(fresh.execute("file.open", &json!({"path": project})).unwrap());
         assert!(said.len() == 1 && said[0].starts_with(&format!("{old}: ")), "{said:?}");
-        assert!(samples(&s) == [old.clone(), old.clone()] && !s.dirty);
+        assert!(samples(&fresh) == [old.clone(), old.clone()] && !fresh.dirty);
 
         // Moved into an added folder (deeper down, another case): both play it, unasked.
-        std::fs::write(&moved, &wav).unwrap();
         std::fs::write(at("Other/notes.txt"), b"x").unwrap();
         for folder in ["Samples", "Samples/Kicks"] {
             s.execute("browser.addFolder", &json!({"path": at(folder)})).unwrap();
         }
-        let mut s = Session::default();
+        assert!(s.sample(&old).is_some());
         assert_eq!(warnings(s.execute("file.open", &json!({"path": project})).unwrap()), Vec::<String>::new(), "one file, though two folders reach it");
         assert_eq!(samples(&s), [moved.clone(), moved.clone()]);
         assert!(s.sample(&moved).is_some() && s.dirty, "it plays, and the project wants saving");
@@ -535,12 +551,28 @@ mod tests {
         std::fs::remove_file(&old).unwrap();
         let (a, b) = (at("Other/A/kick.wav"), at("Other/B/KICK.wav"));
         std::fs::write(&a, &wav).unwrap();
-        std::fs::write(&b, &wav).unwrap();
         s.execute("browser.addFolder", &json!({"path": at("Other")})).unwrap();
-        let mut s = Session::default();
+        // One visible match cannot establish uniqueness if a subtree was skipped.
+        let deep = (0..=MAX_DEPTH).fold(dir.join("Other"), |d, _| d.join("d"));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("kick.wav"), &wav).unwrap();
+        let opened = s.execute("file.open", &json!({"path": project})).unwrap();
+        assert_eq!(opened["matches"][&old], json!([a]));
+        assert!(warnings(opened)[0].contains("incomplete"));
+        assert!(samples(&s) == [old.clone(), old.clone()] && !s.dirty);
+        std::fs::remove_dir_all(dir.join("Other/d")).unwrap();
+
+        std::fs::write(&a, b"broken").unwrap();
+        let said = warnings(s.execute("file.open", &json!({"path": project})).unwrap());
+        assert!(said.len() == 1 && said[0].contains(&a), "{said:?}");
+        assert!(samples(&s) == [old.clone(), old.clone()] && !s.dirty);
+        std::fs::write(&b, &wav).unwrap();
         let said = warnings(s.execute("file.open", &json!({"path": project})).unwrap());
         assert!(said.len() == 1 && said[0].starts_with(&format!("{old}: ")) && said[0].contains("file.relink"), "{said:?}");
         assert!(said[0].contains(&a) && said[0].contains(&b), "{said:?}");
+        assert!(samples(&s) == [old.clone(), old.clone()] && !s.dirty);
+        let error = s.execute("file.relink", &json!({"from": old, "to": a})).unwrap_err();
+        assert!(error.to_string().contains(&a));
         assert!(samples(&s) == [old.clone(), old.clone()] && !s.dirty);
         let out = s.execute("file.relink", &json!({"from": old, "to": b})).unwrap();
         assert_eq!(warnings(out), Vec::<String>::new());

@@ -17,9 +17,10 @@ Work down the list.
    master strip is its route to the master.
 5. **Is a sample missing?** When a file a project plays is gone from where it was saved,
    LoopCraft looks for a file of the same name in the folders added to the browser. If it finds
-   exactly one, every channel that played the old file plays that one, and the project counts as
-   changed: save it to keep the new location. If it finds several, the hint bar lists them and
-   nothing changes until you pick one (`file.relink` with `from` and `to`). If it finds none, the
+   exactly one in a complete search and can load it, every channel that used the old file plays
+   the replacement. Save the project to keep the new path. If several files match or the search
+   was incomplete, choose a listed path or select **Keep original path**. The command
+   `file.relink` also accepts the original path as `from` and the replacement as `to`. If it finds none, the
    Sampler shows "not found — click to replace" on its waveform bar and is silent.
 6. **Is the output open?** **Options ▸ Audio settings** says which device is open, or "No audio" and
    why. Pick another output device, press **Rescan devices** after plugging one in, and try

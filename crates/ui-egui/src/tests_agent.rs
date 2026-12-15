@@ -34,6 +34,51 @@ fn notes(rig: &Rig) -> Vec<(u32, u8, u32)> {
 }
 
 #[test]
+fn choose_a_moved_sample_on_startup_and_reopen() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let dir = sandbox("relink");
+    let mut session = bare();
+    let old = dir.join("kick.wav");
+    let project = dir.join("song.loopproj");
+    for sub in ["A", "B"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let a = dir.join("A").join("kick.wav");
+    let b = dir.join("B").join("kick.wav");
+    session.execute("file.export", &json!({"path": old, "mode": "pattern"})).unwrap();
+    for _ in 0..2 {
+        session.execute("channel.add", &json!({"kind": "sampler", "sample": old})).unwrap();
+    }
+    session.execute("file.save", &json!({"path": project})).unwrap();
+    std::fs::rename(&old, &a).unwrap();
+    std::fs::copy(&a, &b).unwrap();
+    session.execute("browser.addFolder", &json!({"path": dir})).unwrap();
+    session.execute("file.open", &json!({"path": project})).unwrap();
+    let mut rig = rig(session);
+    let check = |rig: &Rig, path: &std::path::Path| {
+        for ch in rig.app().session.project.channels.iter().rev().take(2) {
+            assert_eq!(std::path::Path::new(&ch.plugin.sample), path);
+        }
+    };
+    for path in [&a, &b] {
+        rig.h.get_by_role_and_label(Role::Button, path.to_str().unwrap());
+    }
+    rig.click("relink.skip");
+    assert!(!rig.has("relink.skip") && !rig.app().session.dirty);
+    check(&rig, &old);
+    for path in [a, b] {
+        rig.run("file.open", json!({"path": project}));
+        rig.h.get_by_role_and_label(Role::Button, path.to_str().unwrap()).click_accesskit();
+        rig.frames(4);
+        assert!(!rig.has("relink.skip") && rig.app().session.dirty);
+        check(&rig, &path);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_double_click_does_what_the_hints_promise() {
     let mut session = bare();
     session.execute("mixer.set", &json!({"insert": 1, "volume": 0.3})).unwrap();
