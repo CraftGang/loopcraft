@@ -74,6 +74,9 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
         path = format!("{path}.{extension}");
     }
     let mut params = json!(options);
+    if options.format == Format::Midi {
+        params["split"] = json!(Split::Single);
+    }
     params["path"] = json!(path);
     // (A MIDI file is written at once: there is nothing to render.)
     params["background"] = json!(true);
@@ -197,8 +200,19 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
     rows.pick(app, ui, "mode", "Range", &mut o.mode, ranges, "The whole playlist, the selected pattern or the loop region");
 
     let u = when(audio);
-    let splits = [(Split::Single, "single", "One file"), (Split::Tracks, "tracks", "Mixer tracks"), (Split::Channels, "channels", "Channels")];
-    rows.pick(app, u, "split", "Files", &mut o.split, &splits, "The mix in one file, or a folder with a file per mixer track or channel");
+    // A pattern has no playlist tracks to split.
+    let song = o.mode != Range::Pattern;
+    if !song && o.split == Split::Lanes {
+        o.split = Split::Single;
+    }
+    let splits = [
+        (Split::Single, "single", "One file"),
+        (Split::Tracks, "tracks", "Mixer tracks"),
+        (Split::Channels, "channels", "Channels"),
+        (Split::Lanes, "lanes", "Playlist tracks"),
+    ];
+    let splits = splits.get(..if song { 4 } else { 3 }).unwrap_or_default();
+    rows.pick(app, u, "split", "Files", &mut o.split, splits, "The mix in one file, or a folder with a file per mixer track, channel or playlist track");
     let rates = [(44100, "44100", "44.1 kHz"), (48000, "48000", "48 kHz"), (88200, "88200", "88.2 kHz"), (96000, "96000", "96 kHz")];
     let rates = rates.get(..if mp3 { 2 } else { 4 }).unwrap_or_default();
     rows.pick(app, u, "rate", "Sample rate", &mut o.sample_rate, rates, "44.1 kHz is the standard for music, 48 kHz for video");
@@ -321,7 +335,7 @@ mod tests {
         ] {
             *answer.borrow_mut() = Some(dir.join(name).to_str().unwrap().to_string());
             let options = if format == Format::Mp3 { mp3 } else { options };
-            let single = RenderOptions { format, split: if format == Format::Midi { Split::Channels } else { Split::Single }, ..options };
+            let single = RenderOptions { format, split: if format == Format::Midi { Split::Lanes } else { Split::Single }, ..options };
             assert!(exported(&mut app, &single) && asked.borrow().last() == Some(&dialog) && dir.join(name).is_file(), "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
