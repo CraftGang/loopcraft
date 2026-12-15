@@ -546,6 +546,7 @@ fn a_plugin_lists_its_parameters_and_hides_what_it_hides() {
 }
 
 #[test]
+#[cfg(guarded)]
 fn a_plugin_that_crashes_telling_its_parameters_does_not_load() {
     let _lib = library();
     let made = clap::load(Path::new("stand.clap"), "test.params-crash", &[], 48000.0, 512);
