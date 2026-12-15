@@ -1103,6 +1103,22 @@ fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
     assert_eq!(rig.h.ctx.input(|i| i.modifiers), Modifiers::NONE);
 }
 
+/// With an image and no text on the system clipboard (another app copied one), Ctrl+V (Cmd)
+/// comes as a paste of the image: it pastes the copied notes, once a press, whether the key or
+/// Ctrl is let go of first.
+#[test]
+fn a_paste_with_an_image_on_the_clipboard_pastes_the_notes() {
+    use egui::{Event, Key, Modifiers};
+    let mut rig = clipboard_rig();
+    let cmd = Modifiers::COMMAND;
+    native(&mut rig, vec![Event::ModifiersChanged(cmd), Event::Copy, released(Key::C, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
+    let image = || Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE)));
+    native(&mut rig, vec![Event::ModifiersChanged(cmd), image(), released(Key::V, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
+    assert_eq!(notes(&rig).len(), 4, "V let go of first: one set of notes was pasted");
+    native(&mut rig, vec![Event::ModifiersChanged(cmd), image(), Event::ModifiersChanged(Modifiers::NONE), released(Key::V, Modifiers::NONE)]);
+    assert_eq!(notes(&rig).len(), 6, "Ctrl let go of first: one set of notes was pasted");
+}
+
 /// A paste a text field took is the field's: one that comes with the click into a field reaches
 /// it, and one a focused field takes before Enter closes it adds no notes.
 #[test]
@@ -1177,6 +1193,9 @@ fn clipboard_events_stand_for_their_keys() {
     assert_eq!(keys(vec![paste()], cmd | shift), [(Key::V, cmd | shift)]);
     assert_eq!(keys(vec![Event::ModifiersChanged(shift), paste()], Modifiers::NONE), [(Key::V, cmd)]);
     assert_eq!(keys(vec![Event::Cut], shift), [(Key::X, cmd)]);
+    // A paste with an image and no text on the system clipboard is a paste all the same.
+    let image = Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::WHITE)));
+    assert_eq!(keys(vec![Event::ModifiersChanged(cmd), image], Modifiers::NONE), [(Key::V, cmd)]);
     // A browser's paste comes with its press, which the shortcuts already see.
     let press = Event::Key { key: Key::V, physical_key: Some(Key::V), pressed: true, repeat: false, modifiers: cmd };
     assert!(keys(vec![press, paste()], cmd).is_empty());

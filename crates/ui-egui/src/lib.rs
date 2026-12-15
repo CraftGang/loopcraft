@@ -3505,7 +3505,7 @@ pub(crate) const CLIPBOARD_TEXT: &str = "LoopCraft selection";
 /// browser's own Ctrl/Cmd press of its key, when it sent one with it) and where the event is.
 fn gesture(events: &[egui::Event], from: usize) -> Option<(usize, usize)> {
     use egui::{Event, Key};
-    let at = from + events.get(from..)?.iter().position(|e| matches!(e, Event::Copy | Event::Cut | Event::Paste(_)))?;
+    let at = from + events.get(from..)?.iter().position(|e| matches!(e, Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_)))?;
     let letter = match events[at] {
         Event::Copy => Key::C,
         Event::Cut => Key::X,
@@ -3525,9 +3525,10 @@ fn gesture(events: &[egui::Event], from: usize) -> Option<(usize, usize)> {
 /// among them): with Ctrl (Cmd) all of it, so Ctrl+Shift+V stays itself; without (Shift+Insert,
 /// the Paste key) plain Ctrl.
 ///
-/// shortcut: egui-winit 0.36 drops a Ctrl+V while the system clipboard holds no text, and sends
-/// nothing for it but the key's release, which tells neither when it was pressed nor with what
-/// held: such a paste is not recognised (egui 0.37 sends `PasteImage` for an image).
+/// A paste with an image and no text on the system clipboard (`PasteImage`) is a paste too: our
+/// copied notes are pasted whatever another app has put there since. shortcut: egui-winit drops
+/// a Ctrl+V while the clipboard holds neither text nor an image (only files, say), and sends
+/// nothing for it but the key's release: such a paste is not recognised.
 pub(crate) fn clipboard_keys(events: &[egui::Event], mut held: egui::Modifiers) -> Vec<egui::Event> {
     use egui::{Event, Key, Modifiers};
     let sent = |of: Key| events.iter().any(|e| matches!(e, Event::Key { key, pressed: true, modifiers, .. } if *key == of && modifiers.command));
@@ -3540,7 +3541,7 @@ pub(crate) fn clipboard_keys(events: &[egui::Event], mut held: egui::Modifiers) 
             }
             Event::Copy => Key::C,
             Event::Cut => Key::X,
-            Event::Paste(_) => Key::V,
+            Event::Paste(_) | Event::PasteImage(_) => Key::V,
             _ => continue,
         };
         if sent(key) {
