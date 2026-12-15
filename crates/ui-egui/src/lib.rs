@@ -3517,18 +3517,26 @@ pub mod updates;
 /// What a copy or cut of ours leaves on the system clipboard ([`LoopcraftApp::clipboard_after_frame`]).
 pub(crate) const CLIPBOARD_TEXT: &str = "LoopCraft selection";
 
-/// The first copy, cut or paste among `events` from `from` on: where its gesture starts (the
-/// browser's own Ctrl/Cmd press of its key, when it sent one with it) and where the event is.
+/// The first copy, cut or paste among `events` from `from` on: where its gesture starts and
+/// where its copy, cut or paste event is. A Ctrl/Cmd press of C, X or V is one too: on its own
+/// (Ctrl+Shift+V comes as its key), or with the event a browser sends after it, one gesture.
 fn gesture(events: &[egui::Event], from: usize) -> Option<(usize, usize)> {
     use egui::{Event, Key};
-    let at = from + events.get(from..)?.iter().position(|e| matches!(e, Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_)))?;
-    let letter = match events[at] {
-        Event::Copy => Key::C,
-        Event::Cut => Key::X,
-        _ => Key::V,
+    let event_of = |e: &Event| match e {
+        Event::Copy => Some(Key::C),
+        Event::Cut => Some(Key::X),
+        Event::Paste(_) | Event::PasteImage(_) => Some(Key::V),
+        _ => None,
     };
-    let pressed = |e: &Event| matches!(e, Event::Key { key, pressed: true, modifiers, .. } if *key == letter && modifiers.command);
-    Some((events[from..at].iter().rposition(pressed).map_or(at, |n| from + n), at))
+    let press_of = |e: &Event| match e {
+        Event::Key { key: key @ (Key::C | Key::X | Key::V), pressed: true, modifiers, .. } if modifiers.command => Some(*key),
+        _ => None,
+    };
+    let either = |e: &Event| event_of(e).is_some() || press_of(e).is_some();
+    let start = from + events.get(from..)?.iter().position(either)?;
+    let Some(letter) = press_of(&events[start]) else { return Some((start, start)) };
+    let next = events[start + 1..].iter().position(either).map(|n| start + 1 + n);
+    Some((start, next.filter(|n| event_of(&events[*n]) == Some(letter)).unwrap_or(start)))
 }
 
 /// The presses of C, X and V that `events` stand for. The window system hands Ctrl+C, Ctrl+X and

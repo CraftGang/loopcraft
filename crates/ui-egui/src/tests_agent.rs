@@ -1332,6 +1332,22 @@ fn clip_and_notes() -> (Rig, egui::Pos2, egui::Pos2) {
     (rig, over, piano)
 }
 
+/// Ctrl+Shift+V (Cmd) comes from the window system as its key, not as a paste: it too goes to
+/// the editor the pointer came over in its batch, the playlist, and pastes no notes there.
+#[test]
+fn a_shifted_paste_goes_to_the_editor_it_came_over() {
+    use egui::{Event, Key, Modifiers};
+    let (mut rig, over, piano) = clip_and_notes();
+    rig.run("edit.copy", json!({}));
+    rig.run("playlist.copyClips", json!({"clips": [0]}));
+    let notes = rig.app().session.project.patterns[0].notes.clone();
+    native(&mut rig, vec![Event::PointerMoved(piano)]);
+    let held = Modifiers::COMMAND | Modifiers::SHIFT;
+    let stroke = |pressed| Event::Key { key: Key::V, physical_key: Some(Key::V), pressed, repeat: false, modifiers: held };
+    native(&mut rig, vec![Event::PointerMoved(over), Event::ModifiersChanged(held), stroke(true), stroke(false), Event::ModifiersChanged(Modifiers::NONE)]);
+    assert_eq!(rig.app().session.project.patterns[0].notes, notes, "no notes were pasted");
+}
+
 /// Two cuts in one batch with the pointer moved between them go each to the editor it came
 /// over: the clip and the notes are both cut, whichever comes first, and whether the window
 /// system lost the presses or sent them too (a browser).
