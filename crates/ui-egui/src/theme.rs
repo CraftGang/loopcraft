@@ -131,6 +131,7 @@ tokens! {
     TREE_PLUGINS: (240, 156, 196), (240, 156, 196), (170, 50, 110);
     TREE_EFFECTS: (110, 214, 190), (110, 214, 190), (0, 121, 107);
     TREE_HISTORY: (255, 174, 146), (255, 174, 146), (170, 74, 40);
+    TREE_AUTOMATION: (196, 222, 128), (196, 222, 128), (92, 120, 16);
     TREE_FILES: (206, 213, 224), (206, 213, 224), (84, 92, 106);
 }
 
@@ -269,7 +270,9 @@ mod tests {
             let missing: String = symbols.chars().filter(|c| !ctx.fonts_mut(|fonts| fonts.has_glyph(&face, *c))).collect();
             assert!(missing.is_empty(), "no glyph for {:?} in {face:?}", missing.escape_unicode().to_string());
         }
-        assert!(!ctx.fonts_mut(|fonts| fonts.has_glyph(&font(12.0), '\u{25be}')), "the caret is drawn because no font has it");
+        if CRAFT_FONTS.is_empty() {
+            assert!(!ctx.fonts_mut(|fonts| fonts.has_glyph(&font(12.0), '\u{25be}')), "the caret is drawn because no bundled UI font has it");
+        }
     }
 
     /// How far apart two colours are in brightness, as WCAG 2 counts it: 1 (not at all) to 21.

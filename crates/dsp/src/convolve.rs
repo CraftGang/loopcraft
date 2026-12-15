@@ -24,7 +24,7 @@ fn finite(x: f32) -> f32 {
 /// runs of eight (what is left over is ignored).
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut lanes = [0.0f32; 8];
-    for (a, b) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
+    for (a, b) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0.iter()) {
         for ((lane, a), b) in lanes.iter_mut().zip(a).zip(b) {
             *lane += a * b;
         }
@@ -199,7 +199,7 @@ impl Convolver {
         sum_re.fill(0.0);
         sum_im.fill(0.0);
         // Partition `n` of the response meets the input of `n` blocks ago.
-        for (n, (h_re, h_im)) in ir.re.chunks_exact(BINS).zip(ir.im.chunks_exact(BINS)).take(*slots).enumerate() {
+        for (n, (h_re, h_im)) in ir.re.as_chunks::<BINS>().0.iter().zip(ir.im.as_chunks::<BINS>().0.iter()).take(*slots).enumerate() {
             let from = (*slot + n) % *slots * BINS;
             let (Some(x_re), Some(x_im)) = (past_re.get(from..from + BINS), past_im.get(from..from + BINS)) else { break };
             let bins = x_re.iter().zip(x_im).zip(h_re.iter().zip(h_im));

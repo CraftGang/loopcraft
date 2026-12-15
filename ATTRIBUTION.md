@@ -75,6 +75,12 @@ cover every asset in the repository.
 | `assets/app-icon/loopcraft-macos-512.png` | LoopCraft contributors | Original work: LoopCraft macOS runtime Dock icon, 512 px | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `assets/app-icon/loopcraft.icns` | LoopCraft contributors | Original work: LoopCraft macOS app icon | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `assets/app-icon/loopcraft.ico` | LoopCraft contributors | Original work: LoopCraft Windows app icon | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
+| `assets/app-icon/loopcraft-nightly.svg` | LoopCraft contributors | Original work: LoopCraft Nightly app icon (master vector) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
+| `assets/app-icon/loopcraft-nightly.png` | LoopCraft contributors | Original work: LoopCraft Nightly app icon, 256 px | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
+| `assets/app-icon/loopcraft-nightly-1024.png` | LoopCraft contributors | Original work: LoopCraft Nightly app icon, 1024 px | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
+| `assets/app-icon/loopcraft-nightly-macos-512.png` | LoopCraft contributors | Original work: LoopCraft Nightly macOS runtime Dock icon, 512 px | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
+| `assets/app-icon/loopcraft-nightly.icns` | LoopCraft contributors | Original work: LoopCraft Nightly macOS app icon | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
+| `assets/app-icon/loopcraft-nightly.ico` | LoopCraft contributors | Original work: LoopCraft Nightly Windows app icon | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `assets/app-icon/hicolor/16x16/apps/ai.storyteller.loopcraft.png` | LoopCraft contributors | Original work: LoopCraft app icon, 16 px (Linux hicolor theme) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `assets/app-icon/hicolor/24x24/apps/ai.storyteller.loopcraft.png` | LoopCraft contributors | Original work: LoopCraft app icon, 24 px (Linux hicolor theme) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `assets/app-icon/hicolor/32x32/apps/ai.storyteller.loopcraft.png` | LoopCraft contributors | Original work: LoopCraft app icon, 32 px (Linux hicolor theme) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
@@ -103,6 +109,7 @@ Nothing here was traced, sampled or copied from another product.
 | Demo song "First Light" | `crates/engine/src/demo.rs` | Original composition, written as code; plays only LoopCraft's synthesised instruments |
 | Demo songs "After Hours", "Rainy Window" and "Tide Pools" | `crates/engine/src/songs.rs` | Original compositions, written as code; they play only LoopCraft's synthesised instruments |
 | Starter templates | `crates/engine/src/templates.rs` | Original project layouts, written as code; two come with one bar of drums written for them |
+| Factory presets (among them the Envelope Controller's Filter Pluck, Chord Swell, Note Duck and Gate) | `crates/engine/src/presets.rs` (`FACTORY`) | Original parameter settings for LoopCraft's own plugins, written as code and set by the numbers; none was taken from another product's presets |
 | Reverb | `crates/dsp/src/lib.rs` | Schroeder/Moorer comb-allpass design with the widely published public-domain delay tunings |
 
 ## First-party brand marks
@@ -122,3 +129,7 @@ under [`docs/brand/LICENSE-brand.txt`](docs/brand/LICENSE-brand.txt). Forks and 
 | `docs/brand/artcraft-mark-black.svg` | ArtCraft Team | Original work: first-party ArtCraft brand mark (ArtCraft symbol ("A" mark), black) | ArtCraft brand terms, not open source (`docs/brand/LICENSE-brand.txt`) |
 | `docs/brand/artcraft-mark.png` | ArtCraft Team | Original work: first-party ArtCraft brand mark (ArtCraft symbol ("A" mark), blue) | ArtCraft brand terms, not open source (`docs/brand/LICENSE-brand.txt`) |
 | `docs/brand/artcraft-mark.svg` | ArtCraft Team | Original work: first-party ArtCraft brand mark (ArtCraft symbol ("A" mark), blue) | ArtCraft brand terms, not open source (`docs/brand/LICENSE-brand.txt`) |
+
+## FreeBSD audio
+
+The FreeBSD build uses [Storytold’s CPAL 0.18.2 fork](https://github.com/storytold/cpal/tree/46a1628163deed5c3304e042897cf061df6e6ab1) (Apache-2.0) with the [pulseaudio 0.3.2 client](https://crates.io/crates/pulseaudio/0.3.2) (MIT). Its licence is in `NOTICE`.

@@ -703,6 +703,9 @@ fn fuzz(from: Start, seed: u64, steps: usize) -> Vec<String> {
             let len = seen.len();
             seen.drain(..len.saturating_sub(64));
         }
+        // Whether a command that failed left the project as it was, asked before a background
+        // render that ends meanwhile places its audio in it.
+        let kept = Arc::ptr_eq(&before, &s.project);
         // The host carries the renders in the background on, and they place their audio in whatever the project is by then.
         if rng.chance(15) && caught(|| s.poll_jobs()).is_err() {
             found.push(format!("{from:?} seed {seed} step {step}: carrying the jobs on panicked"));
@@ -714,7 +717,7 @@ fn fuzz(from: Start, seed: u64, steps: usize) -> Vec<String> {
         let verdict = match outcome {
             Err(panic) => Err(format!("panicked: {panic}")),
             Ok(_) if took > Duration::from_secs(20) => Err(format!("took {took:?}")),
-            Ok(Err(_)) if !Arc::ptr_eq(&before, &s.project) => Err("failed, and left another project behind".into()),
+            Ok(Err(_)) if !kept => Err("failed, and left another project behind".into()),
             Ok(_) => sound(&s).and_then(|()| {
                 // Taking the step back and making it again leads to the same project.
                 let now = s.project.clone();

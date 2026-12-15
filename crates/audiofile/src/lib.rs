@@ -16,8 +16,7 @@ use loopcraft_dsp::AudioBuffer;
 pub const MAX_FRAMES: usize = 1 << 28;
 
 /// File extensions the crate can decode.
-pub const EXTENSIONS: &[&str] = &["wav", "wave", "aif", "aiff", "flac", "mp3", "ogg",
-    "m4a", "aac", "alac", "caf", "mkv", "webm"];
+pub const EXTENSIONS: &[&str] = &["wav", "wave", "aif", "aiff", "flac", "mp3", "ogg", "m4a", "aac", "alac", "caf", "mkv", "webm"];
 
 /// Why decoding or encoding failed.
 #[derive(Debug, thiserror::Error)]
@@ -76,10 +75,7 @@ pub fn decode(bytes: Vec<u8>, ext: Option<&str>) -> Result<AudioBuffer, Error> {
     let frame_count = craft_buf.frames();
 
     if frame_count > MAX_FRAMES {
-        return Err(Error::TooLarge(format!(
-            "{} frames exceeds limit of {}",
-            frame_count, MAX_FRAMES
-        )));
+        return Err(Error::TooLarge(format!("{} frames exceeds limit of {}", frame_count, MAX_FRAMES)));
     }
 
     if frame_count == 0 || sample_rate == 0 {
@@ -118,22 +114,24 @@ impl WavFormat {
 
 /// Encodes a RIFF/WAVE file using craft-libs. PCM samples are clipped to full scale.
 pub fn encode_wav(buf: &AudioBuffer, format: WavFormat) -> Vec<u8> {
-    let craft_buf = CraftAudioBuffer {
-        sample_rate: buf.sample_rate,
-        channels: buf.channels.clone(),
-    };
-    let opts = craft_audio::EncodeOptions::new(craft_audio::EncodeFormat::Wav)
-        .with_bit_depth(format.to_bit_depth())
-        .with_dither(false);
-    craft_audio::encode(&craft_buf, &opts).unwrap_or_default()
+    try_encode_wav(buf, format).unwrap_or_default()
+}
+
+/// [`encode_wav`], saying why there is no file (an empty buffer, an encoder that failed) instead
+/// of giving none.
+pub fn try_encode_wav(buf: &AudioBuffer, format: WavFormat) -> Result<Vec<u8>, Error> {
+    let craft_buf = CraftAudioBuffer { sample_rate: buf.sample_rate, channels: buf.channels.clone() };
+    let opts = craft_audio::EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(format.to_bit_depth()).with_dither(false);
+    let bytes = craft_audio::encode(&craft_buf, &opts)?;
+    if bytes.is_empty() {
+        return Err(Error::Encode("the encoder gave no file".into()));
+    }
+    Ok(bytes)
 }
 
 /// Encodes audio as FLAC using craft-libs. `bits` is the bit depth (16 or 24).
 pub fn encode_flac(buf: &AudioBuffer, bits: u64) -> Vec<u8> {
-    let craft_buf = CraftAudioBuffer {
-        sample_rate: buf.sample_rate,
-        channels: buf.channels.clone(),
-    };
+    let craft_buf = CraftAudioBuffer { sample_rate: buf.sample_rate, channels: buf.channels.clone() };
     let depth = match bits {
         16 => craft_audio::BitDepth::Int16,
         24 => craft_audio::BitDepth::Int24,
@@ -149,10 +147,10 @@ pub mod mp3;
 
 /// The bitrates of MPEG-1 Layer III in kbit/s, in the order of the frame header's code (from 1).
 pub use mp3::MP3_BITRATES;
-/// The sample rates [`encode_mp3`] takes, in the order of the frame header's code.
-pub use mp3::MP3_RATES;
 /// How many samples a decoder's output lags what was encoded.
 pub use mp3::MP3_DELAY;
+/// The sample rates [`encode_mp3`] takes, in the order of the frame header's code.
+pub use mp3::MP3_RATES;
 
 /// Encodes audio as MP3 at approximately `kbps`. Returns an error if the sample rate is not one
 /// of 44100, 48000, or 32000.
@@ -164,6 +162,10 @@ pub fn encode_mp3(audio: &AudioBuffer, kbps: u32) -> Result<Vec<u8>, String> {
 /// sources by `vorbis_rs`. Not on the web, which has no C compiler for that build.
 #[cfg(not(target_arch = "wasm32"))]
 pub use craft_audio::OGG_BITRATES;
+
+/// The bitrates an Ogg Vorbis export is asked for, in kbit/s (matches `craft_audio::OGG_BITRATES`).
+#[cfg(target_arch = "wasm32")]
+pub const OGG_BITRATES: (u32, u32) = (64, 500);
 
 /// Encodes audio as an Ogg Vorbis stream at about `kbps` (variable, as Vorbis is): stereo, or
 /// mono for a mono buffer. A bitrate the encoder has no setup for at that rate and channel
@@ -201,34 +203,44 @@ pub fn parse_sf2(bytes: &[u8]) -> Result<loopcraft_dsp::SoundFont, Error> {
         channels: vec![font.pool],
     };
 
-    let presets = font.presets.into_iter().map(|p| loopcraft_dsp::Preset {
-        name: p.name,
-        bank: p.bank,
-        program: p.program,
-        regions: p.regions.into_iter().map(|r| loopcraft_dsp::Region {
-            keys: r.keys,
-            velocities: r.velocities,
-            span: r.span,
-            looped: r.looped,
-            sample_rate: r.sample_rate,
-            root: r.root,
-            pan: r.pan,
-            gain: r.gain,
-            envelope: loopcraft_dsp::Adsr {
-                attack: r.envelope.attack,
-                decay: r.envelope.decay,
-                sustain: r.envelope.sustain,
-                release: r.envelope.release,
-            },
-        }).collect(),
-    }).collect();
+    let presets = font
+        .presets
+        .into_iter()
+        .map(|p| loopcraft_dsp::Preset {
+            name: p.name,
+            bank: p.bank,
+            program: p.program,
+            regions: p
+                .regions
+                .into_iter()
+                .map(|r| loopcraft_dsp::Region {
+                    keys: r.keys,
+                    velocities: r.velocities,
+                    span: r.span,
+                    looped: r.looped,
+                    sample_rate: r.sample_rate,
+                    root: r.root,
+                    pan: r.pan,
+                    gain: r.gain,
+                    envelope: loopcraft_dsp::Adsr {
+                        attack: r.envelope.attack,
+                        decay: r.envelope.decay,
+                        sustain: r.envelope.sustain,
+                        release: r.envelope.release,
+                    },
+                })
+                .collect(),
+        })
+        .collect();
 
-    Ok(loopcraft_dsp::SoundFont {
-        name: font.name,
-        pool: std::sync::Arc::new(pool),
-        presets,
-    })
+    Ok(loopcraft_dsp::SoundFont { name: font.name, pool: std::sync::Arc::new(pool), presets })
 }
+
+/// Cue points of WAV files: the markers a file holds ([`wav_markers`]), and a file with markers
+/// written in ([`mark_wav`]).
+pub mod cue;
+
+pub use cue::{mark_wav, wav_markers};
 
 /// A minimal ZIP container reader/writer, delegated to [`craft_zip`]. The reader treats every byte
 /// as hostile: offsets and sizes are checked against the file, checksums are verified, and an entry
@@ -239,13 +251,10 @@ pub mod zip;
 /// Reads a single entry from a ZIP archive by name. Returns the entry's data, or an error if not found.
 pub fn zip_read_entry(archive: &[u8], name: &str) -> Result<Vec<u8>, Error> {
     let entries = zip::read(archive)?;
-    entries
-        .into_iter()
-        .find(|(n, _)| n == name)
-        .map(|(_, data)| data)
-        .ok_or_else(|| Error::Zip(format!("entry '{}' not found", name)))
+    entries.into_iter().find(|(n, _)| n == name).map(|(_, data)| data).ok_or_else(|| Error::Zip(format!("entry '{}' not found", name)))
 }
 
+#[cfg(test)]
 mod sf2_fixture;
 
 #[cfg(test)]
@@ -266,6 +275,12 @@ mod tests {
             let worst = src.channels.iter().flatten().zip(back.channels.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             assert!(worst <= tolerance, "{format:?}: {worst}");
         }
+    }
+
+    #[test]
+    fn the_fallible_encoder_says_why_there_is_no_file() {
+        assert_eq!(try_encode_wav(&tone(), WavFormat::Float32).ok(), Some(encode_wav(&tone(), WavFormat::Float32)));
+        assert!(try_encode_wav(&AudioBuffer::default(), WavFormat::Float32).is_err());
     }
 
     #[test]
@@ -312,7 +327,10 @@ mod tests {
 
     #[test]
     fn mp3_round_trips() {
-        let src = AudioBuffer { sample_rate: 44100, channels: vec![(0..2000).map(|i| (i as f32 * 0.05).sin() * 0.8).collect(), (0..2000).map(|i| (i as f32 * 0.05 + 1.0).sin() * 0.8).collect()] };
+        let src = AudioBuffer {
+            sample_rate: 44100,
+            channels: vec![(0..2000).map(|i| (i as f32 * 0.05).sin() * 0.8).collect(), (0..2000).map(|i| (i as f32 * 0.05 + 1.0).sin() * 0.8).collect()],
+        };
         let encoded = encode_mp3(&src, 128).unwrap();
         assert!(!encoded.is_empty());
         let back = decode(encoded, Some("mp3")).unwrap();

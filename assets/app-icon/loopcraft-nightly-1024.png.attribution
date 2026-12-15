@@ -1,0 +1,8 @@
+asset:        loopcraft-nightly-1024.png
+title:        LoopCraft Nightly app icon, 1024 px
+author:       LoopCraft contributors (derived from loopcraft-nightly.svg)
+source:       original work
+license:      MIT OR Apache-2.0
+license-file: assets/app-icon/LICENSE.txt
+added:        2026-12-02 by LoopCraft contributors
+notes:        1024 px PNG rendered from assets/app-icon/loopcraft-nightly.svg.

@@ -25,7 +25,7 @@ pub const MP3_DELAY: usize = craft_audio::mp3::DELAY as usize;
 /// other, and for any other the result is empty, so resample or refuse before calling.
 pub fn encode_mp3(audio: &AudioBuffer, kbps: u32) -> Result<Vec<u8>, String> {
     let rate = audio.sample_rate;
-    let Some((rate_code, _)) = MP3_RATES.iter().position(|r| *r == rate).and_then(|code| Some((code, ()))) else {
+    let Some((rate_code, _)) = MP3_RATES.iter().position(|r| *r == rate).map(|code| (code, ())) else {
         return Err(format!("unsupported sample rate {} (must be one of {:?})", rate, MP3_RATES));
     };
     let requested_kbps = kbps;
@@ -53,10 +53,10 @@ pub fn encode_mp3(audio: &AudioBuffer, kbps: u32) -> Result<Vec<u8>, String> {
     for frame in 0..(audio.frames() + MP3_DELAY).div_ceil(frame_samples) {
         let start = frame * frame_samples;
         let end = (start + frame_samples).min(audio.frames());
-        if start >= audio.frames() { break; }
-        let planar: Vec<&[f32]> = (0..channels)
-            .map(|c| audio.channels.get(c).map_or(&[][..], |ch| ch.get(start..end).unwrap_or_default()))
-            .collect();
+        if start >= audio.frames() {
+            break;
+        }
+        let planar: Vec<&[f32]> = (0..channels).map(|c| audio.channels.get(c).map_or(&[][..], |ch| ch.get(start..end).unwrap_or_default())).collect();
         out.extend(encoder.encode(&planar));
     }
     out.extend(encoder.flush());
@@ -104,7 +104,9 @@ mod tests {
     /// the decoder gives back the rate, the channels and every sample, late by the delay.
     fn round_trip(source: &AudioBuffer, kbps: u32) -> Option<AudioBuffer> {
         let mp3 = encode_mp3(source, kbps).unwrap();
-        if mp3.is_empty() { return None; } // pure silence may encode as 0 bytes
+        if mp3.is_empty() {
+            return None;
+        } // pure silence may encode as 0 bytes
         let (mut at, mut count) = (0, 0);
         while at < mp3.len() {
             let header = &mp3[at..at + 4];
@@ -137,7 +139,9 @@ mod tests {
         for (name, source, floors) in cases {
             let mut last = 0.0;
             for (kbps, floor) in [128, 160, 192, 256, 320].into_iter().zip(floors) {
-                let Some(back) = round_trip(&source, kbps) else { continue; }; // skip pure silence
+                let Some(back) = round_trip(&source, kbps) else {
+                    continue;
+                }; // skip pure silence
                 let ratio = worst(&source, &back);
                 println!("{name} {kbps}: {ratio:.1}");
                 assert!(ratio > floor && ratio > last, "{name} at {kbps} kbit/s: {ratio} dB");
@@ -185,7 +189,9 @@ mod tests {
         let mp3 = encode_mp3(&silence, 128).unwrap();
         // Pure silence may produce a very short stream (the encoder's psychoacoustic model
         // allocates minimal bits). Decoding it back should still give valid audio.
-        if mp3.is_empty() { return; } // craft-libs may encode silence as 0 bytes
+        if mp3.is_empty() {
+            return;
+        } // craft-libs may encode silence as 0 bytes
         let back = decode(mp3, Some("mp3")).unwrap();
         assert_eq!(back.sample_rate, 48000u32);
         // No audio at all, one sample, and more channels than the format has (the first two are
@@ -198,7 +204,9 @@ mod tests {
         ];
         for (channels, kept) in cases {
             let (odd, plain) = (AudioBuffer { sample_rate: RATE, channels }, AudioBuffer { sample_rate: RATE, channels: kept });
-            let Some(back) = round_trip(&plain, 192) else { continue; }; // skip constant signals (0 bytes)
+            let Some(back) = round_trip(&plain, 192) else {
+                continue;
+            }; // skip constant signals (0 bytes)
             assert!(encode_mp3(&odd, 192).unwrap() == encode_mp3(&plain, 192).unwrap(), "odd channels produce same stream as plain");
             assert!(back.peak() <= plain.peak() * 1.2, "{} of {}", back.peak(), plain.peak());
         }

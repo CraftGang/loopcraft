@@ -162,6 +162,7 @@ audio as the chain has left it.
 | `audio.envelope` | `points`: `[[frame, dB], …]` (−60 to 12); empty clears it |
 | `audio.marker` | `at?` (the cursor) adds one, `remove` (index), `clear` |
 | `audio.markersToPads` | A new Drum Pads channel, a pad for each stretch between the markers (16 at most), on the sample with the edits applied |
+| `audio.markersToSlicer` | A new Slicer channel in Markers mode on a new file of the sample as heard (edits and envelope; they stay in the editor) holding the markers as cue points (67 inside the sample at most: a slice per key); answers `channel`, `slices` and `path` |
 | `audio.measure` | `from?`, `to?`: `peak` and `rms` (dBFS), `lufs` (integrated, BS.1770; `null` for silence) |
 | `audio.tempo` | `from?`, `to?`, `set?` (the sampler's stretch tempo). Answers `bpm`; an error with no steady beat |
 | `audio.batch` | `folder`, `out?` (`"<folder> processed"`; never the folder itself), `ops?` (`["mono", {"op": "normalize", "db": -1}, …]`; the dialog's when omitted: `view.audio_editor.batch`), `background?`. Every audio file of the folder (not its subfolders) is read, edited and written as a WAV under a free name; answers `files`, `skipped` (with why) and `count`. Cancelled, it takes back what it wrote |
@@ -297,6 +298,13 @@ answers `{"id": 1, "ok": true, "result": …}`. The methods are documented at th
 [`crates/ui-egui/src/control.rs`](../crates/ui-egui/src/control.rs). `loopcraft-cli control <port>
 <method> [params]` sends one request.
 
+Requests are answered in the app's frames. Some systems draw no frames for a window nobody can see
+(minimised or hidden, or the screen off or locked: a Wayland compositor stops asking for them), and
+then a request fails after two seconds with `"the window isn't being drawn …; the request was not
+carried out"`. It is never carried out later. Make the window visible and send it again. A request
+that was taken on may take up to 30 s to answer. The headless MCP server (`loopcraft-cli mcp`
+without `--bridge`) has no window and is not affected.
+
 - `ui.click` takes `"double": true` for a double-click: a fader goes to 0 dB, a knob to its default,
   a mixer strip's head, a playlist track's name and a time marker ask for a name, an automation
   clip opens in its editor, a note opens its properties, the title bar maximises the window.
@@ -390,13 +398,16 @@ its tests hand the app scripted devices. What an agent can drive anywhere:
 |---|---|
 | `playlist.trackHeight` | `height` (points, 16 to 280, or `small`, `normal`, `large`), `track?` (every track when left out). Answers `height`. Pass `drag` to make a run of them one undo step, as the Alt+wheel does |
 | `playlist.track` | `height` takes the same as above |
-| `browser.favorite` | `path` (a file) or `item` (a browser row's id, for an instrument, an effect or a preset), `on?` (toggles when left out). Answers the favourites of that kind |
-| `browser.favorites` | The favourite files, then the favourite items |
+| `browser.favorite` | `path` (a file) or `item` (a browser row's id, for an instrument, an effect or a preset), `on?` (toggles when left out). Answers the favourites of that kind. An automation clip's row (`browser.automation<i>`) is refused: use `automation.favorite` |
+| `automation.favorite` | `automation` (the clip's index), `on?` (`true` or `false`; toggles when left out). Stars the automation clip for the browser's Favourites, or takes its star off. Answers `automation` and `on` |
+| `browser.favorites` | The favourite files, then the favourite items, then the open project's starred automation clips as their rows' ids (`browser.automation<i>`) |
 | `browser.tag` | `key` (a file's path or a browser row's id), `tag` (or `name`), `on?` (toggles when left out). Answers the key's tags |
 | `browser.tags` | Every key with its tags |
 
 Favourites and tags are kept per user (in the library file of the data folder), not per project,
-and are no edits: nothing to undo.
+and are no edits: nothing to undo. An automation clip's star is the exception: it is saved with
+the project, on the clip itself (it follows the clip when an earlier one is deleted, and another
+project's clip in the same place is not starred), and starring it is an edit that undoes.
 
 ## Automation ids
 

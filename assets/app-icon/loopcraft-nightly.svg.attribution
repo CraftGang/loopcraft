@@ -1,0 +1,8 @@
+asset:        loopcraft-nightly.svg
+title:        LoopCraft Nightly app icon (master vector)
+author:       LoopCraft contributors (derived from loopcraft.svg)
+source:       original work
+license:      MIT OR Apache-2.0
+license-file: assets/app-icon/LICENSE.txt
+added:        2026-12-02 by LoopCraft contributors
+notes:        Nightly deep-background variant of assets/app-icon/loopcraft.svg: replaces the violet field (#8a4dea) with deep midnight violet (#30175c) while keeping foreground paper (#efe9dc) and ink (#0b0b0c) unchanged.

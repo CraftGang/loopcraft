@@ -1,9 +1,9 @@
 # .deb and .rpm packages (nfpm: https://nfpm.goreleaser.com). Run by package.sh, which stages
 # the file tree, substitutes its path for ${STAGE} (nfpm doesn't expand env vars in `src`) and
-# exports VERSION and NFPM_ARCH.
+# exports VERSION, NFPM_ARCH, NFPM_NAME, NFPM_BIN, NFPM_CLI and GLIBC_FLOOR.
 #
 #   nfpm package -f packaging/linux/nfpm.yaml -p deb -t dist/release/
-name: loopcraft
+name: ${NFPM_NAME}
 arch: ${NFPM_ARCH}
 platform: linux
 version: ${VERSION}
@@ -25,13 +25,13 @@ description: |-
 
 # The binaries link glibc, libgcc_s and ALSA (cpal) directly. Windowing (X11/Wayland, xkbcommon)
 # and the GPU (Vulkan, EGL/GL) are loaded at runtime with dlopen, so they aren't ELF NEEDED
-# entries and the package tools can't find them: list them here. winit 0.30 loads, for X11:
+# entries and the package tools can't find them: list them here. winit loads, for X11:
 # libX11, libX11-xcb, libxcb, libXcursor, libXi, libxkbcommon and libxkbcommon-x11; for Wayland:
 # libwayland-client and libxkbcommon. wgpu needs libvulkan or libEGL.
 overrides:
   deb:
     depends:
-      - libc6 (>= 2.35)
+      - libc6 (>= ${GLIBC_FLOOR})
       - libgcc-s1
       - libxkbcommon0
       - libxkbcommon-x11-0
@@ -51,6 +51,9 @@ overrides:
     # Soname provides rather than package names, so the same requirements resolve on Fedora/RHEL
     # (libxkbcommon-x11, libX11-xcb, ...) and openSUSE (libxkbcommon-x11-0, libX11-xcb1, ...).
     depends:
+      - libc.so.6()(64bit)
+      - libm.so.6(GLIBC_${GLIBC_FLOOR})(64bit)
+      - libgcc_s.so.1()(64bit)
       - libxkbcommon.so.0()(64bit)
       - libxkbcommon-x11.so.0()(64bit)
       - libwayland-client.so.0()(64bit)
@@ -66,12 +69,15 @@ overrides:
       - xdg-desktop-portal
 
 contents:
-  - src: ${STAGE}/usr/bin/loopcraft
-    dst: /usr/bin/loopcraft
+  - src: ${STAGE}/usr/bin/${NFPM_BIN}
+    dst: /usr/bin/${NFPM_BIN}
     file_info: { mode: 0755 }
-  - src: ${STAGE}/usr/bin/loopcraft-cli
-    dst: /usr/bin/loopcraft-cli
+  - src: ${STAGE}/usr/bin/${NFPM_CLI}
+    dst: /usr/bin/${NFPM_CLI}
     file_info: { mode: 0755 }
+  - src: ${STAGE}/usr/lib/
+    dst: /usr/lib/
+    type: tree
   - src: ${STAGE}/usr/share/
     dst: /usr/share/
     type: tree

@@ -25,7 +25,7 @@ fn played(r: &mut Renderer, blocks: usize, mut input: impl FnMut(usize) -> f32) 
             ring.push(level, level);
         }
         r.render(&mut buf);
-        out.extend(buf.chunks_exact(2).map(|f| f[0]));
+        out.extend(buf.as_chunks::<2>().0.iter().map(|f| f[0]));
     }
     out
 }

@@ -154,15 +154,22 @@ pub const CORE: &[Command] = &[
     cmd("pattern.clear", "Clear", "Patterns/Clear", "", "pattern?", pattern_clear),
     cmd("pattern.set", "Rename and color", "", "F2", "pattern?, name?, color? (#rrggbb)", pattern_set),
     cmd("pattern.select", "Select pattern", "", "", "pattern | delta", pattern_select),
-    cmd("note.add", "Add note", "", "", "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), pan? (-1–1)", note_add),
-    cmd("note.set", "Change note", "", "", "channel?, pattern?, index, start?, key?, len?, vel?, pan?", note_set),
+    cmd(
+        "note.add",
+        "Add note",
+        "",
+        "",
+        "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), pan? (-1–1), cutoff? (-1–1), resonance? (-1–1)",
+        note_add,
+    ),
+    cmd("note.set", "Change note", "", "", "channel?, pattern?, index, start?, key?, len?, vel?, pan?, cutoff?, resonance?", note_set),
     cmd("note.remove", "Delete note", "", "", "channel?, pattern?, index", note_remove),
     cmd(
         "note.edit",
         "Change notes",
         "",
         "",
-        "channel?, pattern?, indexes? (all when omitted), dstart?, dkey?, dlen? (deltas), vel?, quantize? (grid in ticks)",
+        "channel?, pattern?, indexes? (all when omitted), dstart?, dkey?, dlen? (deltas), shortest? (ticks: no note ends up shorter), vel?, quantize? (grid in ticks)",
         note_edit,
     ),
     cmd("note.removeMany", "Delete notes", "", "", "channel?, pattern?, indexes? (all when omitted)", note_remove_many),
@@ -170,6 +177,14 @@ pub const CORE: &[Command] = &[
     cmd("edit.copy", "Copy", "Edit/Copy", "Ctrl+C", "channel?, pattern?, indexes?", |s, p| copy_notes(s, p, false)),
     cmd("edit.cut", "Cut", "Edit/Cut", "Ctrl+X", "channel?, pattern?, indexes?", |s, p| copy_notes(s, p, true)),
     cmd("edit.paste", "Paste", "Edit/Paste", "Ctrl+V", "channel?, pattern?, start? (ticks; the copied position when omitted)", paste_notes),
+    cmd(
+        "note.pastePattern",
+        "Paste pattern notes",
+        "",
+        "",
+        "from (the pattern whose notes for the channel are pasted), channel?, pattern?, start? (ticks; where that pattern's start lands, default 0)",
+        paste_pattern,
+    ),
     cmd("note.clear", "Delete all notes", "", "", "channel?, pattern?", note_clear),
     cmd("playlist.addClip", "Add clip", "", "", "track? (0), start (ticks), pattern? | audio (channel index), len? (ticks)", playlist_add_clip),
     cmd("playlist.setClip", "Change clip", "", "", "clip, track?, start?, len?, offset?, muted?", playlist_set_clip),
@@ -210,11 +225,19 @@ pub const CORE: &[Command] = &[
     ),
     cmd("automation.removePoint", "Delete automation point", "", "", "automation, index", automation_remove_point),
     cmd("automation.remove", "Delete automation clip", "", "", "automation", automation_remove),
+    cmd("automation.favorite", "Star automation clip", "", "", "automation, on? (toggles when omitted)", automation_favorite),
     cmd("mixer.set", "Mixer track settings", "", "", "insert?, name?, volume? (0–2, 1 = 0 dB), pan?, muted?, solo?, color?", mixer_set),
     cmd("mixer.select", "Select mixer track", "", "", "insert", mixer_select),
     cmd("mixer.addEffect", "Add effect", "", "", "insert?, kind (plugin id)", mixer_add_effect),
     cmd("mixer.removeEffect", "Remove effect", "", "", "insert?, slot", mixer_remove_effect),
-    cmd("mixer.effect", "Effect settings", "", "", "insert?, slot, enabled?, mix? (0–1), smart_disable?, param? (id or index) + value?", mixer_effect),
+    cmd(
+        "mixer.effect",
+        "Effect settings",
+        "",
+        "",
+        "insert?, slot, enabled?, mix? (0–1), smart_disable?, param? (id or index) + value?, sample? (the convolution reverb's impulse response file; empty for the synthesised space)",
+        mixer_effect,
+    ),
     cmd("view.browser", "Browser", "View/Browser", "Alt+F8", "open?", |s, p| toggle(s, p, |v| &mut v.browser)),
     cmd("view.channelRack", "Channel rack", "View/Channel rack", "F6", "open?", |s, p| toggle(s, p, |v| &mut v.channel_rack)),
     cmd("view.pianoRoll", "Piano roll", "View/Piano roll", "F7", "open?", |s, p| toggle(s, p, |v| &mut v.piano_roll)),
@@ -453,21 +476,41 @@ fn transport_mode(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---- channels ----
 
+/// Refuses `count` channels more, before anything is edited, when the rack has no room for all
+/// of them ([`loopcraft_project::Project::has_room_for_channels`]). Every command that adds
+/// channels asks it.
+pub(crate) fn room_in_rack(s: &Session, count: usize) -> Result<()> {
+    if s.project.has_room_for_channels(count) { Ok(()) } else { Err(rack_full()) }
+}
+
+/// What a channel the rack has no room for is refused with
+/// ([`loopcraft_project::Project::add_channel`] adds none).
+pub(crate) fn rack_full() -> Error {
+    Error::BadParam(format!("the channel rack holds {} channels at most", loopcraft_project::MAX_CHANNELS))
+}
+
+/// The group a new channel is filed under: the one the rack shows, so it does not vanish as it is made.
+pub(crate) fn shown_group(s: &Session) -> String {
+    s.view.rack.filter.clone().filter(|group| crate::steps::groups(&s.project).contains(&group.as_str())).unwrap_or_default()
+}
+
 fn channel_add(s: &mut Session, p: &Value) -> Result<Value> {
+    room_in_rack(s, 1)?;
     let kind = plugin_kind(p, true)?;
     let mut plugin = Plugin::new(kind);
     if let Some(sample) = text(p, "sample") {
         plugin.sample = sample.to_string();
     }
     let name = text(p, "name").unwrap_or(kind.label()).chars().take(64).collect();
-    // Filed under the group the rack shows, so it does not vanish as it is made.
-    let group = s.view.rack.filter.clone().filter(|group| crate::steps::groups(&s.project).contains(&group.as_str())).unwrap_or_default();
-    let end = s.edit().add_channel(Channel { name, plugin, group, ..Channel::default() });
+    let group = shown_group(s);
+    let was = channel_ids(s);
+    let end = s.edit().add_channel(Channel { name, plugin, group, ..Channel::default() }).ok_or_else(rack_full)?;
     // `at` gives it a row among the others: they move down to make room.
     let i = index(p, "at", end)?.min(end);
     if let Some(below) = s.edit().channels.get_mut(i..) {
         below.rotate_right(1);
     }
+    s.edit().follow_channels(&was);
     s.channel = i;
     let warnings = s.load_samples();
     Ok(json!({"channel": i, "id": s.project.channels.get(i).map(|c| c.id), "warnings": warnings}))
@@ -484,8 +527,10 @@ fn channel_remove(s: &mut Session, p: &Value) -> Result<Value> {
 /// their notes, their places in layers, their audio clips, and what drove them (automation clips
 /// and controller links).
 pub(crate) fn remove_channels(s: &mut Session, gone: &[u32]) {
+    let was = channel_ids(s);
     let project = s.edit();
     project.channels.retain(|c| !gone.contains(&c.id));
+    project.follow_channels(&was);
     for pat in &mut project.patterns {
         pat.notes.retain(|id, _| !gone.contains(id));
     }
@@ -506,12 +551,20 @@ pub(crate) fn remove_channels(s: &mut Session, gone: &[u32]) {
     crate::routing::retarget(s, |target| named(target).is_none_or(|id| !gone.contains(&id)));
 }
 
+/// The ids of the channels in rack order, for [`loopcraft_project::Project::follow_channels`]
+/// after an edit of the rack.
+pub(crate) fn channel_ids(s: &Session) -> Vec<u32> {
+    s.project.channels.iter().map(|c| c.id).collect()
+}
+
 fn channel_clone(s: &mut Session, p: &Value) -> Result<Value> {
+    room_in_rack(s, 1)?;
     let i = index(p, "channel", s.channel)?;
+    let was = channel_ids(s);
     let project = s.edit();
     let src = project.channels.get(i).ok_or_else(|| missing("channel", i))?.clone();
     let src_id = src.id;
-    let new = project.add_channel(src);
+    let new = project.add_channel(src).ok_or_else(rack_full)?;
     let new_id = project.channels.get(new).map_or(0, |c| c.id);
     for pat in &mut project.patterns {
         if let Some(notes) = pat.notes.get(&src_id).cloned() {
@@ -521,6 +574,7 @@ fn channel_clone(s: &mut Session, p: &Value) -> Result<Value> {
     // Next to its source, like the incumbent.
     let ch = project.channels.remove(new);
     project.channels.insert(i + 1, ch);
+    project.follow_channels(&was);
     s.channel = i + 1;
     Ok(json!({"channel": i + 1}))
 }
@@ -528,13 +582,16 @@ fn channel_clone(s: &mut Session, p: &Value) -> Result<Value> {
 fn channel_move(s: &mut Session, p: &Value) -> Result<Value> {
     let from = index(p, "channel", s.channel)?;
     let to = need(p, "to")? as usize;
-    let channels = &mut s.edit().channels;
+    let was = channel_ids(s);
+    let project = s.edit();
+    let channels = &mut project.channels;
     if from >= channels.len() {
         return Err(missing("channel", from));
     }
     let ch = channels.remove(from);
     let to = to.min(channels.len());
     channels.insert(to, ch);
+    project.follow_channels(&was);
     s.channel = to;
     Ok(json!({"channel": to}))
 }
@@ -681,6 +738,8 @@ pub(crate) fn apply_note(p: &Value, n: &mut Note) {
     }
     set_f32(p, "vel", &mut n.vel, 0.0, 1.0);
     set_f32(p, "pan", &mut n.pan, -1.0, 1.0);
+    set_f32(p, "cutoff", &mut n.cutoff, -1.0, 1.0);
+    set_f32(p, "resonance", &mut n.resonance, -1.0, 1.0);
 }
 
 fn note_add(s: &mut Session, p: &Value) -> Result<Value> {
@@ -908,6 +967,15 @@ fn mixer_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let effects = &mut insert_mut(s, p)?.effects;
     let i = slot_index(p, effects.len())?;
     let Some(slot) = effects.get_mut(i) else { return Err(missing("effect slot", i)) };
+    let sample = match p.get("sample") {
+        None => None,
+        Some(_) if !slot.plugin.kind.takes_file() => return Err(Error::BadParam(format!("the {} plays no file", slot.plugin.kind.label()))),
+        Some(path) => Some(
+            path.as_str()
+                .filter(|path| path.len() <= loopcraft_project::MAX_PATH)
+                .ok_or_else(|| Error::BadParam("'sample' must be a file path (empty for none)".into()))?,
+        ),
+    };
     if let Some(e) = flag(p, "enabled") {
         slot.enabled = e;
     }
@@ -918,7 +986,10 @@ fn mixer_effect(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("param").is_some() {
         set_plugin_param(&mut slot.plugin, p)?;
     }
-    Ok(Value::Null)
+    let Some(path) = sample else { return Ok(Value::Null) };
+    slot.plugin.sample = path.to_string();
+    let given = [slot.plugin.clone()];
+    Ok(json!({"warnings": s.load_impulses(&given)}))
 }
 
 // ---- view ----
@@ -993,7 +1064,9 @@ fn pattern_insert(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(missing("pattern", i));
     }
     project.patterns.insert(i, Pattern { name: format!("Pattern {}", project.patterns.len() + 1), ..Pattern::default() });
-    remap_clips(project, |old| if old >= i { old + 1 } else { old });
+    let shift = |old: usize| if old >= i { old + 1 } else { old };
+    remap_clips(project, shift);
+    crate::midiio::follow_patterns(s, |old| Some(shift(old)));
     s.pattern = i;
     Ok(json!({"pattern": i}))
 }
@@ -1004,7 +1077,7 @@ fn pattern_move(s: &mut Session, p: &Value, up: bool) -> Result<Value> {
     let j = if up { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < project.patterns.len()) };
     let Some(j) = j.filter(|_| i < project.patterns.len()) else { return Err(Error::BadParam("the pattern is already at that end of the list".into())) };
     project.patterns.swap(i, j);
-    remap_clips(project, |old| {
+    let swap = |old: usize| {
         if old == i {
             j
         } else if old == j {
@@ -1012,7 +1085,9 @@ fn pattern_move(s: &mut Session, p: &Value, up: bool) -> Result<Value> {
         } else {
             old
         }
-    });
+    };
+    remap_clips(project, swap);
+    crate::midiio::follow_patterns(s, |old| Some(swap(old)));
     s.pattern = j;
     Ok(json!({"pattern": j}))
 }
@@ -1071,7 +1146,7 @@ fn playlist_reset_empty(s: &mut Session, _: &Value) -> Result<Value> {
 // ---- editing several notes ----
 
 /// `indexes` as sorted, distinct note indexes below `len`; every note when omitted.
-fn note_indexes(p: &Value, len: usize) -> Result<Vec<usize>> {
+pub(crate) fn note_indexes(p: &Value, len: usize) -> Result<Vec<usize>> {
     let Some(list) = p.get("indexes").filter(|v| !v.is_null()) else { return Ok((0..len).collect()) };
     let mut out = list
         .as_array()
@@ -1087,6 +1162,8 @@ fn note_indexes(p: &Value, len: usize) -> Result<Vec<usize>> {
 fn note_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let (dstart, dkey, dlen) = (delta(p, "dstart"), delta(p, "dkey"), delta(p, "dlen"));
     let grid = num(p, "quantize").map(|g| g.clamp(1.0, 96.0 * 64.0) as i64);
+    // A resize by a grid keeps every note at least a grid cell long.
+    let shortest = num(p, "shortest").map_or(1, |t| t.clamp(1.0, f64::from(MAX_TICK)) as i64);
     let notes = notes_mut(s, p)?;
     for i in note_indexes(p, notes.len())? {
         let Some(n) = notes.get_mut(i) else { continue };
@@ -1096,7 +1173,7 @@ fn note_edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         n.start = start as u32;
         n.key = (i64::from(n.key) + dkey).clamp(0, 127) as u8;
-        n.len = (i64::from(n.len) + dlen).clamp(1, i64::from(MAX_TICK)) as u32;
+        n.len = (i64::from(n.len) + dlen).clamp(shortest, i64::from(MAX_TICK)) as u32;
         set_f32(p, "vel", &mut n.vel, 0.0, 1.0);
     }
     Ok(Value::Null)
@@ -1143,6 +1220,24 @@ fn paste_notes(s: &mut Session, p: &Value) -> Result<Value> {
     let from = notes.len();
     notes.extend(clip.into_iter().map(|n| Note { start: (n.start - first).saturating_add(at).min(MAX_TICK), ..n }));
     Ok(json!({"indexes": (from..notes.len()).collect::<Vec<_>>()}))
+}
+
+/// Pastes the notes pattern `from` holds for the channel into the pattern given (the selected
+/// one), its start at `start`: what a pattern dropped on the piano roll does.
+fn paste_pattern(s: &mut Session, p: &Value) -> Result<Value> {
+    let from = p.get("from").and_then(whole).ok_or_else(|| Error::BadParam("'from' (a pattern index) is required".into()))?;
+    let ch = index(p, "channel", s.channel)?;
+    let id = s.project.channels.get(ch).ok_or_else(|| missing("channel", ch))?.id;
+    let source = s.project.patterns.get(from).ok_or_else(|| missing("pattern", from))?;
+    let picked = source.notes.get(&id).cloned().unwrap_or_default();
+    if picked.is_empty() {
+        return Err(Error::NotFound(format!("notes for channel {ch} in pattern {from}")));
+    }
+    let at = tick(p, "start").unwrap_or(0);
+    let notes = notes_mut(s, p)?;
+    let first = notes.len();
+    notes.extend(picked.into_iter().map(|n| Note { start: n.start.saturating_add(at).min(MAX_TICK), ..n }));
+    Ok(json!({"indexes": (first..notes.len()).collect::<Vec<_>>()}))
 }
 
 // ---- automation ----
@@ -1312,4 +1407,19 @@ fn automation_remove(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     Ok(Value::Null)
+}
+
+/// Stars an automation clip for the browser's Favourites, or takes its star off. The star is the
+/// clip's own, so it moves with it when an earlier clip is deleted.
+fn automation_favorite(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = p.get("automation").and_then(whole).ok_or_else(|| Error::BadParam("'automation' (a non-negative integer) is required".into()))?;
+    let starred = s.project.automation.get(i).ok_or_else(|| missing("automation clip", i))?.favorite;
+    let on = match p.get("on") {
+        None => !starred,
+        Some(on) => on.as_bool().ok_or_else(|| Error::BadParam("'on' must be true or false".into()))?,
+    };
+    if let Some(clip) = s.edit().automation.get_mut(i) {
+        clip.favorite = on;
+    }
+    Ok(json!({"automation": i, "on": on}))
 }

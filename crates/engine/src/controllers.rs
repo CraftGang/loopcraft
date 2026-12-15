@@ -4,7 +4,7 @@
 //!
 //! [`tweaked`] runs after every command and recognises the ones that set a parameter (volume, pan
 //! and pitch of channels, their note settings, volume, pan and sends of mixer tracks, plugin
-//! parameters, effect mix, the tempo), so no control has to report what it changed. A link ([`ControllerLink`]) is project data: its target is one of
+//! parameters, effect mix and switch, the tempo, a control of the control surface), so no control has to report what it changed. A link ([`ControllerLink`]) is project data: its target is one of
 //! the project's channels or mixer tracks. The switches belong to the machine and are kept with
 //! the preferences.
 //!
@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 
 use loopcraft_audio::{LeadIn, Renderer};
 use loopcraft_midi::sync::{MAX_POSITION, Rate};
-use loopcraft_project::{ChannelSettings, ControllerLink, PITCH_BEND, STEP, Setting, TEMPO_RANGE, Target};
+use loopcraft_project::{ChannelSettings, ControllerLink, PITCH_BEND, Project, STEP, Setting, TEMPO_RANGE, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -152,6 +152,19 @@ impl Controllers {
         })
     }
 
+    /// What a move of the controller `source` (MIDI channel, controller number) learns, as
+    /// `controller.input` takes it: the first parameter waiting, unless it is the controller the
+    /// last link was learned from. `None` when nothing is learned, or when the parameter has left
+    /// the project since (it is still taken from the queue).
+    pub fn learn(&mut self, project: &Project, source: (u8, u8)) -> Option<ControllerLink> {
+        if self.learned == Some(source) {
+            return None;
+        }
+        let target = self.learning.pop_front()?;
+        self.learned = Some(source);
+        project.automation_scale(&target).is_some().then_some(ControllerLink { channel: source.0, cc: source.1, target })
+    }
+
     /// Another project: what was tweaked and what waited were the old one's.
     pub(crate) fn forget(&mut self) {
         (self.last_tweaked, self.learned, self.linking) = (None, None, None);
@@ -183,6 +196,7 @@ pub(crate) fn target_of(s: &Session, id: &str, p: &Value) -> Option<Target> {
     let insert = || index(p, "insert", s.insert).ok();
     Some(match id {
         "transport.tempo" => Target::Tempo,
+        "surface.move" => s.project.surface.get(index(p, "control", usize::MAX).ok()?)?.target.clone()?,
         "channel.set" if set("volume") => Target::ChannelVolume { channel: channel()?.id },
         "channel.set" if set("pan") => Target::ChannelPan { channel: channel()?.id },
         "channel.set" if set("pitch") => Target::ChannelPitch { channel: channel()?.id },
@@ -206,6 +220,8 @@ pub(crate) fn target_of(s: &Session, id: &str, p: &Value) -> Option<Target> {
             match s.project.mixer.get(insert)?.effects.get(slot)? {
                 fx if p.get("param").is_some() => Target::EffectParam { insert, slot, param: param_index(fx.plugin.kind, p)? },
                 _ if set("mix") => Target::EffectMix { insert, slot },
+                // Its switch: what a button of the control surface switches.
+                _ if flag(p, "enabled").is_some() => Target::EffectEnabled { insert, slot },
                 _ => return None,
             }
         }
@@ -223,7 +239,7 @@ pub(crate) fn tweaked(s: &mut Session, id: &str, p: &Value) {
     }
     s.controllers.last_tweaked = Some(Tweak { target: target.clone(), label });
     // A Peak Controller that waits takes it, unless it is a knob of its own or nothing it can drive.
-    let own = |at: (usize, usize)| matches!(target, Target::EffectMix { insert, slot } | Target::EffectParam { insert, slot, .. } if (insert, slot) == at);
+    let own = |at: (usize, usize)| matches!(target, Target::EffectMix { insert, slot } | Target::EffectEnabled { insert, slot } | Target::EffectParam { insert, slot, .. } if (insert, slot) == at);
     if let Some((insert, slot)) = s.controllers.linking.filter(|at| !own(*at) && s.project.can_link(&target)) {
         s.controllers.linking = None;
         // Its own command: an undo step, and at the renderer. What waited may be gone by now: then nothing is linked.
@@ -338,9 +354,12 @@ fn learn(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"waiting": c.learning.len(), "label": label}))
 }
 
-/// One parameter per controller and one controller per parameter: a new link replaces both.
 fn connect(s: &mut Session, link: ControllerLink) -> Result<usize> {
-    let links = &mut s.edit().controllers;
+    relink(&mut s.edit().controllers, link)
+}
+
+/// One parameter per controller and one controller per parameter: a new link replaces both.
+pub fn relink(links: &mut Vec<ControllerLink>, link: ControllerLink) -> Result<usize> {
     links.retain(|l| (l.channel, l.cc) != (link.channel, link.cc) && l.target != link.target);
     if links.len() >= MAX_LINKS {
         return Err(Error::BadParam(format!("a project holds at most {MAX_LINKS} controller links")));
@@ -366,18 +385,11 @@ fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn input(s: &mut Session, p: &Value) -> Result<Value> {
     let ((channel, cc), value) = (source(p)?, need(p, "value")? as f32);
-    let c = &mut s.controllers;
-    if !c.switches.midi_remote {
+    if !s.controllers.switches.midi_remote {
         return Ok(json!({"ignored": true}));
     }
-    if c.learned != Some((channel, cc))
-        && let Some(target) = c.learning.pop_front()
-    {
-        c.learned = Some((channel, cc));
-        // What waited may have left the project since: then nothing is linked.
-        if s.project.automation_scale(&target).is_some() {
-            connect(s, ControllerLink { channel, cc, target })?;
-        }
+    if let Some(link) = s.controllers.learn(&s.project, (channel, cc)) {
+        connect(s, link)?;
     }
     let Some(target) = s.project.controllers.iter().find(|l| (l.channel, l.cc) == (channel, cc)).map(|l| l.target.clone()) else {
         return Ok(json!({"linked": false}));
@@ -432,7 +444,7 @@ mod tests {
         assert_eq!(PluginKind::DrumSynth.params()[drum::DECAY].name, "Decay");
         run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "reverb"}));
         run(&mut s, "mixer.effect", json!({"insert": 1, "slot": 0, "enabled": false}));
-        assert_eq!(label(&s), Some("Tempo"), "switching an effect off is no tweak");
+        assert_eq!(label(&s), Some("Reverb on/off"), "an effect's switch is a parameter too");
         run(&mut s, "mixer.effect", json!({"insert": 1, "slot": 0, "mix": 0.5}));
         assert_eq!(label(&s), Some("Reverb mix"));
         run(&mut s, "mixer.effect", json!({"insert": 1, "slot": 0, "param": "wet", "value": 0.5}));

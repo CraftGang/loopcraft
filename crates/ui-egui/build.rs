@@ -22,8 +22,18 @@ const FAMILIES: &[&str] = &[
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
-    let wasm = craft_fonts_build::target_is_wasm();
-    let embedded = craft_fonts_build::Embed::documents(FAMILIES).filter(move |face| !wasm && face.style == "Regular").write("craft_fonts.rs");
+    if craft_fonts_build::target_is_wasm() {
+        // The web build embeds none (size budget), even when CRAFT_FONTS_REQUIRED=1 is set for desktop CI.
+        let Some(out_dir) = std::env::var_os("OUT_DIR") else {
+            println!("cargo::error=OUT_DIR is unset");
+            return;
+        };
+        if let Err(e) = std::fs::write(std::path::Path::new(&out_dir).join("craft_fonts.rs"), "&[]\n") {
+            println!("cargo::error=write craft_fonts.rs: {e}");
+        }
+        return;
+    }
+    let embedded = craft_fonts_build::Embed::documents(FAMILIES).filter(|face| face.style == "Regular").write("craft_fonts.rs");
     if let Err(e) = embedded {
         println!("cargo::error={e}");
     }

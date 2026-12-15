@@ -1,0 +1,8 @@
+asset:        loopcraft-nightly-macos-512.png
+title:        LoopCraft Nightly macOS runtime Dock icon, 512 px
+author:       LoopCraft contributors (derived from loopcraft-nightly.svg)
+source:       original work
+license:      MIT OR Apache-2.0
+license-file: assets/app-icon/LICENSE.txt
+added:        2026-12-02 by LoopCraft contributors
+notes:        512 px macOS runtime Dock icon on Apple's 824/1024 grid, rendered from assets/app-icon/loopcraft-nightly.svg.

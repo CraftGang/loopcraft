@@ -75,6 +75,7 @@ pub fn build(samples: &[Sample], preset_gens: &[(u16, i16)], copies: usize) -> V
 }
 
 /// A tiny SoundFont for testing: one sample, one preset with two regions.
+#[allow(dead_code)]
 pub fn tiny() -> Vec<u8> {
     let a = Sample {
         data: (0..100).map(|i| i * 300).collect(),
