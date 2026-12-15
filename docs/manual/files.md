@@ -95,9 +95,12 @@ the one that command opens.
 
 **File ▸ Export ▸ Zipped loop package…** writes one `.zip` with the project and every file its
 plugins play: samples, SoundFonts, the Slicer's and Granular's loops, Drum Pads kits and
-convolution impulse responses. A file that cannot be read when the package is written (moved or
-deleted, and not held in memory since it was loaded) is left out: the export still finishes, and the hint bar names each
-file it left out (`warnings` in the command's answer). **File ▸ Open zipped loop package…** unpacks the samples into a folder beside the zip (named
+convolution impulse responses. A sample whose file has gone since it was loaded (moved or
+deleted) is packed from the audio held in memory, as a WAV file. Any other file that cannot be read
+when the package is written is left out, and that includes a SoundFont, even one that still plays:
+its `.sf2` is needed. The export still finishes; the hint bar names what it left out on one line,
+which a long path or several files can cut short. `file.exportZip` run by a script or an agent
+lists every file left out in its answer's `warnings`. **File ▸ Open zipped loop package…** unpacks the samples into a folder beside the zip (named
 after it, ending `_unpacked`) and opens the project unsaved: save it where you want to keep it.
 
 **File ▸ Export ▸ Project data files…** copies the project's samples into a folder without zipping.
