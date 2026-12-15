@@ -197,12 +197,7 @@ fn busy() -> (Arc<Project>, Arc<SampleBank>) {
         vel: 0.4 + (pad % 4) as f32 * 0.2,
         pan: if pad % 2 == 0 { -0.3 } else { 0.3 },
         fine: (pad % 3) as f32 * 0.1,
-        cutoff: 0.0,
-        resonance: 0.0,
-        release: 0.0,
-        slide: false,
-        muted: false,
-        porta: false,
+        ..Note::default()
     });
     p.patterns[0].notes.insert(p.channels[at].id, notes.collect());
     (Arc::new(p), Arc::new(bank))
