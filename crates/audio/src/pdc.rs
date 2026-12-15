@@ -8,8 +8,8 @@
 //! delays to make up: of the notes played straight into a track, of every send, and of every
 //! route to the master. They are worked out and their memory made when a project is staged
 //! ([`Plan::of`], [`Pdc::new`], off the audio thread), and kept for as long as the delays stay the
-//! same; a block only passes its sound through them. The master's own delay ([`Pdc::total`]) is
-//! what an offline render cuts from its start, and what the metronome and a preview wait.
+//! same. An offline render cuts the selected output's delay ([`Pdc::output`]) from its start.
+//! The metronome and preview wait for the master's delay.
 //!
 //! shortcut: the delays are those of the stored project. An automation clip or a Peak Controller
 //! that switches a looking-ahead effect, or turns its look-ahead, moves that track against the

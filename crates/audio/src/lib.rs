@@ -2585,11 +2585,16 @@ impl Renderer {
         for (held, peak) in self.held.iter_mut().zip(&self.peaks) {
             *held = [held[0].max(peak[0]), held[1].max(peak[1])];
         }
+        // The last word on what reaches the output: inside full scale, and silence for what is no number.
+        let safe = |sample: &f32| if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
+        let mut write_output = |l: &[f32], r: &[f32]| {
+            for ((o, l), r) in out.as_chunks_mut::<2>().0.iter_mut().zip(l.iter()).zip(r.iter()) {
+                (o[0], o[1]) = (safe(l), safe(r));
+            }
+        };
         if self.output_insert != 0 {
             if let Some([l, r]) = bufs.get(self.output_insert) {
-                for ((frame, l), r) in out.as_chunks_mut::<2>().0.iter_mut().zip(l).zip(r) {
-                    *frame = [*l, *r];
-                }
+                write_output(l, r);
             } else {
                 out.fill(0.0);
             }
@@ -2624,11 +2629,7 @@ impl Renderer {
         }
         self.scope.clear();
         self.scope.extend(l.iter().zip(r.iter()).step_by((frames / SCOPE).max(1)).take(SCOPE).map(|(a, b)| (a + b) * 0.5));
-        // The last word on what reaches the output: inside full scale, and silence for what is no number.
-        let safe = |sample: &f32| if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
-        for ((o, l), r) in out.as_chunks_mut::<2>().0.iter_mut().zip(l.iter()).zip(r.iter()) {
-            (o[0], o[1]) = (safe(l), safe(r));
-        }
+        write_output(l, r);
         unstaged
     }
 }

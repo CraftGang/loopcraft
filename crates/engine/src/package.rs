@@ -1067,6 +1067,42 @@ mod tests {
     }
 
     #[test]
+    fn loop_stems_limit_the_click_and_keep_its_delayed_return() {
+        let dir = temp("loop-return");
+        let mut s = Session::default();
+        run(&mut s, "transport.tempo", json!({"bpm": 120}));
+        run(&mut s, "transport.loop", json!({"start": 0, "end": 48}));
+        s.add_sample("click", AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 64]] });
+        sampler(&mut s, "click", 0);
+        let channel = s.project.channels.len() - 1;
+        run(&mut s, "channel.set", json!({"channel": channel, "insert": 1, "volume": 1.0}));
+        Arc::make_mut(&mut s.project).mixer[1].volume = 4.0;
+        run(&mut s, "playlist.addClip", json!({"start": 0, "pattern": 0}));
+        run(&mut s, "mixer.send", json!({"insert": 1, "to": 2, "level": 0.25}));
+        run(&mut s, "mixer.set", json!({"insert": 2, "name": "Echo"}));
+        run(&mut s, "mixer.addEffect", json!({"insert": 2, "kind": "delay"}));
+        for (param, value) in [("time", 1.0), ("feedback", 0.0), ("wet", 1.0), ("ping_pong", 0.0)] {
+            run(&mut s, "mixer.effect", json!({"insert": 2, "slot": 0, "param": param, "value": value}));
+        }
+
+        let out = run(
+            &mut s,
+            "file.export",
+            json!({"path": dir, "split": "tracks", "include_master": false, "mode": "loop", "sample_rate": 8000, "bits": 32, "tail": 1}),
+        );
+        let files = out["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(read(files[0].as_str().unwrap()).peak(), 1.0);
+        let echo = read(dir.join("02 Echo.wav").to_str().unwrap());
+        assert!(echo.frames() > 4000 && echo.frames() <= 10000);
+        let left = &echo.channels[0];
+        assert!(left[2000..4000].iter().all(|s| *s == 0.0));
+        // The return receives the original post-fader signal, before the insert WAV is limited.
+        assert!(left[4000..].iter().any(|s| s.abs() > 0.25));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn bad_options_are_refused_and_write_nothing() {
         let (mut s, dir) = demo();
         let path = dir.join("bad").to_str().unwrap().to_string();
