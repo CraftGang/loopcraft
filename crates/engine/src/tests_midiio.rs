@@ -1156,6 +1156,38 @@ fn an_export_writes_what_is_written_or_what_is_heard() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_piano_roll_exports_its_own_score_alone() {
+    let dir = folder("channel");
+    let path = dir.join("melody.mid").to_str().unwrap().to_string();
+    let mut p = Project::default();
+    let synth = |name: &str| Channel { name: name.into(), plugin: Plugin::new(PluginKind::TripleOsc), ..Channel::default() };
+    let bass = p.add_channel(synth("Bass")).unwrap();
+    let melody = p.add_channel(synth("Melody")).unwrap();
+    let n = |start: u32, len: u32, key: u8, vel: u8| Note { start, len, key, vel: f32::from(vel) / 127.0, ..Note::default() };
+    p.patterns[0].notes.insert(p.channels[bass].id, vec![n(0, 96, 36, 120), n(96, 96, 43, 110)]);
+    // The melody waits a beat and a step before it starts.
+    p.patterns[0].notes.insert(p.channels[melody].id, vec![n(120, 48, 72, 90), n(168, 24, 74, 64), n(288, 96, 76, 127)]);
+    p.patterns.push(Pattern::default());
+    let mut s = Session::new(p);
+    s.channel = melody;
+    let source = s.project.patterns[0].clone();
+
+    let out = run(&mut s, "file.exportMidi", json!({"path": path, "what": "channel"}));
+    assert_eq!((&out["tracks"], &out["notes"]), (&json!(1), &json!(3)));
+    assert_eq!(s.project.patterns[0], source, "the source pattern is left as it was");
+    // Back into an empty pattern: the melody, rest and all, and nothing of the bass.
+    run(&mut s, "file.importMidi", json!({"path": path, "mode": "intoPattern", "pattern": 1, "channel": melody}));
+    assert_eq!(notes_of(&s, 1, melody), notes_of(&s, 0, melody));
+    assert_eq!(notes_of(&s, 1, melody)[0], (120, 48, 72, 90));
+    assert!(notes_of(&s, 1, bass).is_empty());
+
+    // Another channel by its index; one that is not there is an error.
+    assert_eq!(run(&mut s, "file.exportMidi", json!({"path": path, "what": "channel", "channel": bass}))["notes"], 2);
+    assert!(s.execute("file.exportMidi", &json!({"path": path, "what": "channel", "channel": 99})).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// What a file holds of the song, for every channel: (start, length, key, velocity) in order.
 fn song_notes(p: &Project) -> Vec<Vec<(u32, u32, u8, u8)>> {
     let lists = p.channels.iter().map(|ch| {

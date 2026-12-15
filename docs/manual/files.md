@@ -208,7 +208,9 @@ lies; muted clips and muted tracks give nothing.
 | Muted notes, slide notes | Never written, and counted |
 | A note's own pan and fine pitch | Dropped, and counted: in a MIDI file pan is a setting of the whole channel |
 
-By command (`file.exportMidi`) there are two more options. `expand: true` writes what is heard
+By command (`file.exportMidi`) there are three more options. `what: "channel"` writes the score of
+one piano roll: only the notes of one channel (the selected one, or `channel`) in the selected
+pattern, at their own times, so a leading rest stays a rest. `expand: true` writes what is heard
 instead of what is written: arpeggios, note echoes and layered channels played out, swing and the
 channel's time shift applied, the channel's transpose, length and velocity settings applied, and
 channels that are muted left out. (Cut groups, mono and the polyphony limit end sounds early; they

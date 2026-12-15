@@ -15,9 +15,9 @@
 //! counted in the answer's `dropped`, never passed over in silence.
 //!
 //! **Export** (`file.exportMidi`) writes the song (the playlist's pattern clips, as they play: a
-//! clip plays the notes that start inside it, once; muted clips and tracks are left out) or one
-//! pattern, a track per channel, with the tempo map of the tempo automation, the time signature
-//! and the markers. `expand` writes what is heard instead of what is written: arpeggios, echoes
+//! clip plays the notes that start inside it, once; muted clips and tracks are left out), one
+//! pattern, or one channel of a pattern (the score of a piano roll), a track per channel, with
+//! the tempo map of the tempo automation, the time signature and the markers. `expand` writes what is heard instead of what is written: arpeggios, echoes
 //! and layers played out, swing and the channel's time shift applied, silent channels left out.
 //! Cut groups, mono and polyphony limits end sounds, not notes, and are not written. Muted notes
 //! and slide notes are never written; a note's own pan and fine pitch are dropped (a pan would be
@@ -51,7 +51,7 @@ pub(crate) const IMPORT_PARAMS: &str = "path, mode? (appendChannels|newProject|i
      soundfont? (path of an .sf2: every channel plays its preset of the file's program), tick? (where it lands), track? (the playlist track of its clips), \
      intoPattern: channel?, pattern?, part? (one track or channel of the file; all of them merged when omitted). Answers channels, patterns, notes, bpm, dropped, warnings";
 
-pub(crate) const EXPORT_PARAMS: &str = "path, what? (song|pattern; `mode` says the same), split? (byChannel|single: one track for all), expand? (true writes what is heard: arpeggios, echoes, layers, swing)";
+pub(crate) const EXPORT_PARAMS: &str = "path, what? (song|pattern|channel; channel is the piano roll's score, one channel of the selected pattern; `mode` says the same), channel? (for channel: the selected one when omitted), split? (byChannel|single: one track for all), expand? (true writes what is heard: arpeggios, echoes, layers, swing)";
 
 pub const COMMANDS: &[Command] = &[
     no_history(cmd("file.midiInfo", "MIDI file summary", "", "", "path: answers summary, tracks, notes, seconds, bpm, signature, warnings", |_, p| {
@@ -1454,8 +1454,8 @@ fn tempo_map(project: &Project, song: bool) -> Vec<midi::Tempo> {
     map
 }
 
-/// The file of the song (or of pattern `pattern`): see the module documentation for what is in it.
-fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: bool, r: &mut Report) -> midi::Smf {
+/// The file of the song (or of pattern `pattern`, or of its channel `only`): see the module documentation for what is in it.
+fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, single: bool, expand: bool, r: &mut Report) -> midi::Smf {
     // (pattern, first tick taken, one past the last tick taken, shift into song time)
     let spans: Vec<(usize, u32, u32, i64)> = if song {
         let clips = project.clips.iter().filter(|c| plays(project, c));
@@ -1477,7 +1477,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: 
         let Some(pattern) = project.patterns.get(pattern) else { continue };
         for (id, written) in &pattern.notes {
             let Some((ch, live)) = project.channels.iter().enumerate().find(|(_, c)| c.id == *id) else { continue };
-            if expand && !project.channel_audible(ch) {
+            if only.is_some_and(|only| only != ch) || expand && !project.channel_audible(ch) {
                 continue;
             }
             let sounds = |n: &&Note| !n.muted && !n.slide;
@@ -1583,11 +1583,18 @@ fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: 
 pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
     let project = &s.project;
-    let song = match text(p, "what").or(text(p, "mode")) {
-        Some("song") => true,
-        Some("pattern") => false,
-        None => !project.clips.is_empty(),
-        Some(what) => return Err(Error::BadParam(format!("'{what}' is not song or pattern"))),
+    let (song, only) = match text(p, "what").or(text(p, "mode")) {
+        Some("song") => (true, None),
+        Some("pattern") => (false, None),
+        Some("channel") => {
+            let ch = index(p, "channel", s.channel)?;
+            if ch >= project.channels.len() {
+                return Err(missing("channel", ch));
+            }
+            (false, Some(ch))
+        }
+        None => (!project.clips.is_empty(), None),
+        Some(what) => return Err(Error::BadParam(format!("'{what}' is not song, pattern or channel"))),
     };
     let single = match text(p, "split") {
         None | Some("byChannel") => false,
@@ -1595,7 +1602,7 @@ pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
         Some(split) => return Err(Error::BadParam(format!("'split' is byChannel or single, not '{split}'"))),
     };
     let mut r = Report::default();
-    let smf = file_of(project, s.pattern, song, single, flag(p, "expand").unwrap_or(false), &mut r);
+    let smf = file_of(project, s.pattern, song, only, single, flag(p, "expand").unwrap_or(false), &mut r);
     if shares_midi_channels(project) {
         r.warn("more than fifteen melodic channels: some share a MIDI channel (each still has its own track)".into());
     }
