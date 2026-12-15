@@ -40,7 +40,8 @@ or shorter by as much, and no note gets shorter than one grid cell (<kbd>Alt</kb
 go on the grid line you began on, or press <kbd>Esc</kbd>, and nothing changes. The whole drag is one
 undo step.
 
-Click a key at the left to hear it.
+Click a key at the left to hear it. <kbd>Ctrl</kbd>+click a key to select every note of that pitch
+in the pattern, or <kbd>Ctrl</kbd>+drag along the keys to select every note in that range of pitches.
 
 ## Selection and clipboard
 

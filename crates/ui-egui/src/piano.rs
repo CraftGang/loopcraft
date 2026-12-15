@@ -1131,9 +1131,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         p.line_segment([pos2(step_x, ruler.top()), pos2(step_x, grid.bottom())], Stroke::new(2.0, t::RECORD()));
     }
 
-    // Keyboard: press to audition.
-    let key_resp = widgets::hit(app, ui, "piano.keys", keys, Sense::drag(), "Keyboard: press to hear a note");
-    let held_key = key_resp.interact_pointer_pos().filter(|_| key_resp.is_pointer_button_down_on()).map(|pos| ((channel, key_of(pos.y)), None));
+    // Keyboard: press to audition; Ctrl+click selects every note of a pitch, Ctrl+drag a range of pitches.
+    let hint = "Keyboard: press to hear a note. Ctrl+click selects every note of that pitch, Ctrl+drag every note in a range of pitches";
+    let key_resp = widgets::hit(app, ui, "piano.keys", keys, Sense::click_and_drag(), hint);
+    let key_pos = key_resp.interact_pointer_pos();
+    if ctrl && let Some(pos) = key_pos.filter(|_| key_resp.clicked() || key_resp.dragged()) {
+        let (a, b) = (key_of(origin.unwrap_or(pos).y), key_of(pos.y));
+        let pitches = a.min(b)..=a.max(b);
+        app.piano.selected = notes.iter().enumerate().filter(|(_, n)| pitches.contains(&n.key)).map(|(i, _)| i).collect();
+    }
+    let held_key = key_pos.filter(|_| !ctrl && key_resp.is_pointer_button_down_on()).map(|pos| ((channel, key_of(pos.y)), None));
 
     // Grid: what the pointer does depends on the tool; Ctrl+drag always selects.
     let hint = TOOLS.iter().find(|(t, ..)| *t == tool).map_or("", |(.., hint)| hint);
@@ -2465,5 +2472,44 @@ mod tests {
         let at = cell(&h, 144.0, 60);
         key_and_release(&mut h, Key::Delete, at);
         assert_eq!(notes(&h), [(384, 48, 67), (576, 48, 69)], "the notes left keep their lengths");
+    }
+
+    #[test]
+    fn the_keyboard_selects_notes_by_pitch_and_still_auditions() {
+        let mut h = harness();
+        // C, D and E in each of three bars.
+        for bar in 0..3 {
+            for (i, key) in [60, 62, 64].into_iter().enumerate() {
+                h.state_mut().exec("note.add", json!({"start": bar * 384 + i * 96, "key": key, "len": 48}));
+            }
+        }
+        h.run_steps(2);
+        let x = rect_of(&h, "piano.keys").center().x;
+        let [c, c_sharp, d, e] = [60, 61, 62, 64].map(|key| pos2(x, cell(&h, 0.0, key).y));
+        // Ctrl+click D: the three Ds.
+        click_at(&mut h, d, Modifiers::COMMAND);
+        assert_eq!(h.state().piano.selected, [1, 4, 7]);
+        assert_eq!(h.state().piano.previewing, None, "a Ctrl+click selects, it does not sound");
+        // Ctrl+drag from C up through D, Ctrl held all the way: the Cs and the Ds.
+        let ctrl = Modifiers::COMMAND;
+        h.event_modifiers(egui::Event::PointerMoved(c), ctrl);
+        h.event_modifiers(egui::Event::PointerButton { pos: c, button: PointerButton::Primary, pressed: true, modifiers: ctrl }, ctrl);
+        h.run_steps(2);
+        for to in [c_sharp, d] {
+            h.event_modifiers(egui::Event::PointerMoved(to), ctrl);
+            h.run_steps(2);
+        }
+        assert_eq!(h.state().piano.selected, [0, 1, 3, 4, 6, 7]);
+        release(&mut h, d, ctrl);
+        assert_eq!(h.state().piano.selected, [0, 1, 3, 4, 6, 7]);
+        // Moving the selection leaves every E where it was.
+        press(&mut h, Modifiers::SHIFT, Key::ArrowUp);
+        let keys: Vec<u8> = notes(&h).iter().map(|n| n.2).collect();
+        assert_eq!(keys, [61, 63, 64, 61, 63, 64, 61, 63, 64]);
+        // A plain press still sounds its pitch.
+        hold_through(&mut h, &[e], Modifiers::NONE);
+        assert_eq!(h.state().piano.previewing.map(|p| p.1), Some(64));
+        release(&mut h, e, Modifiers::NONE);
+        assert_eq!(h.state().piano.previewing, None);
     }
 }
