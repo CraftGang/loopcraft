@@ -557,6 +557,9 @@ fn mute_clips(s: &mut Session, p: &Value) -> Result<Value> {
 /// of that source alone. The clip keeps its place, trim and fades.
 fn make_unique(s: &mut Session, p: &Value) -> Result<Value> {
     let (i, clip) = clip_at(s, p)?;
+    if clip.audio.frozen != 0 {
+        return Err(Error::BadParam("unfreeze the track before making its clip unique".into()));
+    }
     if let ClipSource::Audio { channel } = clip.source {
         return unique_channel(s, i, clip.track, channel);
     }
@@ -1202,16 +1205,24 @@ mod tests {
 
     #[test]
     fn an_audio_clip_gets_its_own_channel_on_the_same_file() {
-        use loopcraft_project::{Channel, Plugin, PluginKind, sampler};
+        use loopcraft_audio::{PlayMode, render_offline, ticks_to_secs};
+        use loopcraft_audiofile::{WavFormat, encode_wav};
+        use loopcraft_dsp::AudioBuffer;
+        let dir = std::env::temp_dir().join(format!("loopcraft-unique-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("loop.wav");
+        let path = dir.join("song.loopproj");
+        let tone = (0..32000).map(|i| (i as f32 * 220.0 * std::f32::consts::TAU / 8000.0).sin() * 0.5).collect();
+        std::fs::write(&wav, encode_wav(&AudioBuffer { sample_rate: 8000, channels: vec![tone] }, WavFormat::Pcm16)).unwrap();
         let mut s = Session::default();
-        let looped = Channel { plugin: Plugin { sample: "loop.wav".into(), ..Plugin::new(PluginKind::Sampler) }, ..Channel::default() };
-        let ch = s.edit().add_channel(looped).unwrap();
+        run(&mut s, "file.importSample", json!({"path": wav}));
+        let ch = s.channel;
         let id = s.project.channels[ch].id;
         // The channel also plays a step: the copy must not play it a second time.
         run(&mut s, "channel.step", json!({"channel": ch, "step": 0}));
         run(&mut s, "playlist.addClip", json!({"audio": ch, "track": 0, "start": 0, "len": 384}));
         run(&mut s, "playlist.addClip", json!({"audio": ch, "track": 1, "start": 384, "len": 384}));
-        s.edit().clips[1].offset = 96;
+        run(&mut s, "playlist.setClip", json!({"clip": 1, "start": 480, "len": 288, "offset": 96}));
         run(&mut s, "playlist.clipProps", json!({"clip": 1, "fade_in": 24, "fade_out": 48}));
         let placed = s.project.clips[1].clone();
         let channels = s.project.channels.len();
@@ -1223,19 +1234,29 @@ mod tests {
         assert_eq!(s.project.clips[0].source, ClipSource::Audio { channel: id });
         assert_eq!(s.project.clips[1], Clip { source: ClipSource::Audio { channel: copy }, ..placed.clone() }, "start, trim and fades stay");
         assert!(s.project.patterns.iter().all(|p| !p.notes.contains_key(&copy)));
-        s.edit().channels[ch + 1].plugin.set(sampler::PITCH, 7.0);
+        run(&mut s, "channel.param", json!({"param": "pitch", "value": 12}));
 
         // Saved and opened again, only the copy is retuned, and both still play the same file.
-        let saved = serde_json::to_vec(&*s.project).unwrap();
+        run(&mut s, "file.saveAs", json!({"path": path}));
         let mut opened = Session::default();
-        opened.replace_project(serde_json::from_slice(&saved).unwrap(), None);
-        let of = |id: u32| opened.project.channels.iter().find(|c| c.id == id).unwrap();
-        assert_eq!((of(id).plugin.get(sampler::PITCH), of(copy).plugin.get(sampler::PITCH)), (Plugin::new(PluginKind::Sampler).get(sampler::PITCH), 7.0));
-        assert_eq!((of(id).plugin.sample.as_str(), of(copy).plugin.sample.as_str()), ("loop.wav", "loop.wav"));
-        assert_eq!(opened.project.clips[1], s.project.clips[1]);
+        assert_eq!(run(&mut opened, "file.open", json!({"path": path}))["warnings"], json!([]));
+        assert_eq!(opened.project.clips, s.project.clips);
+        for index in [ch, ch + 1] {
+            assert_eq!(std::path::Path::new(&opened.project.channels[index].plugin.sample), wav);
+        }
+        let rendered = render_offline(opened.project.clone(), opened.bank(), 8000, PlayMode::Song, 0.0);
+        for (clip, hz) in opened.project.clips.iter().zip([220.0, 440.0]) {
+            // Count rising zero crossings for a quarter second beyond the attack and fade-in.
+            let start = (ticks_to_secs(&opened.project, clip.start) * 8000.0) as usize + 2000;
+            let cycles = rendered.channels[0][start..start + 2000].windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+            let measured = cycles as f32 * 4.0;
+            assert!((measured - hz).abs() <= 4.0, "expected {hz} Hz, heard {measured} Hz");
+        }
 
+        run(&mut s, "edit.undo", json!({})); // tuning
         run(&mut s, "edit.undo", json!({}));
         assert_eq!((s.project.channels.len(), &s.project.clips[1]), (channels, &placed), "one undo step");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
