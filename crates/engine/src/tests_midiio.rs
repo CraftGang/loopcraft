@@ -1196,6 +1196,29 @@ fn a_piano_roll_exports_its_own_score_alone() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn deeply_nested_score_notes_use_another_track_when_the_midi_channels_run_out() {
+    let dir = folder("nested-score");
+    let path = dir.join("score.mid");
+    for (kind, depth) in [(PluginKind::TripleOsc, 16_u32), (PluginKind::DrumSynth, 2)] {
+        let mut s = Session::default();
+        let ch = s.edit().add_channel(Channel { plugin: Plugin::new(kind), ..Channel::default() }).unwrap();
+        let id = s.project.channels[ch].id;
+        let score = (0..depth).map(|i| Note { key: 36, start: 120 + i, len: 40 - 2 * i, vel: 1.0, ..Note::default() }).collect();
+        s.edit().patterns[0].notes.insert(id, score);
+        s.edit().patterns.push(Pattern::default());
+        s.channel = ch;
+        let out = run(&mut s, "file.exportMidi", json!({"what": "channel", "path": path}));
+        assert_eq!(out["tracks"], 2);
+        assert_eq!(out["warnings"], json!([]));
+        // A single-track request cannot represent this score. The file already saved still imports.
+        assert!(s.execute("file.exportMidi", &json!({"what": "channel", "path": path, "split": "single"})).is_err());
+        run(&mut s, "file.importMidi", json!({"mode": "intoPattern", "pattern": 1, "path": path}));
+        assert_eq!(notes_of(&s, 1, ch), notes_of(&s, 0, ch));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What a file holds of the song, for every channel: (start, length, key, velocity) in order.
 fn song_notes(p: &Project) -> Vec<Vec<(u32, u32, u8, u8)>> {
     let lists = p.channels.iter().map(|ch| {

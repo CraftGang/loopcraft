@@ -508,8 +508,12 @@ pub struct Renderer {
     fx: Vec<FxChain>,
     /// The delays that keep the mixer's paths together where an effect looks ahead ([`pdc`]).
     pdc: Pdc,
+    /// Selected mixer stem (zero is the master), or None for ordinary playback.
+    output_insert: Option<usize>,
     /// The project as automation and its Peak Controllers have it; `None` for a project without either.
     live: Option<Live>,
+    /// What automation sends installed plugins in the block being rendered ([`Live::sent`]).
+    sent: hosted::Sent,
     /// The scratch of a block: a buffer and a sidechain bus per insert, the routing order (in
     /// `waiting`, [`ROUTED`] marks an insert that is in the order) and what the playhead passes.
     mix: Scratch,
@@ -720,7 +724,9 @@ impl Renderer {
             chord: Vec::with_capacity(MAX_CHORD),
             fx: Vec::new(),
             pdc: Pdc::default(),
+            output_insert: None,
             live: None,
+            sent: hosted::Sent::default(),
             mix: Scratch::default(),
             peaks: Vec::new(),
             held: Vec::new(),
@@ -786,10 +792,10 @@ impl Renderer {
     }
 
     /// The frames by which the output is late: the delay of the effects that look ahead on the
-    /// longest way to the master, which every other way is held back to ([`pdc`]). An offline
+    /// longest way to the selected output, which every other way is held back to ([`pdc`]). An offline
     /// render cuts that much from its start.
     pub fn latency(&self) -> usize {
-        self.pdc.total
+        self.pdc.output.get(self.output_insert.unwrap_or(0)).copied().unwrap_or(0)
     }
 
     /// Follows the output device's rate. Sounding notes are dropped: their pitch is rate-bound. So
@@ -1011,7 +1017,7 @@ impl Renderer {
     /// Like the metronome it starts as late as the mix is ([`Renderer::latency`]), so that what
     /// is auditioned along with the song is heard along with it.
     pub fn preview(&mut self, audio: Option<Arc<AudioBuffer>>) -> Option<Arc<AudioBuffer>> {
-        let late = self.pdc.total as f64 / f64::from(self.sample_rate);
+        let late = self.latency() as f64 / f64::from(self.sample_rate);
         let waiting = |a: Arc<AudioBuffer>| (0.0 - late * f64::from(a.sample_rate), a);
         std::mem::replace(&mut self.preview, audio.map(waiting).map(|(at, a)| (a, at))).map(|(old, _)| old)
     }
@@ -1758,7 +1764,7 @@ impl Renderer {
             let metre = metre(at);
             let high = (at - f64::from(metre.tick)) % f64::from(metre.len) == 0.0;
             // As late as the mix is, so a click still falls on its beat.
-            self.clicks.push((self.pdc.total + frame + ((at - t0) / tps) as usize, 0.0, if high { 1760.0 } else { 880.0 }));
+            self.clicks.push((self.latency() + frame + ((at - t0) / tps) as usize, 0.0, if high { 1760.0 } else { 880.0 }));
             at += f64::from(metre.beat);
         }
     }
@@ -2002,8 +2008,20 @@ impl Renderer {
         // Its copy of the project is taken for the block, so that the rest can change while it is read.
         let (project, mut live) = (self.project.clone(), self.live.take());
         let song = (self.mode == PlayMode::Song).then_some(self.pos);
-        let automated = live.as_mut().is_some_and(|live| live.automate(&project, song, &self.fx));
+        let playing = self.playing;
+        let automated = live.as_mut().is_some_and(|live| {
+            live.playing = playing;
+            live.automate(&project, song, &self.fx)
+        });
+        // What it sends installed plugins is theirs for this block: each takes its share as it
+        // processes it ([`hosted::Sent`]).
+        if let Some(live) = live.as_mut() {
+            std::mem::swap(&mut self.sent, &mut live.sent);
+        }
         let unstaged = self.block(out, &project, live.as_ref().filter(|_| automated).map_or(&project, |live| &live.project));
+        if let Some(live) = live.as_mut() {
+            std::mem::swap(&mut self.sent, &mut live.sent);
+        }
         self.live = live;
         let allocations = unstaged + std::mem::take(&mut self.spare.made) + u32::from(self.held() != held);
         self.load.allocations = self.load.allocations.saturating_add(allocations);
@@ -2094,6 +2112,12 @@ impl Renderer {
             let shared = ch.plugin.hosted.as_deref().and_then(|h| self.hosts.get(h.uid));
             let played = match shared.map(|shared| shared.try_lock()) {
                 Some(Ok(mut plugin)) => {
+                    // (Only for the plugin they were meant for: not to one the channel named before
+                    // under the same uid, which plays on until the new one is loaded.)
+                    let sent = ch.plugin.hosted.as_deref().filter(|h| self.hosts.plays(h)).map_or(&[][..], |h| self.sent.of(h.uid));
+                    if !sent.is_empty() {
+                        plugin.automate(sent);
+                    }
                     let [l, r] = &mut self.hosted_out;
                     for side in [&mut *l, &mut *r] {
                         side.clear();
@@ -2503,12 +2527,12 @@ impl Renderer {
         }
 
         self.fx.resize_with(inserts, FxChain::default);
-        let (impulses, hosts, transports) = (&*self.impulses, &*self.hosts, &self.transports[..]);
+        let (impulses, hosts, sent, transports) = (&*self.impulses, &*self.hosts, &self.sent, &self.transports[..]);
         let mut unstaged = 0;
         let mut strip = |index: usize, buf: &mut [Vec<f32>; 2], key: &[Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
             let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
-            unstaged += u32::from(fx.process_at(&ins.effects, l, r, key, impulses, hosts, transports, self.sample_rate, tempo, song));
+            unstaged += u32::from(fx.process_at(&ins.effects, l, r, key, impulses, hosts, sent, transports, self.sample_rate, tempo, song));
             let (pl, pr) = pan_gains(ins.pan);
             let gain = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
             *peak = [0.0; 2];
@@ -2582,6 +2606,21 @@ impl Renderer {
         for (held, peak) in self.held.iter_mut().zip(&self.peaks) {
             *held = [held[0].max(peak[0]), held[1].max(peak[1])];
         }
+        // The last word on what reaches the output: inside full scale, and silence for what is no number.
+        let safe = |sample: &f32| if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
+        let mut write_output = |l: &[f32], r: &[f32]| {
+            for ((o, l), r) in out.as_chunks_mut::<2>().0.iter_mut().zip(l.iter()).zip(r.iter()) {
+                (o[0], o[1]) = (safe(l), safe(r));
+            }
+        };
+        if let Some(insert) = self.output_insert {
+            if let Some([l, r]) = bufs.get(insert) {
+                write_output(l, r);
+            } else {
+                out.fill(0.0);
+            }
+            return unstaged;
+        }
         let [l, r] = master;
         // The metronome goes straight to the output: it is never part of the mix or its meters.
         let dt = 1.0 / self.sample_rate;
@@ -2611,11 +2650,7 @@ impl Renderer {
         }
         self.scope.clear();
         self.scope.extend(l.iter().zip(r.iter()).step_by((frames / SCOPE).max(1)).take(SCOPE).map(|(a, b)| (a + b) * 0.5));
-        // The last word on what reaches the output: inside full scale, and silence for what is no number.
-        let safe = |sample: &f32| if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
-        for ((o, l), r) in out.as_chunks_mut::<2>().0.iter_mut().zip(l.iter()).zip(r.iter()) {
-            (o[0], o[1]) = (safe(l), safe(r));
-        }
+        write_output(l, r);
         unstaged
     }
 }

@@ -11,7 +11,7 @@ use crate::theme as t;
 use crate::widgets;
 use crate::{FileDialog, LoopcraftApp};
 
-const SIZE: egui::Vec2 = vec2(500.0, 406.0);
+const SIZE: egui::Vec2 = vec2(500.0, 436.0);
 const PAD: f32 = 12.0;
 const ROW: f32 = 30.0;
 const LABEL_W: f32 = 112.0;
@@ -37,7 +37,7 @@ pub fn open(app: &mut LoopcraftApp, id: &str) -> bool {
 }
 
 fn window_id() -> egui::Id {
-    egui::Id::new("export")
+    egui::Id::unique("export")
 }
 
 pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
@@ -54,6 +54,9 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
 fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
     let Some(path) = pick_path(app, options.format, options.split) else { return false };
     let mut params = json!(options);
+    if options.format == Format::Midi {
+        params["split"] = json!(Split::Single);
+    }
     params["path"] = json!(path);
     // (A MIDI file is written at once: there is nothing to render.)
     params["background"] = json!(true);
@@ -208,8 +211,19 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
     rows.pick(app, ui, "mode", "Range", &mut o.mode, ranges, "The whole playlist, the selected pattern or the loop region");
 
     let u = when(audio);
-    let splits = [(Split::Single, "single", "One file"), (Split::Tracks, "tracks", "Mixer tracks"), (Split::Channels, "channels", "Channels")];
-    rows.pick(app, u, "split", "Files", &mut o.split, &splits, "The mix in one file, or a folder with a file per mixer track or channel");
+    // A pattern has no playlist tracks to split.
+    let song = o.mode != Range::Pattern;
+    if !song && o.split == Split::Lanes {
+        o.split = Split::Single;
+    }
+    let splits = [
+        (Split::Single, "single", "One file"),
+        (Split::Tracks, "tracks", "Mixer tracks"),
+        (Split::Channels, "channels", "Channels"),
+        (Split::Lanes, "lanes", "Playlist tracks"),
+    ];
+    let splits = splits.get(..if song { 4 } else { 3 }).unwrap_or_default();
+    rows.pick(app, u, "split", "Files", &mut o.split, splits, "The mix in one file, or a folder with a file per mixer track, channel or playlist track");
     let rates = [(44100, "44100", "44.1 kHz"), (48000, "48000", "48 kHz"), (88200, "88200", "88.2 kHz"), (96000, "96000", "96 kHz")];
     let rates = rates.get(..if mp3 { 2 } else { 4 }).unwrap_or_default();
     rows.pick(app, u, "rate", "Sample rate", &mut o.sample_rate, rates, "44.1 kHz is the standard for music, 48 kHz for video");
@@ -236,7 +250,22 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
     rows.pick(app, when(audio && o.tail_mode != Tail::Cut), "tailSecs", "Longest tail", &mut o.tail, &lengths, "The tail ends at silence, or after this long");
     let peaks = [(None, "off", "Off"), (Some(0.0), "0", "0 dB"), (Some(-0.3), "0.3", "-0.3 dB"), (Some(-1.0), "1", "-1 dB"), (Some(-3.0), "3", "-3 dB")];
     rows.pick(app, u, "normalize", "Normalise", &mut o.normalize, &peaks, "Brings the loudest peak of each file to this level");
-    rows.toggle(app, u, "masterFx", "Master effects", &mut o.master_fx, "Off exports without the effects on the master track");
+    rows.toggle(
+        app,
+        when(audio && o.split == Split::Tracks),
+        "includeMaster",
+        "Include master",
+        &mut o.include_master,
+        "Write the full mix alongside the mixer tracks",
+    );
+    rows.toggle(
+        app,
+        when(audio && (o.split != Split::Tracks || o.include_master)),
+        "masterFx",
+        "Master effects",
+        &mut o.master_fx,
+        "Off exports without the effects on the master track",
+    );
 
     let estimate = estimate(app, o);
     let line = Rect::from_min_max(pos2(inner.left() + 2.0, panel.bottom() + 4.0), pos2(inner.right(), panel.bottom() + 28.0));
@@ -332,7 +361,7 @@ mod tests {
         ] {
             *answer.borrow_mut() = Some(dir.join(name).to_str().unwrap().to_string());
             let options = if format == Format::Mp3 { mp3 } else { options };
-            let single = RenderOptions { format, split: if format == Format::Midi { Split::Channels } else { Split::Single }, ..options };
+            let single = RenderOptions { format, split: if format == Format::Midi { Split::Lanes } else { Split::Single }, ..options };
             assert!(exported(&mut app, &single) && asked.borrow().last() == Some(&dialog) && dir.join(name).is_file(), "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();

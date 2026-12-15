@@ -179,7 +179,8 @@ A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.
 |---|---|---|
 | Format | WAV, FLAC, MP3, MIDI | WAV and FLAC hold the sound exactly; MP3 is a small copy; MIDI holds the notes |
 | Range | Full song, Pattern, Loop region | The loop region must be set in the playlist first |
-| Files | One file, Mixer tracks, Channels | With tracks or channels you choose a folder and get one numbered file each: `01 Kick.wav`, `02 Clap.wav`… |
+| Files | One file, Mixer tracks, Channels, Playlist tracks | Split exports write numbered files in a folder. Mixer tracks contain each audible insert after its effects, pan and fader, including returns fed by sends. Channels render one channel at a time. Playlist tracks (song or loop) render each track’s clips from the start of the range, with automation from every lane |
+| Include master | on, off | With Mixer tracks, also write the full mix (normally `00 Master.wav`). Master effects applies to that file alone in this mode |
 | Sample rate | 44.1, 48, 88.2, 96 kHz | MP3: 44.1 or 48 kHz |
 | Bit depth | 16 bit, 24 bit, 32 bit float | FLAC: 16 or 24. MP3 shows **Bitrate** instead: 128, 160, 192, 256 or 320 kbit/s |
 | Dither | on, off | A trace of noise that hides the rounding to 16 bits |
@@ -209,6 +210,8 @@ lies; muted clips and muted tracks give nothing.
 | A note's own pan and fine pitch | Dropped, and counted: in a MIDI file pan is a setting of the whole channel |
 
 In the piano roll, choose **Tools → Export score as MIDI…** to save the displayed channel’s notes.
+Nested notes of the same pitch use extra MIDI channels as needed to keep their lengths. If the
+channels run out, the score uses another track. Drum notes stay on MIDI channel 10.
 
 By command (`file.exportMidi`) there are three more options. `what: "channel"` writes the score of
 one piano roll: only the notes of one channel (the selected one, or `channel`) in the selected

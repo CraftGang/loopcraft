@@ -1141,7 +1141,7 @@ fn place(project: &mut Project, (parts, feeds): (Vec<Part>, &Feeds), file: &Sour
                 project.apply_automation(&target, *first);
             }
             // (Thinning that left out changes is said, even where what is kept holds still.)
-            let name = describe_target(project, &target).map_or_else(|_| String::new(), |(name, _)| name);
+            let name = describe_target(project, &loopcraft_audio::Hosts::default(), &target).map_or_else(|_| String::new(), |(name, _)| name);
             said(&name, had, r);
             if levels.len() > 1 {
                 curves.push((name, target, levels));
@@ -1580,6 +1580,54 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
     }
 }
 
+/// A note-off ends the oldest note of its key on its MIDI channel. For a written score,
+/// give notes that end out of start order another channel with the same instrument settings.
+/// Drums stay on channel ten. When the channels run out, format 1 can use another track.
+fn separate_score_notes(smf: &mut midi::Smf) -> Result<()> {
+    let [score] = smf.tracks.as_mut_slice() else { return Ok(()) };
+    let Some(first) = score.notes.first() else { return Ok(()) };
+    let primary = first.channel;
+    let mut channels = vec![primary];
+    if primary != midi::DRUMS {
+        channels.extend((0..16).filter(|&ch| ch != primary && ch != midi::DRUMS));
+    }
+
+    // For each key, the last end on each voice, in descending order. Reuse the first
+    // voice whose note-off can precede this one's, even if both notes are still sounding.
+    let mut ends: [Vec<u32>; 128] = std::array::from_fn(|_| Vec::new());
+    let mut tracks = Vec::new();
+    let mut voices = 0;
+    for mut note in std::mem::take(&mut score.notes) {
+        let end = note.start.saturating_add(note.len);
+        let last = &mut ends[usize::from(note.key & 127)];
+        let voice = last.partition_point(|&previous| previous > end);
+        if let Some(previous) = last.get_mut(voice) {
+            *previous = end;
+        } else {
+            last.push(end);
+        }
+        let track = voice / channels.len();
+        if track == tracks.len() {
+            if track > 0 && smf.format == 0 {
+                return Err(Error::BadParam("nested notes of one pitch need more MIDI channels than a single track allows; use split byChannel".into()));
+            }
+            if track >= MAX_PARTS {
+                return Err(Error::BadParam("too many nested notes of one pitch to round-trip this score".into()));
+            }
+            tracks.push(midi::Track { name: score.name.clone(), ..midi::Track::default() });
+        }
+        note.channel = channels[voice % channels.len()];
+        let output = &mut tracks[track];
+        if voice == voices {
+            output.changes.extend(score.changes.iter().cloned().map(|c| midi::Change { channel: note.channel, ..c }));
+            voices += 1;
+        }
+        output.notes.push(note);
+    }
+    smf.tracks = tracks;
+    Ok(())
+}
+
 pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
     let project = &s.project;
@@ -1602,10 +1650,14 @@ pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
         Some(split) => return Err(Error::BadParam(format!("'split' is byChannel or single, not '{split}'"))),
     };
     let mut r = Report::default();
-    let smf = file_of(project, s.pattern, song, only, single, flag(p, "expand").unwrap_or(false), &mut r);
+    let expand = flag(p, "expand").unwrap_or(false);
+    let mut smf = file_of(project, s.pattern, song, only, single, expand, &mut r);
     let mut used = BTreeSet::new();
     if smf.tracks.iter().filter_map(|t| t.notes.first()).any(|n| n.channel != midi::DRUMS && !used.insert(n.channel)) {
         r.warn("some exported instruments share a melodic MIDI channel".into());
+    }
+    if only.is_some() && !expand {
+        separate_score_notes(&mut smf)?;
     }
     let notes: usize = smf.tracks.iter().map(|t| t.notes.len()).sum();
     let bytes = midi::try_write(&smf).map_err(|e| Error::Io(format!("{path}: MIDI encoding failed: {e}")))?;

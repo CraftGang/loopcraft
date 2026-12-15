@@ -537,13 +537,16 @@ fn dialog_item(item: &mut impl FnMut(&mut Ui, &str, &str) -> bool, ui: &mut Ui, 
 /// ones work on `grid`; `scale` is the highlighted scale, as its root and name.
 fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
     let mut pick = None;
+    let can_export = app.picker.is_some();
     let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.menu", id, label, true);
+    if can_export {
+        if item(ui, "exportMidi", "Export score as MIDI…") {
+            pick = Some(Pick::ExportMidi);
+        }
+        ui.separator();
+    }
     // The submenus' own entries, registered once the items have let go of the app.
     let mut subs: Vec<(&str, &str, Response)> = Vec::new();
-    if item(ui, "exportMidi", "Export score as MIDI…") {
-        pick = Some(Pick::ExportMidi);
-    }
-    ui.separator();
     let on_grid = json!({"grid": grid});
     for (id, label, command, params) in [
         ("quantize", "Quantize (Ctrl+Q)", "note.quantize", on_grid.clone()),
@@ -1065,7 +1068,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
         // A note of a kit goes by its pad's name, to the eye and to a screen reader.
         let name = || crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
-        focus::item(app, ui, egui::Id::new(("piano.note", i)), nr.intersect(grid), || {
+        focus::item(app, ui, egui::Id::unique(("piano.note", i)), nr.intersect(grid), || {
             let porta = if n.porta { ", portamento" } else { "" };
             (format!("{}, {}{porta}", name(), focus::place(n.start, n.len, project.bar_ticks())), app.piano.selected.contains(&i))
         });
@@ -1917,6 +1920,15 @@ mod tests {
     }
 
     #[test]
+    fn score_export_is_hidden_without_a_file_picker() {
+        let mut h = harness();
+        click(&mut h, "piano.tools");
+        let visible = |id: &str| h.state().widgets.iter().any(|w| w.0 == id);
+        assert!(visible("piano.menu.quantize"));
+        assert!(!visible("piano.menu.exportMidi"));
+    }
+
+    #[test]
     fn the_tools_menu_exports_the_displayed_score_with_its_leading_rest() {
         let mut h = harness();
         let app = h.state_mut();
@@ -1924,7 +1936,7 @@ mod tests {
         let pattern = app.session.pattern;
         app.session.execute("channel.add", &json!({"kind": "triple-osc", "name": "Melody"})).unwrap();
         let melody = app.session.channel;
-        for (start, len, key, vel) in [(120, 48, 72, 90_u8), (240, 24, 76, 64)] {
+        for (start, len, key, vel) in [(120, 96, 72, 90_u8), (144, 24, 72, 80), (240, 24, 76, 64)] {
             app.exec("note.add", json!({"start": start, "len": len, "key": key, "vel": f32::from(vel) / 127.0})).unwrap();
         }
         app.session.execute("channel.add", &json!({"kind": "pluck", "name": "Bass"})).unwrap();
@@ -1939,6 +1951,7 @@ mod tests {
         h.run_steps(2);
         click(&mut h, "piano.channel");
         click(&mut h, &format!("piano.channel.{melody}"));
+        h.state_mut().piano.selected = vec![1];
         click(&mut h, "piano.tools");
         click(&mut h, "piano.menu.exportMidi");
 
@@ -2504,7 +2517,7 @@ mod tests {
         let also = [json!({"start": 384, "key": 67, "len": 48}), json!({"start": 576, "key": 69, "len": 48})];
         resizing_two(&mut h, &also);
         // With the keyboard on the grid, its keys come before the release in the frame.
-        h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("piano.grid")));
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("piano.grid")));
         h.run_steps(1);
         let at = cell(&h, 144.0, 60);
         key_and_release(&mut h, Key::Delete, at);

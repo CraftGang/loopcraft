@@ -254,7 +254,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     let rows = tool.fields.iter().filter(|field| !matches!(field.2, Input::Fixed)).count();
     let size = vec2(WIDTH, rows as f32 * ROW + FOOT + 34.0);
     // Each tool's window has its own size, which egui remembers by the id.
-    let (id, mut done) = (egui::Id::new(("piano.dialog", tool.id)), None);
+    let (id, mut done) = (egui::Id::unique(("piano.dialog", tool.id)), None);
     let open = widgets::window(app, ctx, id, tool.label, workspace.center() - size / 2.0, workspace, frame, |app, ui| {
         let area = pickers::well(ui, size);
         done = body(app, ui, area, tool, &mut params);
