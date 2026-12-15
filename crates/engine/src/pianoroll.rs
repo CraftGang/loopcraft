@@ -292,8 +292,13 @@ pub(crate) fn append_notes(notes: &mut Vec<Note>, incoming: Vec<Note>) {
     }
 }
 
+/// Expand movement and selection targets while Enable groups is on.
+pub fn grouped(notes: &[Note], indexes: Vec<usize>) -> Vec<usize> {
+    if crate::workspace::groups_on() { group_members(notes, indexes) } else { indexes }
+}
+
 /// Include the other members of every group touched in this channel and pattern.
-pub fn grouped(notes: &[Note], mut indexes: Vec<usize>) -> Vec<usize> {
+fn group_members(notes: &[Note], mut indexes: Vec<usize>) -> Vec<usize> {
     let groups: BTreeSet<_> = indexes.iter().filter_map(|&i| notes.get(i)).map(|n| n.group).filter(|&g| g != 0).collect();
     if !groups.is_empty() {
         indexes.extend(notes.iter().enumerate().filter(|(_, n)| groups.contains(&n.group)).map(|(i, _)| i));
@@ -308,7 +313,7 @@ fn regroup(s: &mut Session, p: &Value, group: bool) -> Result<Value> {
         return Err(bad("Select notes first".into()));
     }
     let (notes, indexes) = picked(s, p)?;
-    let indexes = grouped(notes, indexes);
+    let indexes = group_members(notes, indexes);
     if indexes.is_empty() || group && indexes.len() < 2 {
         return Err(bad("Select a group or at least two notes".into()));
     }
@@ -1135,6 +1140,20 @@ mod tests {
     /// The stored notes of the selected channel.
     fn stored(s: &Session) -> &[Note] {
         &s.project.patterns[s.pattern].notes[&s.project.channels[s.channel].id]
+    }
+
+    #[test]
+    fn disabled_groups_move_by_member_and_can_still_be_regrouped() {
+        let mut s = session(&[(0, 24, 60), (0, 24, 64), (0, 24, 67)]);
+        run(&mut s, "options.groups", json!({"on": false}));
+        run(&mut s, "note.group", json!({"indexes": [0, 1]}));
+        run(&mut s, "note.group", json!({"indexes": [1, 2]}));
+        run(&mut s, "note.transpose", json!({"indexes": [1], "semitones": 1}));
+        run(&mut s, "pianoRoll.moveRight", json!({"start": 0, "key": 65, "grid": 96}));
+        assert_eq!(notes(&s), [(0, 24, 60), (96, 24, 65), (0, 24, 67)]);
+        assert_eq!(group_members(stored(&s), vec![2]), [0, 1, 2]);
+        run(&mut s, "note.ungroup", json!({"indexes": [1]}));
+        assert!(stored(&s).iter().all(|n| n.group == 0));
     }
 
     #[test]

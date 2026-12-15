@@ -14,6 +14,7 @@
 
 use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, grouped, in_scale, nearest_in_scale, stamped};
+use loopcraft_engine::workspace::groups_on;
 use loopcraft_engine::{Held, gridkeys, prefs};
 use loopcraft_project::{MAX_TICK, Note, Project, STEP};
 use serde_json::{Value, json};
@@ -1358,7 +1359,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             (_, Some((i, n))) => {
                 // Shift-click can deselect a group, but dragging it still takes every member.
-                let toggle = shift && !(resp.drag_started() && n.group != 0 && app.piano.selected.contains(&i));
+                let toggle = shift && !(resp.drag_started() && n.group != 0 && groups_on() && app.piano.selected.contains(&i));
                 app.piano.selected = app.piano.pressed(notes, i, toggle);
                 if resp.drag_started() {
                     app.piano.drag = Some(if on_end(origin, n) {
@@ -1691,7 +1692,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         Some(Pick::Move(by)) => {
             let targets = app.note_targets().unwrap_or_else(|| (0..notes.len()).collect());
             let indexes = grouped(notes, targets);
-            let by = if indexes.iter().any(|&i| notes.get(i).is_some_and(|n| n.group != 0)) { move_delta(notes, &indexes, by, 0).0 } else { by };
+            let by = if groups_on() && indexes.iter().any(|&i| notes.get(i).is_some_and(|n| n.group != 0)) { move_delta(notes, &indexes, by, 0).0 } else { by };
             app.exec("note.edit", json!({"channel": channel, "indexes": indexes, "dstart": by}));
         }
         Some(Pick::Run(command, params)) => {
@@ -2062,6 +2063,23 @@ mod tests {
         h.ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("piano.grid")));
         press(&mut h, Modifiers::SHIFT, Key::ArrowRight);
         assert_eq!(notes(&h), [(120, 48, 61), (120, 48, 65), (120, 48, 68), (240, 48, 72)]);
+    }
+
+    #[test]
+    fn enable_groups_toggles_dragging_without_losing_membership() {
+        let mut h = harness();
+        for (start, key) in [(0, 60), (0, 64), (0, 67), (240, 72)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 48}));
+        }
+        h.state_mut().exec("note.group", json!({"indexes": [0, 1, 2]}));
+        h.state_mut().exec("options.groups", json!({"on": false}));
+        h.run_steps(2);
+        let (first, second, third) = (cell(&h, 20.0, 64), cell(&h, 116.0, 64), cell(&h, 212.0, 64));
+        drag(&mut h, first, second);
+        assert_eq!(notes(&h), [(0, 48, 60), (96, 48, 64), (0, 48, 67), (240, 48, 72)]);
+        h.state_mut().exec("options.groups", json!({"on": true}));
+        drag(&mut h, second, third);
+        assert_eq!(notes(&h), [(96, 48, 60), (192, 48, 64), (96, 48, 67), (240, 48, 72)]);
     }
 
     #[test]
