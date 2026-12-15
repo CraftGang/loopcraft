@@ -324,3 +324,31 @@ fn a_folded_groups_tracks_stay_hidden_above_the_header_row_of_the_group_after_it
     let (first, second) = (rig.rect("playlist.group1.name"), rig.rect("playlist.group2.name"));
     assert!((second.top() - first.bottom()).abs() < 4.0, "{first:?} {second:?}");
 }
+
+#[test]
+fn a_folded_groups_clips_are_out_of_reach_of_the_selection_and_of_what_is_put_down() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    rig.run("channel.step", json!({"channel": 0, "step": 0}));
+    rig.run("playlist.addClip", json!({"track": 1, "start": 0}));
+    rig.run("playlist.groupTracks", json!({"from": 1, "to": 2}));
+    rig.frames(2);
+    // A selected clip leaves the selection as its group folds, so Delete cannot reach it.
+    rig.h.state_mut().playlist.selected = vec![0];
+    rig.run("playlist.trackGroup", json!({"group": 1, "folded": true}));
+    rig.frames(2);
+    assert!(rig.app().playlist.selected.is_empty());
+    // A click on the folded group's overview puts nothing down, on it or on a track beside it; one
+    // on a lane in sight does.
+    let (grid, header, lane) = (rig.rect("playlist.grid"), rig.rect("playlist.group1.name"), rig.rect("playlist.track3.name"));
+    let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| c.track).collect::<Vec<_>>();
+    rig.click_at(pos2(grid.left() + 200.0, header.center().y), json!({}));
+    assert_eq!(clips(&rig), [1]);
+    rig.click_at(pos2(grid.left() + 200.0, lane.center().y), json!({}));
+    assert_eq!(clips(&rig), [1, 3]);
+    // Ctrl+A over the grid selects only the clips in sight.
+    rig.h.event(egui::Event::PointerMoved(pos2(grid.left() + 400.0, lane.center().y)));
+    rig.frames(2);
+    rig.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    rig.frames(2);
+    assert_eq!(rig.app().playlist.selected, [1]);
+}

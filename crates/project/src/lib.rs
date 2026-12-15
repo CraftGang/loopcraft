@@ -656,11 +656,15 @@ pub struct Track {
     /// ([`settle_groups`]).
     #[serde(skip_serializing_if = "is_zero")]
     pub group: u32,
+    /// Soloed (`playlist.soloTrack`): it sounds though its group is muted, and the group keeps its
+    /// mute for when the solo ends.
+    #[serde(skip_serializing_if = "is_false")]
+    pub soloed: bool,
 }
 
 impl Default for Track {
     fn default() -> Self {
-        Track { name: String::new(), color: [86, 98, 108], muted: false, locked: false, height: TRACK_H, insert: None, group: 0 }
+        Track { name: String::new(), color: [86, 98, 108], muted: false, locked: false, height: TRACK_H, insert: None, group: 0, soloed: false }
     }
 }
 
@@ -1031,10 +1035,11 @@ impl Project {
         self.track_groups.iter().find(|g| g.id == id && id != 0)
     }
 
-    /// Track `track` sounds: neither it nor its group is muted. A track the project does not have
-    /// mutes nothing (a clip on it plays).
+    /// Track `track` sounds: it is not muted, and its group is not muted unless the track is
+    /// soloed. A track the project does not have mutes nothing (a clip on it plays).
     pub fn track_audible(&self, track: usize) -> bool {
-        !self.tracks.get(track).is_some_and(|t| t.muted) && !self.group_of(track).is_some_and(|g| g.muted)
+        let soloed = self.tracks.get(track).is_some_and(|t| t.soloed);
+        !self.tracks.get(track).is_some_and(|t| t.muted) && (soloed || !self.group_of(track).is_some_and(|g| g.muted))
     }
 
     /// Makes arrangement `i` the current one: the playlist leaves what it holds with the one it

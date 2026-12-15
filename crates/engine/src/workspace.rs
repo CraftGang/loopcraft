@@ -394,7 +394,10 @@ pub fn grouped(project: &Project, mut clips: Vec<usize>) -> Vec<usize> {
     if groups.is_empty() || !groups_on() {
         return clips;
     }
-    clips.extend(project.clips.iter().enumerate().filter(|(_, c)| groups.contains(&c.group)).map(|(i, _)| i));
+    // (A member on the track of a folded track group is out of sight, and of reach: it is taken
+    // only when named itself.)
+    let folded = |c: &Clip| project.group_of(c.track).is_some_and(|g| g.folded);
+    clips.extend(project.clips.iter().enumerate().filter(|(_, c)| groups.contains(&c.group) && !folded(c)).map(|(i, _)| i));
     clips.sort_unstable();
     clips.dedup();
     clips
@@ -531,6 +534,15 @@ pub(crate) mod tests {
         run(&mut s, "playlist.muteClips", json!({"clips": [1]}));
         assert_eq!(s.project.clips.iter().map(|c| c.muted).collect::<Vec<_>>(), [true, true, false, false]);
         assert_eq!(grouped(&s.project, vec![1, 3]), [0, 1, 3]);
+        // A member on the track of a folded track group is out of reach, unless named itself.
+        s.edit().clips[0].track = 1;
+        run(&mut s, "playlist.groupTracks", json!({"from": 1, "to": 1}));
+        run(&mut s, "playlist.trackGroup", json!({"group": 1, "folded": true}));
+        assert_eq!((grouped(&s.project, vec![1]), grouped(&s.project, vec![0])), (vec![1], vec![0, 1]));
+        assert_eq!(run(&mut s, "playlist.removeClips", json!({"clips": [1]}))["removed"], 1);
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "playlist.ungroupTracks", json!({"group": 1}));
+        s.edit().clips[0].track = 0;
 
         // Disabled, the groups stay but each clip is its own again.
         assert_eq!((checked("options.groups"), checked("file.save")), (Some(true), None));

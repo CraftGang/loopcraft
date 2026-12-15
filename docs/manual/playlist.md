@@ -187,9 +187,14 @@ group**, from the group's last track, makes it one longer.
 The header row sits above the group's first track:
 
 - The arrow at its left folds the group: its tracks go out of sight, and the row shows where their
-  clips lie. Their clips go on playing. The arrow again unfolds it.
+  clips lie. Their clips go on playing, out of reach of edits: they drop out of the selection,
+  **Ctrl+A** and the keyboard cursor pass them by, nothing is placed on the row, and the members
+  of a clip group on folded tracks stay where they are when the rest is moved or deleted. The
+  arrow again unfolds it.
 - The light at its right mutes every track of the group, whatever each is set to itself; again
-  brings them back. A muted group is left out of an export as a muted track is.
+  brings them back. A muted group is left out of an export and the MIDI output as a muted track
+  is. **Solo** on one of its tracks lets that track be heard; the group is muted again when the
+  solo ends.
 - Double-click its name to rename it. Right-click it for **Rename…**, **Color…** and **Ungroup**,
   which leaves the tracks where they are.
 

@@ -657,19 +657,15 @@ fn make_unique(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"pattern": pattern}))
 }
 
-/// Mutes every track but this one, and unmutes the group it is in; when that is already so,
-/// unmutes them all.
+/// Mutes every track but this one, which sounds even in a muted group; when that is already so,
+/// unmutes them all and ends the solo. Group mutes are left as they are: one comes back with the
+/// solo's end.
 fn solo_track(s: &mut Session, p: &Value) -> Result<Value> {
     let i = track_at(s, p)?;
-    let solo = !(s.project.tracks.iter().enumerate().all(|(j, t)| t.muted == (j != i)) && s.project.track_audible(i));
-    let group = s.project.tracks.get(i).map_or(0, |t| t.group);
-    let project = s.edit();
-    for (j, track) in project.tracks.iter_mut().enumerate() {
+    let solo = !s.project.tracks.iter().enumerate().all(|(j, t)| t.muted == (j != i) && t.soloed == (j == i));
+    for (j, track) in s.edit().tracks.iter_mut().enumerate() {
         track.muted = solo && j != i;
-    }
-    // (A muted group would silence the soloed track; the group's other tracks are muted themselves.)
-    if solo {
-        project.track_groups.iter_mut().filter(|g| g.id == group && group != 0).for_each(|g| g.muted = false);
+        track.soloed = solo && j == i;
     }
     Ok(json!({"solo": solo}))
 }
@@ -1532,8 +1528,10 @@ mod tests {
         assert_eq!(run(&mut s, "playlist.soloTrack", json!({"track": 2}))["solo"], true);
         let audible = |s: &Session| (0..s.project.tracks.len()).filter(|t| s.project.track_audible(*t)).collect::<Vec<_>>();
         assert_eq!(audible(&s), [2]);
+        assert!(s.project.track_groups[0].muted, "the group keeps its mute through the solo");
         assert_eq!(run(&mut s, "playlist.soloTrack", json!({"track": 2}))["solo"], false, "again brings the others back");
-        assert_eq!(audible(&s).len(), s.project.tracks.len());
+        let outside: Vec<usize> = (0..s.project.tracks.len()).filter(|t| ![1, 2].contains(t)).collect();
+        assert_eq!(audible(&s), outside, "and the group is muted again");
     }
 
     #[test]

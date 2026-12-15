@@ -772,6 +772,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The top of each track, then the foot of the last. A group's header row sits above its first
     // track, and the tracks of a folded group take no height.
     let tops = rows(&project);
+    // A clip on a folded track is out of reach: it leaves the selection as its group folds.
+    let reach = |i: &usize| project.clips.get(*i).is_some_and(|c| !project.group_of(c.track).is_some_and(|g| g.folded));
+    app.playlist.selected.retain(reach);
     let rows_h = tops.last().copied().unwrap_or(0.0);
     let max_scroll_y = (rows_h - grid.height()).max(0.0);
     // The track header an arrow sends the keyboard to comes into sight before the headers are laid out.
@@ -806,6 +809,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let mut tracks = 0..project.tracks.len();
         let above = tracks.clone().filter(shown).take_while(|i| tops.get(*i).is_some_and(|top| *top <= at)).last();
         above.or_else(|| tracks.find(shown)).unwrap_or(project.tracks.len())
+    };
+    // The track whose lane is at a height, for what is put down there: none over a group's
+    // header row (a folded group's overview included), past the last, or with every track folded.
+    let lane_of = |y: f32| {
+        let at = y - grid.top() + scroll_y;
+        (0..project.tracks.len()).find(|i| h_of(*i) > 0.0 && tops.get(*i).is_some_and(|top| (*top..top + h_of(*i)).contains(&at)))
     };
     // Alt takes edits off the grid, whose bars and beats are those of the signature in force at the place.
     let mode = app.session.view.snap;
@@ -1286,7 +1295,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     {
         let over_grid = resp.contains_pointer() && grid.contains(pos);
         let place = match (over_grid, dropped_on_head) {
-            (true, _) => Some((track_of(pos.y), on_grid(tick_of(pos.x)))),
+            (true, _) => lane_of(pos.y).map(|track| (track, on_grid(tick_of(pos.x)))),
             (false, Some(track)) => Some((track, on_grid(if app.session.song_mode { app.transport.tick as f32 } else { 0.0 }))),
             (false, None) => None,
         };
@@ -1342,15 +1351,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             (Tool::Paint, _) if !ctrl => {
                 // The whole run is one undo step.
                 app.playlist.selected.clear();
-                let (track, start) = (track_of(origin.y), on_grid(tick_of(origin.x)));
-                let laid = app.place_clip(track, start, Some(&key));
+                let (track, start) = (lane_of(origin.y), on_grid(tick_of(origin.x)));
+                let laid = track.and_then(|track| app.place_clip(track, start, Some(&key)));
                 let step = laid.and_then(|clip| app.session.project.clips.get(clip)).map(|c| c.len.max(1));
-                step.map(|step| Drag::Paint { origin: start, step, last: (track, 0) })
+                step.zip(track).map(|(step, track)| Drag::Paint { origin: start, step, last: (track, 0) })
             }
             // The pencil on empty space places a clip and keeps hold of it.
             (Tool::Draw, None) if !ctrl => {
                 app.playlist.selected.clear();
-                let clip = app.place_clip(track_of(origin.y), on_grid(tick_of(origin.x)), Some(&key));
+                let clip = lane_of(origin.y).and_then(|track| app.place_clip(track, on_grid(tick_of(origin.x)), Some(&key)));
                 clip.map(|clip| Drag::Move { clip, grab: tick_of(origin.x) - on_grid(tick_of(origin.x)) as f32 })
             }
             (Tool::Draw | Tool::Select, Some((i, cr, c))) => {
@@ -1535,7 +1544,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             (Tool::Draw | Tool::Paint, None) if !ctrl => {
                 app.playlist.selected.clear();
-                app.place_clip(track_of(pos.y), on_grid(tick_of(pos.x)), None);
+                if let Some(track) = lane_of(pos.y) {
+                    app.place_clip(track, on_grid(tick_of(pos.x)), None);
+                }
             }
             _ => {}
         }
@@ -1758,7 +1769,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if app.playlist.hovered && !ui.ctx().text_edit_focused() {
         let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
         if pressed(Modifiers::COMMAND, Key::A) {
-            app.playlist.selected = (0..project.clips.len()).collect();
+            app.playlist.selected = (0..project.clips.len()).filter(reach).collect();
         }
         // Delete, cut and copy take the selected clips, else the selected time.
         let group = app.playlist.selected.clone();
