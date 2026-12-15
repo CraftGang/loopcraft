@@ -194,6 +194,8 @@ A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.
 | Longest tail | 1, 2, 4, 8, 16 s | A ringing tail ends at silence, or after this long |
 | Normalise | Off, 0, -0.3, -1, -3 dB | Brings the peak to that level |
 | Master effects | on, off | Off bypasses the effects on the master |
+| As heard | on, off | MIDI only: write what is heard instead of what is written (see [What a MIDI file holds](#what-a-midi-file-holds)) |
+| One track | on, off | MIDI only: one track for all channels, a format 0 file |
 
 The line at the bottom gives the length and an estimate of the size. Export uses the same code as
 playback, so the file is what you heard.
@@ -215,11 +217,12 @@ lies; muted clips and muted tracks give nothing.
 | Muted notes, slide notes | Never written, and counted |
 | A note's own pan and fine pitch | Dropped, and counted: in a MIDI file pan is a setting of the whole channel |
 
-By command (`file.exportMidi`) there are two more options. `expand: true` writes what is heard
-instead of what is written: arpeggios, note echoes and layered channels played out, swing and the
+Two choices of the export dialog are for a MIDI file only. **As heard** (`expand: true` by
+command) writes what is heard instead of what is written: arpeggios, note echoes and layered channels played out, swing and the
 channel's time shift applied, the channel's transpose, length and velocity settings applied, and
 channels that are muted left out. (Cut groups, mono and the polyphony limit end sounds early; they
-are not written.) `split: "single"` writes one track for all channels (a format 0 file).
+are not written.) **One track** writes one track for all channels (a format 0 file): by command,
+`split: "single"` with `file.exportMidi`, or `one_track: true` with `file.export`.
 
 A song written to a MIDI file and imported as a new project comes back with the same notes
 (start, key, length, velocity) on every channel and the same tempo map: the four demo songs are
@@ -269,8 +272,8 @@ longer have any.
   the middle of it. Closing LoopCraft waits that long.
 - The strip of background renders was looked at in the headless harness, where a frame is the clock;
   renders on a worker thread are covered by tests, not watched in a window.
-- A MIDI export uses only the range (full song or pattern); the audio options do not apply to it.
-  Writing what is heard (`expand`) and one track for all are options of the command, not of the dialog.
+- A MIDI export uses only the range (full song or pattern) and its own two choices; the audio
+  options do not apply to it.
 - MIDI import and export were tested on files LoopCraft's tests build by hand and on its own
   exports, not on files from other programs. Pitch bend is not imported.
 - Controllers belong to a MIDI channel: every channel of the project that plays a MIDI channel's
