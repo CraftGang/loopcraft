@@ -377,7 +377,8 @@ its tests hand the app scripted devices. What an agent can drive anywhere:
   `channel.bend {channel?, amount}` moves the pitch wheel (-1 to 1 of the channel's `bend_range`);
   `channel.pressure {channel?, key?, amount}` presses a held key, or every one (for a plugin instrument).
 - `record.import {path, tick?, track?, muted?, group?, insert?}` places a file as a take, as a host
-  does once a take is written. The engine's `Session::commit_take` takes the compensation in frames
+  does once a take is written. Left out, `insert` is the one the track is linked to
+  (`playlist.track {track, insert}`, `null` unlinks); `null` keeps the channel's own. The engine's `Session::commit_take` takes the compensation in frames
   and reports it as `compensation` in its result.
 
 ### Track heights, favourites and tags

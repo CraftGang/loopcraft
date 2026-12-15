@@ -54,7 +54,7 @@ pub const COMMANDS: &[Command] = &[
         "Place an audio file as a take",
         "",
         "",
-        "path, tick? (0), track? (the first one with no clips), muted?, group? (the clip's group), insert? (the mixer track its channel plays into)",
+        "path, tick? (0), track? (the first one with no clips), muted?, group? (the clip's group), insert? (the mixer track its channel plays into; the one the track is linked to when omitted, its own when null)",
         record_import,
     ),
     no_history(cmd("options.monitorInput", "Monitor input", "Options/Monitor input", "", "on? (toggles when omitted)", |s, p| {
@@ -405,13 +405,19 @@ fn record_import(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::Io(why.map_or_else(|| format!("{path}: not a readable audio file"), str::to_string)));
     }
     let channel = s.channel;
-    let insert = p.get("insert").filter(|given| !given.is_null()).map(|_| index(p, "insert", 0)).transpose()?.filter(|insert| *insert < s.project.mixer.len());
+    // With every track in use the take shares the first one that is not locked.
+    let track = index(p, "track", free_track(&s.project))?;
+    // Left out, the insert is the one the track is linked to; null, the channel keeps its own.
+    let insert = match p.get("insert") {
+        None => s.project.tracks.get(track).and_then(|found| found.insert),
+        Some(Value::Null) => None,
+        Some(_) => Some(index(p, "insert", 0)?),
+    };
+    let insert = insert.filter(|insert| *insert < s.project.mixer.len());
     if let Some(ch) = s.edit().channels.get_mut(channel) {
         ch.plugin.set(sampler::ONE_SHOT, 0.0);
         ch.insert = insert.unwrap_or(ch.insert);
     }
-    // With every track in use the take shares the first one that is not locked.
-    let track = index(p, "track", free_track(&s.project))?;
     let clip = core(s, "playlist.addClip", &json!({"audio": channel, "track": track, "start": tick(p, "tick").unwrap_or(0)}))?;
     if let Some(added) = s.edit().clips.last_mut() {
         added.muted = flag(p, "muted").unwrap_or(false);
@@ -464,7 +470,9 @@ impl Session {
             Some(name) => crate::bounce::safe_name(name),
             None => format!("Track {}", track + 1),
         });
-        let (track, insert) = (armed.unwrap_or_else(|| free_track(&self.project)), armed.and_then(|track| lone_insert(&self.project, track)));
+        let track = armed.unwrap_or_else(|| free_track(&self.project));
+        // A track linked to a mixer track takes its takes there; else an armed one's join what it plays through.
+        let insert = self.project.tracks.get(track).and_then(|found| found.insert).or_else(|| armed.and_then(|track| lone_insert(&self.project, track)));
         let group = if passes.len() > 1 { crate::workspace::free_group(&self.project.clips.iter().map(|c| c.group).collect()) } else { 0 };
         let (last, mut out, mut clips, mut step) = (passes.len() - 1, Value::Null, Vec::new(), String::new());
         for (n, pass) in passes.into_iter().enumerate() {
@@ -670,6 +678,59 @@ mod tests {
         assert_eq!(s.execute("options.recordAudio", &json!({})).unwrap()["on"], true);
         assert_eq!(s.inspect()["options"]["record_audio"], true);
         assert_eq!(s.execute("options.recordAudio", &json!({"on": false})).unwrap()["on"], false);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn audio_placed_on_a_linked_track_plays_into_its_mixer_track() {
+        let (mut s, dir) = session("linked");
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = |name: &str, frames: usize| {
+            let file = dir.join(name);
+            std::fs::write(&file, encode_wav(&sine(frames), WavFormat::Pcm24)).unwrap();
+            file.to_str().unwrap().to_string()
+        };
+        let (kick, vocal) = (wav("kick.wav", 4800), wav("vocal.wav", 9600));
+        let insert_of = |s: &Session, out: &Value| s.project.channels[out["channel"].as_u64().unwrap() as usize].insert;
+        s.execute("mixer.set", &json!({"insert": 3, "name": "Vox"})).unwrap();
+        s.execute("playlist.track", &json!({"track": 2, "insert": 3})).unwrap();
+        let first = s.execute("record.import", &json!({"path": kick, "track": 2})).unwrap();
+        let second = s.execute("record.import", &json!({"path": vocal, "track": 2, "tick": 384})).unwrap();
+        assert_eq!((insert_of(&s, &first), insert_of(&s, &second)), (3, 3));
+        // An unlinked track places as it did; a given insert, or null, wins over the link.
+        let plain = s.execute("record.import", &json!({"path": kick, "track": 1})).unwrap();
+        assert_eq!(insert_of(&s, &plain), 0);
+        let given = s.execute("record.import", &json!({"path": kick, "track": 2, "insert": 5})).unwrap();
+        let own = s.execute("record.import", &json!({"path": kick, "track": 2, "insert": null})).unwrap();
+        assert_eq!((insert_of(&s, &given), insert_of(&s, &own)), (5, 0));
+
+        // The link follows its mixer track when it moves, and is kept with the project.
+        s.execute("mixer.moveInsert", &json!({"insert": 3, "to": 6})).unwrap();
+        assert_eq!((s.project.tracks[2].insert, insert_of(&s, &first), insert_of(&s, &second)), (Some(6), 6, 6));
+        let saved = dir.join("linked.loopproj");
+        s.execute("file.save", &json!({"path": saved.to_str().unwrap()})).unwrap();
+        let mut s = Session::default();
+        s.execute("file.open", &json!({"path": saved.to_str().unwrap()})).unwrap();
+        assert_eq!((s.project.tracks[2].insert, s.project.tracks[1].insert), (Some(6), None));
+        let third = s.execute("record.import", &json!({"path": vocal, "track": 2})).unwrap();
+        assert_eq!((insert_of(&s, &third), s.project.mixer[6].name.as_str()), (6, "Vox"));
+        // A take recorded on it goes there too, though what the track holds plays elsewhere.
+        s.execute("channel.set", &json!({"channel": third["channel"], "insert": 1})).unwrap();
+        s.execute("playlist.armTrack", &json!({"track": 2})).unwrap();
+        let take = s.commit_take(sine(4800), 0, &Take::default()).unwrap();
+        assert_eq!(insert_of(&s, &take), 6);
+
+        // Unlinked, or with its mixer track deleted, the track places as any other.
+        s.execute("playlist.track", &json!({"track": 2, "insert": null})).unwrap();
+        assert_eq!(s.project.tracks[2].insert, None);
+        s.execute("playlist.track", &json!({"track": 2, "insert": 6})).unwrap();
+        s.execute("mixer.removeInsert", &json!({"insert": 6})).unwrap();
+        assert_eq!(s.project.tracks[2].insert, None);
+        let before = s.project.clone();
+        for bad in [json!({"track": 2, "insert": 9999}), json!({"track": 2, "insert": -1}), json!({"track": 2, "insert": "x"})] {
+            assert!(s.execute("playlist.track", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(*s.project, *before);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

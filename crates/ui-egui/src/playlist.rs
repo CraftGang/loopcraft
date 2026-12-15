@@ -392,6 +392,22 @@ fn track_menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, i: usize, 
         }
     });
     widgets::submenu(app, ui, &format!("{menu}.height"), "Height", &entry);
+    // The mixer track audio dropped or recorded on the track plays into.
+    let entry = widgets::sub_menu(ui, "Mixer track", |ui| {
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for at in std::iter::once(None).chain((0..project.mixer.len()).map(Some)) {
+                let (item, label) = match at {
+                    Some(at) => (at.to_string(), format!("{at} {}", crate::mixer::insert_name(&app.session, at))),
+                    None => ("none".to_string(), "None".to_string()),
+                };
+                let row = widgets::MenuRow::new(label.as_str()).mark(widgets::Mark::Radio(track.insert == at));
+                if widgets::menu_entry(app, ui, &format!("{menu}.mixer"), &item, &label, row, true) {
+                    action = Some(("playlist.track", on("insert", json!(at))));
+                }
+            }
+        });
+    });
+    widgets::submenu(app, ui, &format!("{menu}.mixer"), "Mixer track", &entry);
     action
 }
 
@@ -761,7 +777,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 &format!("{id}.more"),
                 more,
                 Sense::click(),
-                "Track menu: rename, colour, mute, solo, lock, freeze, height, insert, delete, move",
+                "Track menu: rename, colour, mute, solo, lock, freeze, height, mixer track, insert, delete, move",
             );
             app.focus.cell(ui, resp.id, slot(1));
             let ink = widgets::mix(t::TEXT_DIM(), t::TEXT(), widgets::hover(&h, &resp));
