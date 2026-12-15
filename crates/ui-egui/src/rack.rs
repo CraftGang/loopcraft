@@ -812,8 +812,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some(k) = kind {
         app.exec("channel.add", json!({"kind": k.id()}));
     }
-    if let Some(n) = installed {
-        app.exec("plugin.addInstalled", json!({"plugin": n}));
+    if let Some(plugin) = installed {
+        app.exec("plugin.addInstalled", json!({"plugin": plugin}));
     }
 }
 

@@ -135,6 +135,11 @@ mod win32 {
         pub fn closed(&self) -> bool {
             self.closed.load(Ordering::Acquire)
         }
+
+        /// shortcut: a drag of this window's edges is not passed on to the editor yet.
+        pub fn user_size(&self) -> Option<(u32, u32)> {
+            None
+        }
     }
 
     impl Drop for Window {
@@ -188,6 +193,7 @@ pub fn set_owner(window: *mut c_void) {
 
 #[cfg(target_os = "macos")]
 mod cocoa {
+    use std::cell::Cell;
     use std::ffi::c_void;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -233,6 +239,8 @@ mod cocoa {
         window: Retained<NSWindow>,
         _delegate: Retained<Delegate>,
         closed: Arc<AtomicBool>,
+        /// The size the editor in it was last given, in points.
+        size: Cell<(u32, u32)>,
     }
 
     impl Window {
@@ -261,7 +269,7 @@ mod cocoa {
             if window.contentView().is_none() {
                 return Err("macOS would not make a window for the editor".into());
             }
-            Ok(Window { window, _delegate: delegate, closed })
+            Ok(Window { window, _delegate: delegate, closed, size: Cell::new((width.min(16384), height.min(16384))) })
         }
 
         /// The window's content view, an `NSView`, that the editor is embedded in.
@@ -283,10 +291,18 @@ mod cocoa {
         /// The editor in it is now `width` × `height`.
         pub fn resize(&mut self, width: u32, height: u32) {
             resize_window(&self.window, width, height);
+            self.size.set((width.clamp(1, 16384), height.clamp(1, 16384)));
         }
 
         pub fn closed(&self) -> bool {
             self.closed.load(Ordering::Acquire)
+        }
+
+        /// The size the user dragged the window to, when it is not the one the editor was given.
+        pub fn user_size(&self) -> Option<(u32, u32)> {
+            let frame = self.window.contentView()?.frame();
+            let now = (frame.size.width.round().clamp(1.0, 16384.0) as u32, frame.size.height.round().clamp(1.0, 16384.0) as u32);
+            (now != self.size.get()).then_some(now)
         }
     }
 
@@ -335,6 +351,9 @@ impl Window {
     pub fn resize(&mut self, _width: u32, _height: u32) {}
     pub fn closed(&self) -> bool {
         true
+    }
+    pub fn user_size(&self) -> Option<(u32, u32)> {
+        None
     }
 }
 

@@ -323,9 +323,11 @@ pub fn menu_header(ui: &mut Ui, text: &str) {
 }
 
 /// The installed instruments on offer (favourites first, hidden ones left out), under a header,
-/// as entries `<menu>.installed.<n>` of a menu; `n` is the plugin's place in the full list,
-/// which `plugin.addInstalled` takes. Returns the one clicked.
-pub fn installed_instruments(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str) -> Option<usize> {
+/// as entries `<menu>.installed.<n>` of a menu, `n` the plugin's place in the full list. A long
+/// list scrolls, so that every entry can be reached. Returns the `plugin` that
+/// `plugin.addInstalled` takes for the one clicked: its format, path and id, which still name it
+/// if a scan replaces the list in between.
+pub fn installed_instruments(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str) -> Option<serde_json::Value> {
     let offered: Vec<_> = loopcraft_engine::hosting::offered().into_iter().filter(|(_, f)| f.instrument).collect();
     if offered.is_empty() {
         return None;
@@ -333,11 +335,13 @@ pub fn installed_instruments(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str) ->
     ui.separator();
     menu_header(ui, "Installed");
     let mut picked = None;
-    for (n, f) in offered {
-        if menu_item(app, ui, menu, &format!("installed.{n}"), &f.name, true) {
-            picked = Some(n);
+    egui::ScrollArea::vertical().id_salt((menu, "installed")).max_height(320.0).show(ui, |ui| {
+        for (n, f) in offered {
+            if menu_item(app, ui, menu, &format!("installed.{n}"), &f.name, true) {
+                picked = Some(serde_json::json!({"format": f.format, "path": f.path, "id": f.id}));
+            }
         }
-    }
+    });
     picked
 }
 
