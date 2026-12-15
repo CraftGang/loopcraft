@@ -48,9 +48,9 @@ loopcraft-cli render beat.loopproj --stems stems/ --rate 48000
 ```
 
 `render` takes the options of the export commands (`file.export`, `file.exportFlac`,
-`file.exportMp3`, `file.exportStems`), which share one set of parameters: `format` (wav, flac, mp3,
-midi), `mode` (song, pattern, or loop for the loop region), `sample_rate`, `bits`, `bitrate` (of an
-MP3 file, in kbit/s: 128, 160, 192, 256, 320; at 32000, 44100 or 48000 Hz), `dither`, `tail_mode` (cut, leave,
+`file.exportMp3`, `file.exportOgg`, `file.exportStems`), which share one set of parameters: `format` (wav, flac, mp3,
+ogg, midi), `mode` (song, pattern, or loop for the loop region), `sample_rate`, `bits`, `bitrate` (of an
+MP3 file, in kbit/s: 128, 160, 192, 256, 320; at 32000, 44100 or 48000 Hz; of an Ogg Vorbis file, about 64 to 500, desktop only), `dither`, `tail_mode` (cut, leave,
 wrap) and `tail` seconds, `normalize` (peak in dBFS), `split` (single, tracks, channels, or lanes for a file per playlist track; `path` is
 then a folder) and `master_fx`. In the app, File ▸ Export opens a dialog over the same options
 (`view.export` in `inspect`; its controls are `export.*`).
