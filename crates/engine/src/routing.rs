@@ -330,8 +330,9 @@ fn target_insert(target: &mut Target) -> Option<&mut usize> {
 
 /// Rebuilds the mixer as `order` lists it (each entry the present index of the insert that goes
 /// there, `None` for a blank one) and renumbers everything that names an insert: channel routes,
-/// sends and sidechains, automation targets, controller links and the selection. What named an
-/// insert that is gone goes with it, except channels, which fall back to the master.
+/// playlist tracks' links, sends and sidechains, automation targets, controller links and the
+/// selection. What named an insert that is gone goes with it, except channels, which fall back to
+/// the master.
 fn renumber(s: &mut Session, order: &[Option<usize>]) {
     let to = |old: usize| order.iter().position(|o| *o == Some(old));
     let project = s.edit();
@@ -339,6 +340,10 @@ fn renumber(s: &mut Session, order: &[Option<usize>]) {
     project.mixer = order.iter().map(|o| o.and_then(|i| old.get(i).cloned()).unwrap_or_default()).collect();
     for ch in &mut project.channels {
         ch.insert = to(ch.insert).unwrap_or(0);
+    }
+    // A playlist track linked to a mixer track that goes is unlinked.
+    for track in project.tracks.iter_mut().chain(project.arrangements.iter_mut().flat_map(|a| &mut a.tracks)) {
+        track.insert = track.insert.and_then(to);
     }
     retarget(s, |target| {
         let moved = |i: &mut usize| to(*i).map(|new| *i = new).is_some();

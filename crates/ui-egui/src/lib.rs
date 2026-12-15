@@ -1912,10 +1912,18 @@ impl LoopcraftApp {
     fn menus(&mut self, ui: &mut egui::Ui) {
         let mut chosen: Option<&'static str> = None;
         let mut add_kind: Option<PluginKind> = None;
+        let mut add_installed: Option<Value> = None;
         let mut recent = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (top, id) in MENUS {
-                let bar = ui.menu_button(egui::RichText::new(top).font(t::font(t::BODY)), |ui| {
+                // The Add menu scrolls: a click on its scroll bar must not close it (its entries
+                // close it themselves when chosen).
+                let mut config = egui::containers::menu::MenuConfig::find(ui);
+                if top == "Add" {
+                    config = config.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                }
+                let button = egui::containers::menu::MenuButton::new(egui::RichText::new(top).font(t::font(t::BODY))).config(config);
+                let (bar, _) = button.ui(ui, |ui| {
                     let mut subs: Vec<&str> = Vec::new();
                     for c in COMMANDS.iter() {
                         let Some(rest) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else { continue };
@@ -1960,11 +1968,16 @@ impl LoopcraftApp {
                         {
                             chosen = Some(c.id);
                         }
-                        for kind in loopcraft_engine::workspace::visible_kinds().into_iter().filter(|k| k.is_generator()) {
-                            if widgets::menu_item(self, ui, id, kind.id(), &workspace::kind_label(kind), true) {
-                                add_kind = Some(kind);
+                        // The instruments, built in and installed, scroll as one list.
+                        (add_kind, add_installed) = widgets::menu_scroll(ui, id, |ui| {
+                            let mut kind = None;
+                            for k in loopcraft_engine::workspace::visible_kinds().into_iter().filter(|k| k.is_generator()) {
+                                if widgets::menu_item(self, ui, id, k.id(), &workspace::kind_label(k), true) {
+                                    kind = Some(k);
+                                }
                             }
-                        }
+                            (kind, widgets::installed_instruments(self, ui, id))
+                        });
                     }
                     if top == "Help" {
                         #[cfg(not(target_arch = "wasm32"))]
@@ -1979,8 +1992,8 @@ impl LoopcraftApp {
                         }
                     }
                 });
-                self.register(id, bar.response.rect);
-                self.focus.entry(&bar.response, top, focus::Menu::Bar);
+                self.register(id, bar.rect);
+                self.focus.entry(&bar, top, focus::Menu::Bar);
             }
         });
         if let Some(id) = chosen {
@@ -1988,6 +2001,9 @@ impl LoopcraftApp {
         }
         if let Some(kind) = add_kind {
             self.exec("channel.add", json!({"kind": kind.id()}));
+        }
+        if let Some(plugin) = add_installed {
+            self.exec("plugin.addInstalled", json!({"plugin": plugin}));
         }
         match recent {
             // Opening one throws the open project away: unsaved work is asked about first.

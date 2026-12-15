@@ -503,7 +503,7 @@ fn align_editors(app: &LoopcraftApp, ctx: &egui::Context, workspace: Rect) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use loopcraft_engine::Session;
 
@@ -539,18 +539,24 @@ mod tests {
         h.run_steps(3);
     }
 
-    #[test]
-    fn an_installed_plugin_is_picked_like_a_built_in_one_and_its_window_offers_its_editor() {
+    /// The installed plugins the tests see, the same in each (they share the list): Keys first,
+    /// then more pads than a menu has room for.
+    pub(crate) fn installed() {
         use loopcraft_engine::hosting::{Found, set_installed};
-        let keys = Found {
+        let found = |n: usize, name: String| Found {
             format: loopcraft_project::Format::Clap,
-            path: "c:/plugins/maker.clap".into(),
-            id: "maker.keys".into(),
-            name: "Keys".into(),
+            path: format!("c:/plugins/maker{n}.clap"),
+            id: format!("maker.{n}"),
+            name,
             vendor: "Maker".into(),
             instrument: true,
         };
-        set_installed(vec![keys]);
+        set_installed(std::iter::once(found(0, "Keys".into())).chain((1..60).map(|n| found(n, format!("Pad {n}")))).collect());
+    }
+
+    #[test]
+    fn an_installed_plugin_is_picked_like_a_built_in_one_and_its_window_offers_its_editor() {
+        installed();
         let mut h = harness();
         run(&mut h, "view.pluginPicker", json!({"search": "keys"}));
         click(&mut h, "picker.installed.0");
@@ -561,6 +567,29 @@ mod tests {
         let button = h.state().last_widgets.iter().find(|(id, _)| id.starts_with("plugin.") && id.ends_with(".editor")).map(|(id, _)| id.clone()).unwrap();
         click(&mut h, &button);
         assert!(h.state().status.contains("not loaded"), "{}", h.state().status);
+    }
+
+    #[test]
+    fn the_add_menus_offer_installed_instruments() {
+        installed();
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = crate::rig::Rig::with(session, 0.25);
+        // The last of a list longer than the menu has room for lies past its end, and is scrolled
+        // to before it is clicked.
+        for (menu, entry, name) in [("rack.add", "rack.add.menu.installed.0", "Keys"), ("menu.add", "menu.add.installed.59", "Pad 59")] {
+            let channels = rig.app().session.project.channels.len();
+            rig.click(menu);
+            if name == "Pad 59" {
+                let (first, last) = (rig.rect("menu.add.installed.0"), rig.rect(entry));
+                assert!(last.top() - first.top() > 320.0, "the list runs past the menu's room");
+            }
+            rig.click(entry);
+            let project = &rig.app().session.project;
+            let added = project.channels.last().unwrap();
+            assert_eq!((project.channels.len(), added.plugin.kind, added.plugin.name()), (channels + 1, PluginKind::HostedInstrument, name), "{menu}");
+            rig.key("Escape");
+        }
     }
 
     #[test]

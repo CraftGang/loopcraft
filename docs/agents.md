@@ -51,7 +51,7 @@ loopcraft-cli render beat.loopproj --stems stems/ --rate 48000
 `file.exportMp3`, `file.exportStems`), which share one set of parameters: `format` (wav, flac, mp3,
 midi), `mode` (song, pattern, or loop for the loop region), `sample_rate`, `bits`, `bitrate` (of an
 MP3 file, in kbit/s: 128, 160, 192, 256, 320; at 32000, 44100 or 48000 Hz), `dither`, `tail_mode` (cut, leave,
-wrap) and `tail` seconds, `normalize` (peak in dBFS), `split` (single, tracks, channels; `path` is
+wrap) and `tail` seconds, `normalize` (peak in dBFS), `split` (single, tracks, channels, or lanes for a file per playlist track; `path` is
 then a folder) and `master_fx`. In the app, File ▸ Export opens a dialog over the same options
 (`view.export` in `inspect`; its controls are `export.*`).
 
@@ -377,7 +377,8 @@ its tests hand the app scripted devices. What an agent can drive anywhere:
   `channel.bend {channel?, amount}` moves the pitch wheel (-1 to 1 of the channel's `bend_range`);
   `channel.pressure {channel?, key?, amount}` presses a held key, or every one (for a plugin instrument).
 - `record.import {path, tick?, track?, muted?, group?, insert?}` places a file as a take, as a host
-  does once a take is written. The engine's `Session::commit_take` takes the compensation in frames
+  does once a take is written. Left out, `insert` is the one the track is linked to
+  (`playlist.track {track, insert}`, `null` unlinks); `null` keeps the channel's own. The engine's `Session::commit_take` takes the compensation in frames
   and reports it as `compensation` in its result.
 
 ### Track heights, favourites and tags

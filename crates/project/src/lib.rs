@@ -649,11 +649,14 @@ pub struct Track {
     /// How tall the playlist draws it, in points ([`TRACK_HEIGHT`]).
     #[serde(deserialize_with = "track_height")]
     pub height: f32,
+    /// The mixer track audio placed on it plays into; `None`, where its channel would by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub insert: Option<usize>,
 }
 
 impl Default for Track {
     fn default() -> Self {
-        Track { name: String::new(), color: [86, 98, 108], muted: false, locked: false, height: TRACK_H }
+        Track { name: String::new(), color: [86, 98, 108], muted: false, locked: false, height: TRACK_H, insert: None }
     }
 }
 

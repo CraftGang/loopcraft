@@ -194,7 +194,7 @@ pub const CORE: &[Command] = &[
         "Track settings",
         "",
         "",
-        "track, name?, muted?, color? (#rrggbb), locked? (to the content it holds), height? (points, 16–280, or small, normal, large)",
+        "track, name?, muted?, color? (#rrggbb), locked? (to the content it holds), height? (points, 16–280, or small, normal, large), insert? (the mixer track audio placed on it plays into; null unlinks it)",
         playlist_track,
     ),
     cmd(
@@ -886,13 +886,25 @@ fn playlist_remove_clip(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn playlist_track(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "track")? as usize;
-    let Track { name, color, muted, locked, height } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
+    // `insert: null` unlinks the track; a number links it to that mixer track.
+    let link = match p.get("insert") {
+        Some(Value::Null) => Some(None),
+        Some(_) => match index(p, "insert", 0)? {
+            at if at < s.project.mixer.len() => Some(Some(at)),
+            at => return Err(missing("mixer track", at)),
+        },
+        None => None,
+    };
+    let Track { name, color, muted, locked, height, insert } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
     set_common(p, name, color, muted)?;
     if let Some(lock) = flag(p, "locked") {
         *locked = lock;
     }
     if let Some(tall) = track_height(p)? {
         *height = tall;
+    }
+    if let Some(link) = link {
+        *insert = link;
     }
     Ok(Value::Null)
 }

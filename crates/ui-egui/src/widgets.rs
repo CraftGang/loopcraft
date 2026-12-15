@@ -178,7 +178,13 @@ pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, l
     let button = ui.add_enabled_ui(enabled, |ui| menu_row(ui, row, Sense::click())).inner;
     app.register_in(ui, &format!("{menu}.{item}"), button.rect);
     access(app, ui, button.id, |node| node.set_role(Role::MenuItem));
-    app.focus.entry(&button, label, focus::Menu::Item);
+    // In a scroll area it is read where the area starts, wherever it has been scrolled to.
+    let scrolled = ui.stack().iter().any(|above| above.kind() == Some(egui::UiKind::ScrollArea));
+    app.focus.entry_at(&button, label, focus::Menu::Item, if scrolled { ui.clip_rect().min } else { button.rect.min });
+    // The keyboard can move to an entry a scroll area has out of sight: it is brought into sight.
+    if button.gained_focus() {
+        button.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
     if button.clicked() {
         ui.close();
     }
@@ -320,6 +326,37 @@ pub fn menu_row(ui: &mut Ui, row: MenuRow<'_>, sense: Sense) -> Response {
 pub fn menu_header(ui: &mut Ui, text: &str) {
     let (rect, _) = ui.allocate_at_least(vec2(MENU_LABEL_X + 60.0, 18.0), Sense::hover());
     ui.painter().text(rect.left_center() + vec2(MENU_LABEL_X, 1.0), Align2::LEFT_CENTER, text, font(12.0), t::TEXT_DIM());
+}
+
+/// The installed instruments on offer (favourites first, hidden ones left out), under a header,
+/// as entries `<menu>.installed.<n>` of a menu, `n` the plugin's place in the full list. Lay it out
+/// in [`menu_scroll`] with the entries above it, so that a long list can be reached. Returns the `plugin` that
+/// `plugin.addInstalled` takes for the one clicked: its format, path and id, which still name it
+/// if a scan replaces the list in between.
+pub fn installed_instruments(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str) -> Option<serde_json::Value> {
+    let offered: Vec<_> = loopcraft_engine::hosting::offered().into_iter().filter(|(_, f)| f.instrument).collect();
+    if offered.is_empty() {
+        return None;
+    }
+    ui.separator();
+    menu_header(ui, "Installed");
+    let mut picked = None;
+    for (n, f) in offered {
+        if menu_item(app, ui, menu, &format!("installed.{n}"), &f.name, true) {
+            picked = Some(serde_json::json!({"format": f.format, "path": f.path, "id": f.id}));
+        }
+    }
+    picked
+}
+
+/// The rest of an open menu, `body`, in a scroll area no taller than the room the window leaves
+/// it, so that every entry of a long menu can be reached at any window size and interface scale.
+/// (A menu is kept inside the window; what is taller than the window is cut off.)
+pub fn menu_scroll<R>(ui: &mut Ui, id: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
+    // The window's height, less what the menu shows above this and its frame and margins.
+    let above = ui.cursor().top() - ui.min_rect().top();
+    let room = (ui.ctx().content_rect().height() - above - 24.0).max(MENU_ROW_H * 3.0);
+    egui::ScrollArea::vertical().id_salt((id, "scroll")).max_height(room).show(ui, body).inner
 }
 
 /// A menu label as the item part of its automation id: `Rotate left` → `rotateLeft`.
