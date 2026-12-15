@@ -1396,6 +1396,14 @@ fn journey_20_a_clip_placed_moved_and_trimmed_with_the_keyboard_alone() {
     rig.key("ArrowRight");
     rig.key("Enter");
     assert_eq!(clip(&rig), [(0, 192, 384, 0)], "{}", rig.app().status);
+    // Nothing is selected: Alt+− shortens the start of the clip under the cursor, which follows it
+    // there, so the next Alt+− (and Alt++) finds the same clip.
+    chord(&mut rig, "alt", "Minus");
+    chord(&mut rig, "alt", "Minus");
+    assert_eq!((clip(&rig), rig.app().playlist.cursor), (vec![(0, 384, 192, 192)], (384, 0)));
+    chord(&mut rig, "alt", "Plus");
+    chord(&mut rig, "alt", "Plus");
+    assert_eq!(clip(&rig), [(0, 192, 384, 0)]);
     rig.key("Enter");
     assert_eq!(rig.app().playlist.selected, [0]);
 
@@ -1403,7 +1411,7 @@ fn journey_20_a_clip_placed_moved_and_trimmed_with_the_keyboard_alone() {
     chord(&mut rig, "alt", "ArrowRight");
     chord(&mut rig, "alt", "ArrowDown");
     chord(&mut rig, "ctrl+alt", "ArrowRight");
-    assert_eq!((clip(&rig), rig.app().playlist.cursor), (vec![(1, 672, 384, 0)], (672, 1)));
+    assert_eq!((clip(&rig), rig.app().playlist.cursor), (vec![(1, 672, 384, 0)], (864, 1)));
     // − and + move its end, Alt with − and + its start (what it plays stays where it is).
     rig.key("Minus");
     chord(&mut rig, "alt", "Minus");
@@ -1445,7 +1453,7 @@ fn journey_20_a_clip_placed_moved_and_trimmed_with_the_keyboard_alone() {
     assert_eq!(clip(&rig), [(1, 672, 384, 0)]);
     rig.key("Delete");
     assert!(clip(&rig).is_empty());
-    assert_eq!(undo_all(&mut rig), 9);
+    assert_eq!(undo_all(&mut rig), 13);
     assert!(clip(&rig).is_empty());
     rig.run("options.resetShortcuts", json!({}));
     let _ = std::fs::remove_dir_all(dir);

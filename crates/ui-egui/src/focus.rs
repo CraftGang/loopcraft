@@ -178,13 +178,23 @@ pub fn bindings(scope: &str) -> Vec<(egui::KeyboardShortcut, &'static str)> {
 }
 
 /// Whether the key `key`, pressed with `modifiers`, is the combination `shortcut`. Ctrl and Alt are
-/// as it says. So is Shift, but for + and −, which take Shift to type on some keyboards; and the
-/// key that has + on it (=) is +.
+/// as it says. So is Shift, but for + and −, which take Shift to type on some keyboards: there it
+/// does not count; and the key that has + on it (=) is +. (The same keys clash when a shortcut is
+/// bound: `prefs::scoped_keys`.)
 pub fn matches(shortcut: &egui::KeyboardShortcut, modifiers: Modifiers, key: Key) -> bool {
     let plain = |key: Key| if key == Key::Equals { Key::Plus } else { key };
     let (want, key) = (plain(shortcut.logical_key), plain(key));
-    let shift = shortcut.modifiers.shift == modifiers.shift || (!shortcut.modifiers.shift && matches!(key, Key::Plus | Key::Minus));
+    let shift = shortcut.modifiers.shift == modifiers.shift || matches!(key, Key::Plus | Key::Minus);
     want == key && shortcut.modifiers.command == modifiers.command && shortcut.modifiers.alt == modifiers.alt && shift
+}
+
+/// The command of `bound` ([`bindings`]) that the key `key`, pressed with `modifiers`, runs, and
+/// whether it runs it by a bar: a command's shortcut with Ctrl added does what it does by a bar.
+/// The canvas takes the keys this finds, and the canvas runs what this finds, so the two agree.
+pub fn resolve(bound: &[(egui::KeyboardShortcut, &'static str)], modifiers: Modifiers, key: Key) -> Option<(&'static str, bool)> {
+    let find = |modifiers: Modifiers| bound.iter().find(|(shortcut, _)| matches(shortcut, modifiers, key)).map(|(_, id)| *id);
+    let by_bar = || find(Modifiers { command: false, ctrl: false, mac_cmd: false, ..modifiers }).filter(|_| modifiers.command);
+    find(modifiers).map(|id| (id, false)).or_else(|| by_bar().map(|id| (id, true)))
 }
 
 /// The Tab stops whose last cell is remembered.
@@ -375,9 +385,7 @@ impl Focus {
             let (keys, own) = (&mut self.keys, bindings(scope));
             ctx.input_mut(|i| {
                 i.events.retain(|event| match event {
-                    Event::Key { key, pressed: true, modifiers, .. }
-                        if CANVAS_KEYS.contains(key) || own.iter().any(|(shortcut, _)| matches(shortcut, *modifiers, *key)) =>
-                    {
+                    Event::Key { key, pressed: true, modifiers, .. } if CANVAS_KEYS.contains(key) || resolve(&own, *modifiers, *key).is_some() => {
                         keys.push((*modifiers, *key));
                         false
                     }
@@ -1486,6 +1494,35 @@ mod tests {
         press(&mut rig, none, Key::Space);
         assert!(rig.app().transport.playing, "Space is the transport's on a grid");
         press(&mut rig, none, Key::Space);
+
+        // Placing given S instead of Enter: Insert no longer places either, and Ctrl+S is S by a
+        // bar on the grid, not Save.
+        rig.run("options.shortcut", json!({"command": "playlist.cursorPlace", "shortcut": "S"}));
+        press(&mut rig, none, Key::Insert);
+        press(&mut rig, none, Key::Enter);
+        assert_eq!(clips(&rig), [(2, 576, 384)]);
+        press(&mut rig, ctrl, Key::S);
+        assert_eq!((clips(&rig).len(), rig.app().session.path.is_none()), (2, true));
+        rig.run("options.resetShortcuts", json!({}));
+        press(&mut rig, none, Key::Insert);
+        assert_eq!(clips(&rig).len(), 2, "on a clip, Insert selects it");
+    }
+
+    #[test]
+    fn a_grid_shortcut_is_the_key_as_typed_and_ctrl_added_is_a_bar() {
+        let shortcut = |text: &str| crate::control::parse_shortcut(text).unwrap();
+        let bound = [(shortcut("Minus"), "shorter"), (shortcut("Alt+Plus"), "earlier"), (shortcut("Equals"), "longer"), (shortcut("S"), "save")];
+        let (none, shift, alt, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND | Modifiers::CTRL);
+        // = is +, and Shift does not count with + and −, whichever way it was bound.
+        assert_eq!(resolve(&bound, none, Key::Plus), Some(("longer", false)));
+        assert_eq!(resolve(&bound, shift, Key::Plus), Some(("longer", false)));
+        assert_eq!(resolve(&bound, shift, Key::Minus), Some(("shorter", false)));
+        assert_eq!(resolve(&bound, alt | shift, Key::Equals), Some(("earlier", false)));
+        assert!(matches(&shortcut("Shift+Plus"), none, Key::Equals));
+        // Ctrl added to any of them is the same by a bar; other modifiers must be as bound.
+        assert_eq!(resolve(&bound, ctrl, Key::S), Some(("save", true)));
+        assert_eq!(resolve(&bound, ctrl | alt, Key::Plus), Some(("earlier", true)));
+        assert_eq!((resolve(&bound, alt, Key::S), resolve(&bound, shift, Key::S), resolve(&bound, none, Key::Q)), (None, None, None));
     }
 
     #[test]

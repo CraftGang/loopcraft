@@ -301,7 +301,11 @@ own (`playlist.cursorPlace`, `playlist.cursorDelete`, `playlist.cursorEarlier`,
 **Options ▸ Keyboard shortcuts** changes their keys like any other. Their keys work on that grid
 only and are taken only from one another: binding <kbd>Q</kbd> there leaves <kbd>Q</kbd> a note of
 the typing keyboard everywhere else. A command's key with <kbd>Ctrl</kbd> added does the same by a
-bar, and <kbd>Insert</kbd> and <kbd>Backspace</kbd> also place and remove.
+bar, there too: bind one to <kbd>S</kbd> and <kbd>Ctrl</kbd>+<kbd>S</kbd> on the grid is that
+command by a bar, not Save. <kbd>=</kbd> is <kbd>+</kbd>, and <kbd>Shift</kbd> makes no difference
+to <kbd>+</kbd> and <kbd>−</kbd>, so such keys are taken from the command that had them.
+<kbd>Insert</kbd> and <kbd>Backspace</kbd> also place and remove while those commands keep the
+keys they came with; give one another key, or none, and its second key goes too.
 
 ### Which keys go where
 

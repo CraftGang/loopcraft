@@ -199,26 +199,30 @@ impl LoopcraftApp {
     }
 }
 
+/// The second key of a grid command, while the command keeps its own shortcut: cleared or bound to
+/// another key, the command has only the key it is given.
+const ALIASES: [(&str, Key); 2] = [("playlist.cursorPlace", Key::Insert), ("playlist.cursorDelete", Key::Backspace)];
+
+/// Whether the command `id` has the shortcut it comes with.
+fn keeps_own(id: &str) -> bool {
+    loopcraft_engine::COMMANDS.iter().find(|c| c.id == id).is_some_and(|c| !c.shortcut.is_empty() && loopcraft_engine::prefs::shortcut_of(id) == c.shortcut)
+}
+
 /// The keyboard on the grid ([`focus::Focus::canvas`]): a cursor a grid step (`step`) wide on one
 /// track. The plain arrows move it (Left and Right with Ctrl a `bar`); with Shift they select the
 /// clips between where it stood and where it goes. The rest are the grid's commands
 /// (`playlist.cursor…`, [`PLAYLIST_GRID`]), by the shortcuts the user has given them: as they come,
 /// Enter places what the picker has chosen (on a clip, selects it), Delete takes away the selection
 /// or what is under the cursor, Alt and the arrows move those clips and the cursor along, + and −
-/// move their end and Alt with + and − their start. Insert and Backspace are Enter and Delete too,
-/// and a command's shortcut with Ctrl added does what it does by a bar.
+/// move their end and Alt with + and − their start. While placing and deleting keep their own keys,
+/// Insert and Backspace are Enter and Delete too; and a command's shortcut with Ctrl added does what
+/// it does by a bar ([`focus::resolve`]).
 fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32, u32)) {
-    let bound = focus::bindings(PLAYLIST_GRID);
+    let mut bound = focus::bindings(PLAYLIST_GRID);
+    bound.extend(ALIASES.iter().filter(|(id, _)| keeps_own(id)).map(|(id, key)| (egui::KeyboardShortcut::new(Modifiers::NONE, *key), *id)));
     for &(modifiers, key) in keys {
-        let command = |modifiers: Modifiers| bound.iter().find(|(shortcut, _)| focus::matches(shortcut, modifiers, key)).map(|(_, id)| *id);
-        let by_bar = || command(Modifiers { command: false, ctrl: false, ..modifiers }).filter(|_| modifiers.command);
-        let alias = match key {
-            Key::Insert if !modifiers.any() => Some("playlist.cursorPlace"),
-            Key::Backspace if !modifiers.any() => Some("playlist.cursorDelete"),
-            _ => None,
-        };
-        if let Some((id, by)) = command(modifiers).or(alias).map(|id| (id, step)).or_else(|| by_bar().map(|id| (id, bar))) {
-            grid_command(app, id, by);
+        if let Some((id, by_bar)) = focus::resolve(&bound, modifiers, key) {
+            grid_command(app, id, if by_bar { bar } else { step });
             continue;
         }
         let (tick, track) = app.playlist.cursor;

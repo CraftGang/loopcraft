@@ -303,8 +303,9 @@ answers `{"id": 1, "ok": true, "result": …}`. The methods are documented at th
 - What the playlist grid's keys do to clips are commands of their own (`playlist.cursorPlace`,
   `playlist.cursorDelete`, `playlist.cursorEarlier`/`Later`/`Up`/`Down`,
   `playlist.cursorEndLater`/`EndEarlier`, `playlist.cursorStartEarlier`/`StartLater`): each takes
-  the cursor (`tick`, `track`), the clips to work on (`clips`, else those under the cursor) and a
-  grid `step`, and the moves answer where the cursor went. `engine.commands` gives their `scope`,
+  the cursor (`tick`, `track`), the clips to work on (`clips`, else those under the cursor; a
+  `clips` that is no list of clip indexes is refused) and a grid `step`, and the moves and trims
+  answer where the cursor went. `engine.commands` gives their `scope`,
   `playlist.grid`: their shortcuts work only there, and `options.shortcut` takes a combination
   only from a command of the same scope.
 - The performance monitor's read-outs are controls of their own: `performance.load`,

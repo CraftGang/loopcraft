@@ -518,6 +518,21 @@ pub(crate) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     commit(s, prefs.clamped())
 }
 
+/// The keys a combination stands for where a place runs its own commands (a scope: see
+/// `Command::scope`), which match keys as typed: = is the key with + on it, and Shift does not
+/// count with + or −, which take it to type on some keyboards. Two combinations that stand for the
+/// same keys there clash.
+pub fn scoped_keys(shortcut: &str) -> String {
+    let mut parts: Vec<&str> = shortcut.split('+').collect();
+    if let Some(key) = parts.last_mut().filter(|key| **key == "Equals") {
+        *key = "Plus";
+    }
+    if matches!(parts.last(), Some(&"Plus" | &"Minus")) {
+        parts.retain(|part| *part != "Shift");
+    }
+    parts.join("+")
+}
+
 /// Binds a combination to a command, taking it from whichever command had it.
 fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
     let id = text(p, "command").ok_or_else(|| Error::BadParam("'command' (a command id) is required".into()))?;
@@ -530,7 +545,8 @@ fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
     let mut prefs = s.prefs();
     // A combination is taken only from a command whose shortcut works in the same place.
     let scope = ALL.iter().find(|c| c.id == id).map_or("", |c| c.scope);
-    let clashes = |other: &Command| !wanted.is_empty() && other.id != id && other.scope == scope && prefs.shortcut_of(other.id) == wanted;
+    let keys = |shortcut: &str| if scope.is_empty() { shortcut.to_string() } else { scoped_keys(shortcut) };
+    let clashes = |other: &Command| !wanted.is_empty() && other.id != id && other.scope == scope && keys(prefs.shortcut_of(other.id)) == keys(&wanted);
     let unbound: Vec<&str> = ALL.iter().filter(|other| clashes(other)).map(|c| c.id).collect();
     for (id, keys) in unbound.iter().map(|other| (*other, String::new())).chain([(id, wanted)]) {
         // Only what differs from the command's own is kept.
@@ -610,7 +626,20 @@ pub(crate) mod tests {
         assert_eq!((&out["unbound"], shortcut_of("playlist.cursorEarlier")), (&json!(["playlist.cursorEarlier"]), String::new()));
         let out = bind(s, json!({"command": "playlist.cursorEarlier"})).unwrap();
         assert_eq!((&out["unbound"], shortcut_of("marker.prev")), (&json!([]), "Alt+Left".into()));
+        // There = is + and Shift does not count with + and −: such a key is taken from the command that had it.
+        for (keys, had) in [("Equals", "playlist.cursorEndLater"), ("Shift+Plus", "playlist.cursorEndLater"), ("Shift+Minus", "playlist.cursorEndEarlier")] {
+            bind(s, json!({"command": "playlist.cursorEndLater"})).unwrap();
+            bind(s, json!({"command": "playlist.cursorEndEarlier"})).unwrap();
+            let out = bind(s, json!({"command": "playlist.cursorDelete", "shortcut": keys})).unwrap();
+            assert_eq!((&out["unbound"], shortcut_of(had)), (&json!([had]), String::new()), "{keys}");
+        }
+        bind(s, json!({"command": "playlist.cursorEndLater"})).unwrap();
+        bind(s, json!({"command": "playlist.cursorEndEarlier"})).unwrap();
         bind(s, json!({"command": "playlist.cursorDelete"})).unwrap();
+        assert_eq!(
+            (scoped_keys("Alt+Shift+Equals"), scoped_keys("Shift+Left"), scoped_keys("Ctrl+Minus")),
+            ("Alt+Plus".into(), "Shift+Left".into(), "Ctrl+Minus".into())
+        );
 
         // A command that does not exist or a string that is no shortcut is an error, and changes nothing.
         let kept = s.prefs();

@@ -56,9 +56,15 @@ fn under(s: &Session, (at, track): (Tick, usize)) -> Vec<usize> {
     crate::workspace::grouped(&s.project, here.map(|(i, _)| i).collect())
 }
 
+/// Whether the command is given the clips to work on. Given, they must be clip indexes: only a
+/// command that names none works on the clips under the cursor.
+fn given(p: &Value) -> bool {
+    p.get("clips").is_some_and(|clips| !clips.is_null())
+}
+
 /// The clips a command works on: those it is given, else those under the cursor (maybe none).
 fn chosen(s: &Session, p: &Value, at: (Tick, usize)) -> Result<Vec<usize>> {
-    if p.get("clips").is_some_and(|clips| clips.as_array().is_some_and(|list| !list.is_empty())) { clip_list(s, p) } else { Ok(under(s, at)) }
+    if given(p) { clip_list(s, p) } else { Ok(under(s, at)) }
 }
 
 /// A grid step in ticks: the one asked for, else a beat.
@@ -116,27 +122,40 @@ enum Edge {
 /// Moves an edge of each clip a grid step later (`way` 1) or earlier (-1). From the start, what a
 /// clip plays stays where it is: the clip gives some of it up or takes some back, no further back
 /// than the start of its source. A clip is never made shorter than a step (or than it is, when it
-/// is shorter already).
+/// is shorter already), nor started before the song. Working on the clip under the cursor, the
+/// cursor stays on it: where the trim left the cursor outside, it goes to the clip's new start (or
+/// to its last step), so the next key finds the same clip.
 fn trim(s: &mut Session, p: &Value, edge: Edge, way: i64) -> Result<Value> {
-    let at = cursor(s, p)?;
-    let clips = chosen(s, p, at)?;
-    let by = way * i64::from(step(s, p));
-    let mut trimmed = Vec::new();
+    let (at, track) = cursor(s, p)?;
+    let clips = chosen(s, p, (at, track))?;
+    let (step, follow) = (i64::from(step(s, p)), !given(p));
+    let by = way * step;
+    let (mut trimmed, mut to) = (Vec::new(), i64::from(at));
     for i in clips {
         let Some(c) = s.project.clips.get(i) else { continue };
-        let (start, end, least) = (i64::from(c.start), i64::from(c.end()), i64::from(c.len.min(step(s, p))));
+        let (start, end, least) = (i64::from(c.start), i64::from(c.end()), i64::from(c.len).min(step));
         let (to_start, to_end) = match edge {
             Edge::End => (start, (end + by).clamp(start + least, i64::from(MAX_TICK).max(start + least))),
-            Edge::Start => ((start + by).clamp(start - i64::from(c.offset), end - least), end),
+            // (No earlier than the start of its source, nor than the start of the song.)
+            Edge::Start => ((start + by).clamp((start - i64::from(c.offset)).max(0), end - least), end),
         };
         if (to_start, to_end) == (start, end) {
             continue;
+        }
+        if follow && c.track == track && (start..end).contains(&i64::from(at)) {
+            to = if to < to_start {
+                to_start
+            } else if to >= to_end {
+                (to_end - step).max(to_start)
+            } else {
+                to
+            };
         }
         let offset = i64::from(c.offset) + to_start - start;
         sub(s, "playlist.setClip", &json!({"clip": i, "start": to_start, "len": to_end - to_start, "offset": offset}))?;
         trimmed.push(i);
     }
-    Ok(json!({"trimmed": trimmed}))
+    Ok(json!({"trimmed": trimmed, "cursor": [to, track]}))
 }
 
 #[cfg(test)]
@@ -218,6 +237,36 @@ mod tests {
             assert!(s.execute("playlist.cursorDelete", &bad).is_err(), "{bad}");
         }
         assert_eq!(spans(&s).len(), 3);
+    }
+
+    #[test]
+    fn a_trim_keeps_the_cursor_on_its_clip_and_never_reaches_before_the_song() {
+        let mut s = Session::default();
+        let bar = s.project.pattern_len(0);
+        run(&mut s, "playlist.cursorPlace", json!({"tick": 0, "track": 0}));
+        // Shortened at the start with nothing selected, again and again: the cursor follows the start.
+        assert_eq!(run(&mut s, "playlist.cursorStartLater", json!({"tick": 0, "track": 0}))["cursor"], json!([96, 0]));
+        assert_eq!(run(&mut s, "playlist.cursorStartLater", json!({"tick": 96, "track": 0}))["cursor"], json!([192, 0]));
+        assert_eq!(spans(&s), [(0, 192, bar - 192, 192)]);
+        // Shortened at the end past the cursor, it goes to the clip's last step.
+        assert_eq!(run(&mut s, "playlist.cursorEndEarlier", json!({"tick": 288, "track": 0}))["cursor"], json!([192, 0]));
+        assert_eq!(spans(&s), [(0, 192, bar - 288, 192)]);
+
+        // Moved to the song's start with part of its source cut off, it cannot be lengthened
+        // before the song: nothing changes, not its end, not what it plays.
+        run(&mut s, "playlist.moveClips", json!({"clips": [0], "dstart": -192}));
+        let before = spans(&s);
+        assert_eq!(before, [(0, 0, bar - 288, 192)]);
+        assert_eq!(run(&mut s, "playlist.cursorStartEarlier", json!({"tick": 0, "track": 0}))["trimmed"], json!([]));
+        assert_eq!(spans(&s), before);
+
+        // Clips that are named must be clips: a bad list is refused, not taken for the clip under the cursor.
+        for bad in [json!("0"), json!([]), json!({"clip": 0}), json!(0), json!(["0"])] {
+            for id in ["playlist.cursorDelete", "playlist.cursorLater", "playlist.cursorEndLater", "playlist.cursorStartLater"] {
+                assert!(s.execute(id, &json!({"tick": 0, "track": 0, "clips": bad})).is_err(), "{id} {bad}");
+            }
+        }
+        assert_eq!(spans(&s), before);
     }
 
     #[test]

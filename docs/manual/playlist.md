@@ -310,7 +310,8 @@ done there works on the selection, else on the clip under the cursor:
    <kbd>↓</kbd> a track, and the cursor goes along.
 3. <kbd>+</kbd> and <kbd>−</kbd> move its end a snap step later or earlier; <kbd>Alt</kbd>+<kbd>+</kbd>
    and <kbd>Alt</kbd>+<kbd>−</kbd> its start, as a drag of its left edge does: what it plays stays
-   where it is.
+   where it is. Trimming the clip under the cursor keeps the cursor on it, so the next press
+   trims the same clip. A start goes no earlier than the start of the song.
 4. <kbd>Delete</kbd> (or <kbd>Backspace</kbd>) removes it.
 
 With <kbd>Ctrl</kbd> held as well, a move or a trim goes a bar. Each press is one step to undo.
