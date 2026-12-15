@@ -2059,7 +2059,7 @@ mod tests {
         click(&mut h, "piano.menu.transpose");
         click(&mut h, "piano.menu.transpose.semitoneUp");
         assert_eq!(notes(&h), [(96, 48, 61), (96, 48, 65), (96, 48, 68), (240, 48, 72)]);
-        h.ctx.memory_mut(|m| m.surrender_focus(egui::Id::new("piano.grid")));
+        h.ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("piano.grid")));
         press(&mut h, Modifiers::SHIFT, Key::ArrowRight);
         assert_eq!(notes(&h), [(120, 48, 61), (120, 48, 65), (120, 48, 68), (240, 48, 72)]);
     }
@@ -2083,7 +2083,7 @@ mod tests {
         for key in [60, 64, 67] {
             h.state_mut().exec("note.add", json!({"start": 0, "key": key, "len": 48}));
         }
-        h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("piano.grid")));
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("piano.grid")));
         h.event(egui::Event::PointerGone);
         h.run_steps(3);
         h.state_mut().piano.selected = vec![0, 1];
