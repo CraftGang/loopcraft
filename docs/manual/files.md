@@ -87,9 +87,11 @@ They start at the tempo of a new project. The ones with a master chain end in a 
 Maximizer with its ceiling at -1 dB.
 
 **File ▸ Save as template…** asks for a name and keeps the open project as a template of your own,
-in a `templates` folder in the user data folder. Open it with the command `file.newFromTemplate`
-and its name (`file.templates` lists every template); one of yours with the name of a starter is
-the one that command opens.
+in a `templates` folder in the user data folder. Yours are listed under the starters in **File ▸ New
+from template**, in alphabetical order, and open untitled as the starters do (unsaved work is asked
+about first). A command opens one with `file.newFromTemplate` and its name (`file.templates` lists
+every template); one of yours with the name of a starter is the one that command opens, and
+`own: true` opens only one of yours, even one named `basic` or `empty`.
 
 ## Packages
 
@@ -262,7 +264,6 @@ longer have any.
 
 ## Known limits
 
-- Your own templates are not listed in the **New from template** menu: they open by command.
 - The demo songs and the starter templates were checked by rendering them and measuring the result
   (length, level, a hit on every downbeat, every note in key and on the grid), not by ear.
 - A render that is cancelled while it encodes or writes a file stops when that file is done, not in

@@ -616,5 +616,25 @@ mod tests {
         assert_eq!((fresh.project.tempo, fresh.project.info.author.as_str(), fresh.path.is_none()), (87.0, "Ada", true));
         assert!(fresh.execute("file.newFromTemplate", &json!({"template": "no such template"})).is_err());
         assert!(s.execute("file.saveAsTemplate", &json!({"name": "  "})).is_err());
+
+        // `own` opens only one of the user's, even one named as a built-in project or a starter.
+        for built_in in ["empty", "Mixing"] {
+            let own = built_in;
+            s.execute("file.saveAsTemplate", &json!({"name": own})).unwrap();
+            let mut fresh = Session::default();
+            fresh.execute("file.newFromTemplate", &json!({"template": own, "own": true})).unwrap();
+            assert_eq!(fresh.project.tempo, 87.0, "{own}: the user's");
+            fresh.execute("file.newFromTemplate", &json!({"template": own, "own": false})).unwrap();
+            assert_eq!(
+                fresh.project.tempo == 87.0,
+                built_in == "Mixing",
+                "{own}: without own, the built-in empty project, or the user's over a starter as before"
+            );
+            std::fs::remove_file(templates_dir().unwrap().join(format!("{own}.{PROJECT_EXTENSION}"))).unwrap();
+        }
+        let mut fresh = Session::default();
+        assert!(fresh.execute("file.newFromTemplate", &json!({"template": "Mixing", "own": true})).is_err(), "a starter is not one of yours");
+        assert!(fresh.execute("file.newFromTemplate", &json!({"template": "no such template", "own": true})).is_err());
+        assert_eq!(fresh.project, Session::default().project, "and a refusal leaves the project as it was");
     }
 }

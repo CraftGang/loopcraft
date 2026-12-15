@@ -1903,6 +1903,23 @@ impl LoopcraftApp {
         chosen
     }
 
+    /// The user's own templates, under the starters in File ▸ New from template
+    /// (`menu.file.template.<n>`, in the order `file.templates` lists them). Returns the name of the
+    /// one chosen.
+    fn template_menu(&mut self, ui: &mut egui::Ui) -> Option<String> {
+        let yours = loopcraft_engine::bounce::templates();
+        if !yours.is_empty() {
+            ui.separator();
+        }
+        let mut chosen = None;
+        for (n, name) in yours.into_iter().enumerate() {
+            if widgets::menu_entry(self, ui, "menu.file.template", &n.to_string(), &name, widgets::MenuRow::new(name.as_str()), true) {
+                chosen = Some(name);
+            }
+        }
+        chosen
+    }
+
     /// The main menu: each bar entry is `menu.<name>`, a command in it `menu.<command id>`, a
     /// submenu `menu.<name>.sub.<submenu>`, an instrument of the Add menu `menu.add.<kind>` and a
     /// link of the Help menu `menu.<link id>`.
@@ -1911,6 +1928,7 @@ impl LoopcraftApp {
         let mut add_kind: Option<PluginKind> = None;
         let mut add_installed: Option<Value> = None;
         let mut recent = None;
+        let mut template = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (top, id) in MENUS {
                 // The Add menu scrolls: a click on its scroll bar must not close it (its entries
@@ -1951,6 +1969,9 @@ impl LoopcraftApp {
                                     }
                                     if (top, sub) == ("Tools", "Scripts") {
                                         scripts::menu(self, ui);
+                                    }
+                                    if (top, sub) == ("File", "New from template") {
+                                        template = self.template_menu(ui).or(template.take());
                                     }
                                 });
                                 widgets::submenu(self, ui, &format!("{id}.sub.{}", widgets::menu_id(sub)), sub, &entry);
@@ -2008,6 +2029,10 @@ impl LoopcraftApp {
             // One that is gone is taken off the list, and the hint bar says so.
             Some((params, false)) => drop(self.exec("file.recent", params)),
             None => {}
+        }
+        // (It replaces the open project too, so unsaved work is asked about first.)
+        if let Some(name) = template {
+            self.invoke_with("file.newFromTemplate", json!({"template": name, "own": true}));
         }
     }
 
