@@ -93,8 +93,14 @@ the one that command opens.
 
 ## Packages
 
-**File ▸ Export ▸ Zipped loop package…** writes one `.zip` with the project and the samples it
-uses. **File ▸ Open zipped loop package…** unpacks the samples into a folder beside the zip (named
+**File ▸ Export ▸ Zipped loop package…** writes one `.zip` with the project and every file its
+plugins play: samples, SoundFonts, the Slicer's and Granular's loops, Drum Pads kits and
+convolution impulse responses. A sample whose file has gone since it was loaded (moved or
+deleted) is packed from the audio held in memory, as a WAV file. Any other file that cannot be read
+when the package is written is left out, and that includes a SoundFont, even one that still plays:
+its `.sf2` is needed. The export still finishes; the hint bar names what it left out on one line,
+which a long path or several files can cut short. `file.exportZip` run by a script or an agent
+lists every file left out in its answer's `warnings`. **File ▸ Open zipped loop package…** unpacks the samples into a folder beside the zip (named
 after it, ending `_unpacked`) and opens the project unsaved: save it where you want to keep it.
 
 **File ▸ Export ▸ Project data files…** copies the project's samples into a folder without zipping.
@@ -104,7 +110,7 @@ after it, ending `_unpacked`) and opens the project unsaved: save it where you w
 | Kind | Reads | Writes |
 |---|---|---|
 | Project | `.loopproj`, zipped packages (`.zip`) | `.loopproj`, zipped packages |
-| Audio | WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC, CAF | WAV (16, 24 bit, 32 bit float), FLAC (16, 24 bit), MP3 |
+| Audio | WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC, CAF | WAV (16, 24 bit, 32 bit float), FLAC (16, 24 bit), MP3, Ogg Vorbis (desktop app) |
 | Notes | Standard MIDI Files (`.mid`, `.midi`): formats 0, 1 and 2, any ticks per beat, SMPTE time | Standard MIDI Files: format 1, or format 0 for one track; 96 ticks per beat |
 | Instruments | SoundFont 2 (`.sf2`) | |
 | States | mixer track (`.loopmix`), channel (`.loopchan`) | the same |
@@ -168,21 +174,21 @@ track's bank and program (drums on the percussion bank) instead of a built-in sy
 ## Export
 
 **File ▸ Export ▸ WAV file…** (<kbd>Ctrl</kbd>+<kbd>R</kbd>), **FLAC file…**, **MP3 file…**,
-**MIDI file…** and **All channels as WAV files…** open the export dialog set up for that kind of
+**OGG file…**, **MIDI file…** and **All channels as WAV files…** open the export dialog set up for that kind of
 file. **Export…** then asks where to save, closes the dialog and renders in the background: you
 can go on working, and playing, while it does (see [Renders in the background](#renders-in-the-background)).
-A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.mid`).
+A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.ogg`, `.mid`).
 
 ![The export dialog set to a 24 bit WAV of the full song](images/export-dialog.png)
 
 | Option | Choices | Notes |
 |---|---|---|
-| Format | WAV, FLAC, MP3, MIDI | WAV and FLAC hold the sound exactly; MP3 is a small copy; MIDI holds the notes |
+| Format | WAV, FLAC, MP3, OGG, MIDI | WAV and FLAC hold the sound exactly; MP3 and OGG (Ogg Vorbis, desktop app only) are small copies; MIDI holds the notes |
 | Range | Full song, Pattern, Loop region | The loop region must be set in the playlist first |
 | Files | One file, Mixer tracks, Channels, Playlist tracks | Split exports write numbered files in a folder. Mixer tracks contain each audible insert after its effects, pan and fader, including returns fed by sends. Channels render one channel at a time. Playlist tracks (song or loop) render each track’s clips from the start of the range, with automation from every lane |
 | Include master | on, off | With Mixer tracks, also write the full mix (normally `00 Master.wav`). Master effects applies to that file alone in this mode |
 | Sample rate | 44.1, 48, 88.2, 96 kHz | MP3: 44.1 or 48 kHz |
-| Bit depth | 16 bit, 24 bit, 32 bit float | FLAC: 16 or 24. MP3 shows **Bitrate** instead: 128, 160, 192, 256 or 320 kbit/s |
+| Bit depth | 16 bit, 24 bit, 32 bit float | FLAC: 16 or 24. MP3 and OGG show **Bitrate** instead: 128, 160, 192, 256 or 320 kbit/s |
 | Dither | on, off | A trace of noise that hides the rounding to 16 bits |
 | Tail | Cut at the end, Ring out, Wrap to the start | What happens to sound past the last bar. Wrap mixes it into the start for a seamless loop |
 | Longest tail | 1, 2, 4, 8, 16 s | A ringing tail ends at silence, or after this long |
@@ -259,7 +265,6 @@ longer have any.
 - Your own templates are not listed in the **New from template** menu: they open by command.
 - The demo songs and the starter templates were checked by rendering them and measuring the result
   (length, level, a hit on every downbeat, every note in key and on the grid), not by ear.
-- No Ogg Vorbis export.
 - A render that is cancelled while it encodes or writes a file stops when that file is done, not in
   the middle of it. Closing LoopCraft waits that long.
 - The strip of background renders was looked at in the headless harness, where a frame is the clock;
@@ -299,7 +304,6 @@ longer have any.
   on the window from the file manager opens the dialog wherever it is dropped; only a drag out of
   the browser lands on the panel under the pointer.
 - A tempo that ramps is written to a MIDI file as small steps, and comes back as steps.
-- SoundFonts and sliced loops are not yet packed into zipped packages.
 - A project refers to samples by path: move the files and the Sampler shows "not found — click to
   replace".
 - The file pickers were not exercised for this manual: saving, opening, importing and exporting
