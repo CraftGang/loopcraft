@@ -59,6 +59,11 @@ pub struct Note {
     pub cutoff: f32,
     /// What the note adds to its instrument's filter resonance, -1..1 as `cutoff`.
     pub resonance: f32,
+    /// How long the note takes to let go, -1..1: its instrument's release, `2^(2 × release)` times
+    /// as long (a quarter to four times; 0 leaves it). An instrument without a release ignores it.
+    /// Left out of the file at 0.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub release: f32,
     /// A muted note stays in the pattern but makes no sound.
     pub muted: bool,
     /// A slide note starts no sound of its own: it glides the notes its channel is holding to
@@ -72,7 +77,20 @@ pub struct Note {
 
 impl Default for Note {
     fn default() -> Self {
-        Note { start: 0, len: STEP, key: ROOT_KEY, vel: 0.78, pan: 0.0, fine: 0.0, cutoff: 0.0, resonance: 0.0, muted: false, slide: false, porta: false }
+        Note {
+            start: 0,
+            len: STEP,
+            key: ROOT_KEY,
+            vel: 0.78,
+            pan: 0.0,
+            fine: 0.0,
+            cutoff: 0.0,
+            resonance: 0.0,
+            release: 0.0,
+            muted: false,
+            slide: false,
+            porta: false,
+        }
     }
 }
 
@@ -334,6 +352,10 @@ pub struct Marker {
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+fn is_zero_f32(x: &f32) -> bool {
+    *x == 0.0
 }
 
 fn is_false(b: &bool) -> bool {

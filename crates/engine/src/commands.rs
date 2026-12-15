@@ -740,6 +740,7 @@ pub(crate) fn apply_note(p: &Value, n: &mut Note) {
     set_f32(p, "pan", &mut n.pan, -1.0, 1.0);
     set_f32(p, "cutoff", &mut n.cutoff, -1.0, 1.0);
     set_f32(p, "resonance", &mut n.resonance, -1.0, 1.0);
+    set_f32(p, "release", &mut n.release, -1.0, 1.0);
     if let Some(on) = flag(p, "slide") {
         n.slide = on;
     }

@@ -147,7 +147,7 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         addressed!(
-            ", velocity? (0–1), pan? (-1–1), fine? (cents), cutoff? and resonance? (-1–1, added to the instrument's filter knobs), start?, len? (ticks), muted?, slide?, porta?, relative? (the numbers are added to each note's own)"
+            ", velocity? (0–1), pan? (-1–1), fine? (cents), cutoff? and resonance? (-1–1, added to the instrument's filter knobs), release? (-1–1: the instrument's release times 2^(2×release)), start?, len? (ticks), muted?, slide?, porta?, relative? (the numbers are added to each note's own)"
         ),
         props,
     ),
@@ -534,6 +534,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("fine", (-100.0, 100.0, |n| &mut n.fine)),
     ("cutoff", (-1.0, 1.0, |n| &mut n.cutoff)),
     ("resonance", (-1.0, 1.0, |n| &mut n.resonance)),
+    ("release", (-1.0, 1.0, |n| &mut n.release)),
 ];
 
 fn level(p: &Value) -> Result<Level> {
@@ -1171,7 +1172,20 @@ mod tests {
         let old: Note = serde_json::from_value(json!({"start": 48, "len": 24, "key": 64, "vel": 0.5, "pan": -0.25})).unwrap();
         assert_eq!(
             old,
-            Note { start: 48, len: 24, key: 64, vel: 0.5, pan: -0.25, fine: 0.0, cutoff: 0.0, resonance: 0.0, muted: false, slide: false, porta: false }
+            Note {
+                start: 48,
+                len: 24,
+                key: 64,
+                vel: 0.5,
+                pan: -0.25,
+                fine: 0.0,
+                cutoff: 0.0,
+                resonance: 0.0,
+                release: 0.0,
+                muted: false,
+                slide: false,
+                porta: false
+            }
         );
     }
 
@@ -1444,15 +1458,28 @@ mod tests {
     #[test]
     fn props_set_everything_at_once_or_change_it_by_an_amount() {
         let mut s = session(&[(0, 24, 60), (48, 24, 62)]);
-        let all = json!({"velocity": 0.5, "pan": -0.25, "fine": 30, "cutoff": -0.5, "resonance": 0.25, "start": 12, "len": 36, "muted": true, "slide": true, "porta": true, "indexes": [0]});
+        let all = json!({"velocity": 0.5, "pan": -0.25, "fine": 30, "cutoff": -0.5, "resonance": 0.25, "release": -0.75, "start": 12, "len": 36, "muted": true, "slide": true, "porta": true, "indexes": [0]});
         assert_eq!(run(&mut s, "note.props", all)["changed"], 1);
         assert_eq!(
             stored(&s)[0],
-            Note { start: 12, len: 36, key: 60, vel: 0.5, pan: -0.25, fine: 30.0, cutoff: -0.5, resonance: 0.25, muted: true, slide: true, porta: true }
+            Note {
+                start: 12,
+                len: 36,
+                key: 60,
+                vel: 0.5,
+                pan: -0.25,
+                fine: 30.0,
+                cutoff: -0.5,
+                resonance: 0.25,
+                release: -0.75,
+                muted: true,
+                slide: true,
+                porta: true
+            }
         );
         // Relative filter changes stop at the ends of their range.
-        run(&mut s, "note.props", json!({"relative": true, "cutoff": -2, "resonance": 1, "indexes": [0]}));
-        assert_eq!((stored(&s)[0].cutoff, stored(&s)[0].resonance), (-1.0, 1.0));
+        run(&mut s, "note.props", json!({"relative": true, "cutoff": -2, "resonance": 1, "release": 2, "indexes": [0]}));
+        assert_eq!((stored(&s)[0].cutoff, stored(&s)[0].resonance, stored(&s)[0].release), (-1.0, 1.0, 1.0));
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(run(&mut s, "note.props", json!({"relative": true, "velocity": 0.75, "start": -30, "len": -100, "fine": -50}))["changed"], 2);
         assert_eq!((notes(&s), levels(&s, |n| n.fine), stored(&s)[0].vel), (vec![(0, 1, 60), (18, 1, 62)], vec![-20.0, -50.0], 1.0));
