@@ -23,8 +23,8 @@ use clap_sys::ext::audio_ports::{CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, cla
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_host_gui, clap_plugin_gui, clap_window, clap_window_handle};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency, clap_plugin_latency};
 use clap_sys::ext::params::{
-    CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED, clap_host_params, clap_param_info,
-    clap_plugin_params,
+    CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_ALL, clap_host_params,
+    clap_param_info, clap_plugin_params,
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
@@ -209,6 +209,9 @@ struct HostData {
     /// And the plugin destroyed it itself (`was_destroyed`): it is only acknowledged with
     /// `destroy`, never hidden.
     destroyed: AtomicBool,
+    /// It rescanned all its parameters (`CLAP_PARAM_RESCAN_ALL`), which invalidates the cookies
+    /// it gave them: changes go out with none from then on.
+    rescanned: AtomicBool,
 }
 
 static HOST_NAME: &CStr = c"LoopCraft";
@@ -306,7 +309,12 @@ static GUI: clap_host_gui = clap_host_gui {
 
 static LATENCY: clap_host_latency = clap_host_latency { changed: Some(host_nothing) };
 
-unsafe extern "C" fn params_rescan(_host: *const clap_host, _flags: u32) {}
+unsafe extern "C" fn params_rescan(host: *const clap_host, flags: u32) {
+    if flags & CLAP_PARAM_RESCAN_ALL != 0 {
+        // SAFETY: the plugin calls back with the host it was given.
+        unsafe { data(host) }.rescanned.store(true, Ordering::Release);
+    }
+}
 unsafe extern "C" fn params_clear(_host: *const clap_host, _id: u32, _flags: u32) {}
 
 static PARAMS: clap_host_params = clap_host_params { rescan: Some(params_rescan), clear: Some(params_clear), request_flush: Some(host_nothing) };
@@ -908,6 +916,7 @@ impl Played for Clap {
         // The parameter changes, on the block's frames, each sent with its cookie.
         self.values.clear();
         let last = frames as u32 - 1;
+        let cookies = !instance.data.rescanned.load(Ordering::Acquire);
         for c in self.pending.drain(..) {
             let Ok(at) = instance.params.binary_search_by_key(&c.id, |(p, _)| p.id) else { continue };
             let (param, cookie) = &instance.params[at];
@@ -923,7 +932,7 @@ impl Played for Clap {
                     flags: 0,
                 },
                 param_id: c.id,
-                cookie: *cookie as *mut c_void,
+                cookie: if cookies { *cookie as *mut c_void } else { ptr::null_mut() },
                 note_id: -1,
                 port_index: -1,
                 channel: -1,

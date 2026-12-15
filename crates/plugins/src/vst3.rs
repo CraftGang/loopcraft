@@ -483,14 +483,30 @@ impl Queue {
         Some(at)
     }
 
-    /// Adds the point the host sends (`offset`, `value`), as [`Queue::put`] does; in a full queue
-    /// it takes the place of the last point, from the later of their frames, so that the block
-    /// still ends at the value last sent.
-    fn send(&self, offset: int32, value: ParamValue) {
-        if self.put(offset, value).is_none()
-            && let Some(last) = self.points.borrow_mut().last_mut()
-        {
-            *last = (last.0.max(offset), value);
+    /// Sends a jump to `value` at `frame`, the host's changes coming in frame order. The value in
+    /// force before it (the last point's, else `before`) is held on the frame before, so that a
+    /// plugin that ramps between points does not start toward it early. A second change at a
+    /// frame takes the first's place and leaves the held value as it was. In a full queue the
+    /// latest points give way until the jump fits: every point kept stays on the frame it was
+    /// sent for, and the block still ends at the value last sent.
+    fn jump(&self, frame: int32, value: ParamValue, before: ParamValue) {
+        let mut points = self.points.borrow_mut();
+        if let Some(point) = points.iter_mut().find(|(o, _)| *o == frame) {
+            point.1 = value;
+            return;
+        }
+        points.retain(|(o, _)| *o < frame);
+        loop {
+            let held = frame > 0 && points.last().is_none_or(|(o, _)| *o < frame - 1);
+            if points.len() + 1 + usize::from(held) <= MAX_POINTS {
+                if held {
+                    let was = points.last().map_or(before, |p| p.1);
+                    points.push((frame - 1, was));
+                }
+                points.push((frame, value));
+                return;
+            }
+            points.pop();
         }
     }
 }
@@ -741,7 +757,15 @@ impl Instance {
             made.sync_controller();
         }
         made.set_up(rate, max_block, instrument)?;
-        (made.params, made.values) = made.read_params()?.into_iter().unzip();
+        match made.read_params() {
+            Ok(params) => (made.params, made.values) = params.into_iter().unzip(),
+            Err(error) => {
+                // It crashed: letting go of what it holds would call its code again, outside the
+                // guard. It is left as it is, its bundle loaded, as a crashed copy is.
+                std::mem::forget(made);
+                return Err(error);
+            }
+        }
         Ok(made)
     }
 
@@ -1181,7 +1205,7 @@ impl Played for Vst3 {
         if let Ok(mut edits) = instance.edits.try_lock() {
             for (id, value) in edits.drain(..) {
                 if let Some(queue) = self.changes.queue(id).and_then(|at| self.changes.queues.get(at)) {
-                    queue.send(0, value);
+                    queue.jump(0, value, value);
                 }
                 if let Ok(at) = instance.params.binary_search_by_key(&id, |p| p.id)
                     && let Some(was) = self.last.get_mut(at)
@@ -1201,12 +1225,7 @@ impl Played for Vst3 {
             }
             let (frame, value) = (int32::try_from(c.at).unwrap_or(int32::MAX).min(end), f64::from(c.value.clamp(0.0, 1.0)));
             if let Some(queue) = self.changes.queue(c.id).and_then(|q| self.changes.queues.get(q)) {
-                if frame > 0
-                    && let Some(was) = self.last.get(at)
-                {
-                    queue.send(frame - 1, *was);
-                }
-                queue.send(frame, value);
+                queue.jump(frame, value, self.last.get(at).copied().unwrap_or(value));
             }
             if let Some(was) = self.last.get_mut(at) {
                 *was = value;

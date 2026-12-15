@@ -31,6 +31,10 @@ const SPLIT: TUID = [9; 16];
 const LATE: u32 = 64;
 /// The synth's edit controller.
 const CONTROLLER: TUID = [7; 16];
+/// An effect whose controller crashes when asked for its parameters, and that controller. Not
+/// listed: it is made by its id.
+const BROKEN_PARAMS: TUID = [11; 16];
+const CRASHING_CONTROLLER: TUID = [12; 16];
 
 thread_local! {
     /// The process context the last block played on this thread was handed, `None` for none.
@@ -45,18 +49,32 @@ struct Stand {
     gain: Cell<f32>,
     /// It notes in [`RELEASED`] when it goes: the split stand-in's processor.
     noted: bool,
+    /// The controller class it names, when not the synth's.
+    controller: Option<TUID>,
 }
 
 impl Stand {
     fn new(instrument: bool, noted: bool) -> Stand {
-        Stand { instrument, held: Default::default(), gain: Cell::new(0.5), noted }
+        Stand::naming(instrument, noted, instrument.then_some(CONTROLLER))
+    }
+
+    fn naming(instrument: bool, noted: bool, controller: Option<TUID>) -> Stand {
+        Stand { instrument, held: Default::default(), gain: Cell::new(0.5), noted, controller }
     }
 }
+
+/// The effect with the crashing controller was let go: its code was called again, outside the
+/// guard, after it crashed.
+#[cfg_attr(not(guarded), allow(dead_code))]
+static BROKEN_RELEASED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl Drop for Stand {
     fn drop(&mut self) {
         if self.noted {
             RELEASED.lock().unwrap().push("processor");
+        }
+        if self.controller == Some(CRASHING_CONTROLLER) {
+            BROKEN_RELEASED.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -76,9 +94,9 @@ impl IPluginBaseTrait for Stand {
 
 impl IComponentTrait for Stand {
     unsafe fn getControllerClassId(&self, class_id: *mut TUID) -> tresult {
-        match unsafe { class_id.as_mut() } {
-            Some(class_id) if self.instrument => {
-                *class_id = CONTROLLER;
+        match (unsafe { class_id.as_mut() }, self.controller) {
+            (Some(class_id), Some(controller)) => {
+                *class_id = controller;
                 kResultOk
             }
             _ => kResultFalse,
@@ -237,8 +255,11 @@ const MODE: ParamID = 12;
 const HIDDEN: ParamID = 13;
 const LEVEL: ParamID = 14;
 
-/// The synth's edit controller: its parameters, and no state or editor of its own.
-struct Controller;
+/// The synth's edit controller: its parameters, and no state or editor of its own. A crashing
+/// one crashes when asked how many it has.
+struct Controller {
+    crash: bool,
+}
 
 impl Class for Controller {
     type Interfaces = (IEditController,);
@@ -264,6 +285,10 @@ impl IEditControllerTrait for Controller {
         kResultOk
     }
     unsafe fn getParameterCount(&self) -> int32 {
+        if self.crash {
+            // An access violation, as a plugin with a bug makes one.
+            unsafe { (16 as *mut u8).write_volatile(1) };
+        }
         4
     }
     unsafe fn getParameterInfo(&self, index: int32, info: *mut ParameterInfo) -> tresult {
@@ -481,11 +506,12 @@ impl IPluginFactoryTrait for Factory {
     unsafe fn createInstance(&self, cid: FIDString, iid: FIDString, obj: *mut *mut c_void) -> tresult {
         let wanted = unsafe { std::slice::from_raw_parts(cid.cast::<u8>(), 16) };
         let iid = unsafe { std::slice::from_raw_parts(iid.cast::<u8>(), 16) };
-        if wanted == CONTROLLER.map(byte) {
+        if wanted == CONTROLLER.map(byte) || wanted == CRASHING_CONTROLLER.map(byte) {
             if iid != IEditController::IID {
                 return kResultFalse;
             }
-            let made = ComWrapper::new(Controller).to_com_ptr::<IEditController>().map(|p| p.into_raw().cast());
+            let crash = wanted == CRASHING_CONTROLLER.map(byte);
+            let made = ComWrapper::new(Controller { crash }).to_com_ptr::<IEditController>().map(|p| p.into_raw().cast());
             unsafe { *obj = made.unwrap_or(std::ptr::null_mut()) };
             return if made.is_some() { kResultOk } else { kResultFalse };
         }
@@ -496,12 +522,13 @@ impl IPluginFactoryTrait for Factory {
             unsafe { *obj = Component::make() };
             return kResultOk;
         }
-        let instrument = match wanted {
-            w if w == SYNTH.map(byte) => true,
-            w if w == HALF.map(byte) => false,
+        let (instrument, controller) = match wanted {
+            w if w == SYNTH.map(byte) => (true, Some(CONTROLLER)),
+            w if w == HALF.map(byte) => (false, None),
+            w if w == BROKEN_PARAMS.map(byte) => (false, Some(CRASHING_CONTROLLER)),
             _ => return kInvalidArgument,
         };
-        let stand = ComWrapper::new(Stand::new(instrument, false));
+        let stand = ComWrapper::new(Stand::naming(instrument, false, controller));
         let made: Option<*mut c_void> = if iid == IComponent::IID {
             stand.to_com_ptr::<IComponent>().map(|p| p.into_raw().cast())
         } else if iid == IPluginBase::IID {
@@ -655,4 +682,52 @@ fn a_parameter_changed_more_often_than_its_queue_holds_ends_at_its_last_value() 
     synth.process(&note, &Transport::default(), &mut l, &mut r);
     assert_eq!(CHANGED.with_borrow(|changed| changed.last().copied()), Some((GAIN, 31, 1.0)));
     assert_eq!(l[31], 2.0, "the block ends at the gain last sent");
+}
+
+#[test]
+fn separate_jumps_past_what_a_queue_holds_keep_their_frames() {
+    let _module = module();
+    let mut synth = copy(&SYNTH, &[]);
+    // Nine jumps three frames apart, two points each: the queue holds sixteen, so the eighth gives
+    // way to the ninth, which still jumps from the seventh's value on its own frame.
+    let changes: Vec<Change> = (0..9).map(|k| Change { id: GAIN, at: 2 + 3 * k, value: (k + 1) as f32 / 10.0 }).collect();
+    synth.automate(&changes);
+    let (mut l, mut r) = (vec![0.0; 32], vec![0.0; 32]);
+    synth.process(&[], &Transport::default(), &mut l, &mut r);
+    let value = |k: u32| f64::from((k + 1) as f32 / 10.0);
+    let mut expected = vec![];
+    let mut was = 0.25;
+    for k in (0..7).chain([8]) {
+        let at = (2 + 3 * k) as i32;
+        expected.extend([(GAIN, at - 1, was), (GAIN, at, value(k))]);
+        was = value(k);
+    }
+    assert_eq!(CHANGED.with_borrow(Clone::clone), expected);
+}
+
+#[test]
+fn a_second_change_on_a_frame_leaves_the_value_before_it_alone() {
+    let _module = module();
+    let mut synth = copy(&SYNTH, &[]);
+    // Two at frame 10, and two past the end that both land on the last frame.
+    synth.automate(&[
+        Change { id: GAIN, at: 10, value: 0.5 },
+        Change { id: GAIN, at: 10, value: 1.0 },
+        Change { id: MODE, at: 40, value: 0.5 },
+        Change { id: MODE, at: 50, value: 1.0 },
+    ]);
+    let (mut l, mut r) = (vec![0.0; 32], vec![0.0; 32]);
+    synth.process(&[], &Transport::default(), &mut l, &mut r);
+    assert_eq!(CHANGED.with_borrow(Clone::clone), vec![(GAIN, 9, 0.25), (GAIN, 10, 1.0), (MODE, 30, 0.25), (MODE, 31, 1.0)]);
+}
+
+#[test]
+#[cfg(guarded)]
+fn a_plugin_whose_controller_crashes_telling_its_parameters_does_not_load() {
+    let _module = module();
+    let made = load(Path::new("stand.vst3"), &hex(&BROKEN_PARAMS.map(|b| b as std::ffi::c_char)), &[], 48000.0, 512);
+    let error = made.err().unwrap();
+    assert!(error.contains("was stopped after"), "{error}");
+    // The crashed copy is left as it is: nothing lets go of what it holds outside the guard.
+    assert!(!BROKEN_RELEASED.load(Ordering::SeqCst));
 }

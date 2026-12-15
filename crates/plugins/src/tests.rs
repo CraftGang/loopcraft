@@ -17,7 +17,8 @@ use clap_sys::events::{
 };
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_gui_resize_hints, clap_host_gui, clap_plugin_gui, clap_window};
 use clap_sys::ext::params::{
-    CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED, clap_param_info, clap_plugin_params,
+    CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_ALL, clap_host_params,
+    clap_param_info, clap_plugin_params,
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
@@ -583,4 +584,22 @@ fn a_parameter_change_reaches_the_plugin_at_its_frame_and_only_in_its_block() {
     synth.process(&[], &Transport::default(), &mut [], &mut []);
     synth.process(&[], &Transport::default(), &mut l, &mut r);
     assert!(CHANGED.with_borrow(Vec::is_empty), "an empty block's changes reached the next one");
+}
+
+#[test]
+fn a_plugin_that_rescans_all_its_parameters_is_sent_no_cookie() {
+    let _lib = library();
+    let mut synth = load("test.synth", &[]);
+    // Its host, as its editor is shown.
+    let instance = clap::instance(synth.handle()).unwrap();
+    instance.open_editor("Synth").unwrap();
+    let (_, host) = SHOWN.get();
+    instance.close_editor();
+    let params = unsafe { (*host).get_extension.map(|get| get(host, CLAP_EXT_PARAMS.as_ptr())) }.unwrap_or(ptr::null()).cast::<clap_host_params>();
+    // Its cookies are no longer valid once it rescans all its parameters (CLAP).
+    unsafe { (*params).rescan.unwrap()(host, CLAP_PARAM_RESCAN_ALL) };
+    synth.automate(&[Change { id: GAIN, at: 0, value: 1.0 }]);
+    let (mut l, mut r) = (vec![0.0; 8], vec![0.0; 8]);
+    synth.process(&[], &Transport::default(), &mut l, &mut r);
+    assert_eq!(CHANGED.with_borrow(Clone::clone), vec![(0, GAIN, 0, 2.0)]);
 }
