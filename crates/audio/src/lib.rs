@@ -1639,7 +1639,7 @@ impl Renderer {
     ) {
         for track in 0..self.perform.lanes.len() {
             let Some(play) = self.perform.lanes.get(track).and_then(|lane| lane.playing) else { continue };
-            let Some(clip) = project.clips.get(play.clip).filter(|_| !project.tracks.get(track).is_some_and(|t| t.muted)) else { continue };
+            let Some(clip) = project.clips.get(play.clip).filter(|_| project.track_audible(track)) else { continue };
             let len = f64::from(clip.len.max(1));
             let mut pass = if play.mode.loops() { ((t0 - play.origin) / len).floor().max(0.0) } else { 0.0 };
             self.lane = track + 1;
@@ -1669,7 +1669,7 @@ impl Renderer {
             PlayMode::Pattern(i) => spans.push((i, t0, t1, 0.0, 0)),
             PlayMode::Song if self.performing() => self.launched(&project, channels, (t0, t1), delay, tps, &mut spans),
             PlayMode::Song => {
-                for clip in project.clips.iter().filter(|c| !c.muted && !project.tracks.get(c.track).is_some_and(|t| t.muted)) {
+                for clip in project.clips.iter().filter(|c| !c.muted && project.track_audible(c.track)) {
                     self.place(&project, channels, clip, (f64::from(clip.start), f64::from(clip.end())), (t0, t1), delay, tps, &mut spans);
                 }
             }
@@ -2791,7 +2791,7 @@ fn automation_at(project: &Project, pos: f64) -> impl Iterator<Item = (&Target, 
 
 /// [`automation_at`], of the targets `of` takes (the others' curves are not read).
 fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool) -> impl Iterator<Item = (&Target, f32)> {
-    project.clips.iter().filter(|c| !c.muted && !project.tracks.get(c.track).is_some_and(|t| t.muted)).filter_map(move |clip| {
+    project.clips.iter().filter(|c| !c.muted && project.track_audible(c.track)).filter_map(move |clip| {
         let ClipSource::Automation { index } = clip.source else { return None };
         let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
         let auto = project.automation.get(index).filter(|auto| pos >= start && pos < end && of(&auto.target))?;
@@ -2867,7 +2867,7 @@ impl TempoMap {
                 let ClipSource::Automation { index } = clip.source else { return None };
                 let auto = p.automation.get(index).filter(|auto| auto.target == Target::Tempo)?;
                 let placed = (clip.start, clip.len, clip.offset, clip.muted);
-                Some((placed, p.tracks.get(clip.track).map(|t| t.muted), auto.points.as_slice(), &auto.lfo))
+                Some((placed, p.tracks.get(clip.track).map(|_| !p.track_audible(clip.track)), auto.points.as_slice(), &auto.lfo))
             })
         }
         std::ptr::eq(was, now) || (was.tempo.to_bits() == now.tempo.to_bits() && tempo_clips(was).eq(tempo_clips(now)))

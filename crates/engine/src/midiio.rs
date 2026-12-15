@@ -1052,7 +1052,7 @@ fn thinned(map: Vec<(u32, f32)>, what: &str, r: &mut Report) -> Vec<(u32, f32)> 
 /// holds as many tracks as it can.
 fn playing_track(project: &mut Project, from: u32, to: u32) -> Option<usize> {
     let clear = |t: usize| !project.clips.iter().any(|c| c.track == t && c.start < to && c.start.saturating_add(c.len) > from);
-    let open = project.tracks.iter().enumerate().find(|(t, track)| !track.locked && !track.muted && clear(*t)).map(|(t, _)| t);
+    let open = project.tracks.iter().enumerate().find(|(t, track)| !track.locked && project.track_audible(*t) && clear(*t)).map(|(t, _)| t);
     open.or_else(|| {
         (project.tracks.len() < loopcraft_project::MAX_TRACKS).then(|| {
             project.tracks.push(loopcraft_project::Track::default());
@@ -1424,7 +1424,7 @@ fn tempo_clips(project: &Project) -> impl Iterator<Item = (&Clip, &AutomationCli
 }
 
 fn plays(project: &Project, clip: &Clip) -> bool {
-    !clip.muted && !project.tracks.get(clip.track).is_some_and(|t| t.muted)
+    !clip.muted && project.track_audible(clip.track)
 }
 
 /// The tempo map of the song: the tempo wherever a tempo clip starts, ends or has a point, and

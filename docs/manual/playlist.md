@@ -175,6 +175,37 @@ only its name and mute light; arm it for recording from its menu.
 | Insert track above, Delete track, Move up, Move down | Clips move with their track |
 | Height | Small (24), normal (48) or large (80 points); <kbd>Alt</kbd>+wheel gives any other |
 | Mixer track | Routes sounds dropped on this lane to the chosen mixer track. The link follows the mixer track when it moves. Deleting the mixer track or choosing **None** clears the link |
+| Group with the track below, Take the track below into the group, Ungroup | See [Track groups](#track-groups) |
+
+### Track groups
+
+A group gathers tracks that follow one another, such as the drums spread over several tracks, under
+a header row of its own. **Group with the track below** in a track's menu starts one with that track
+and the next, named *Group 1* and in the first track's colour; **Take the track below into the
+group**, from the group's last track, makes it one longer.
+
+The header row sits above the group's first track:
+
+- The arrow at its left folds the group: its tracks go out of sight, and the row shows where their
+  clips lie. Their clips go on playing, out of reach of edits: they drop out of the selection,
+  **Ctrl+A** and the keyboard cursor pass them by, and the members of a clip group on folded
+  tracks stay where they are when the rest is moved or deleted. Nothing lands on the row or on
+  the folded tracks: a click, a drop or a paint stroke over the row lays nothing, a clip dragged
+  over it keeps its track and moves only in time, a paste with the pointer over it goes to the
+  copied clips' own tracks, and a move or a paste (an insertion paste too) that would take one of
+  several clips onto a folded track is refused. **Ungroup** on a clip leaves its clip group's
+  members on folded tracks grouped. The arrow again unfolds it.
+- The light at its right mutes every track of the group, whatever each is set to itself; again
+  brings them back. A muted group is left out of an export and the MIDI output as a muted track
+  is. **Solo** on one of its tracks lets that track be heard; the group is muted again when the
+  solo ends, or once any track's mute is set by hand.
+- Double-click its name to rename it. Right-click it for **Rename…**, **Color…** and **Ungroup**,
+  which leaves the tracks where they are.
+
+A group's tracks stay together. A track inserted or moved between two of them joins the group; one
+moved away from them leaves it, and a group goes with its last track. **Reset empty playlist
+tracks** leaves each track it resets in its group. Each arrangement has its own
+groups, and **Clone arrangement** copies them.
 
 ### Freezing a track
 
@@ -317,7 +348,11 @@ the clip under it, <kbd>Shift</kbd>+arrows select, <kbd>Alt</kbd>+arrows move th
 
 ## Known limits
 
-- No track grouping, and no folding of tracks.
+- A group holds tracks only, not other groups, and has no solo and no mixer track of its own.
+- The playlist's cursor steps over a group's header row and a folded group's tracks. In the track
+  headers a group's header row is a row of their arrow-key grid (fold arrow, name, mute light, all
+  in the headers' one Tab stop), and the arrows step over its tracks while it is folded, bringing
+  the next row shown into sight.
 - A clip cut inside one of its fades (split, slice, chop, a cut of time) shares the fade between
   the two parts: the part that keeps the clip's end keeps the whole fade and stops where the fade
   had got to, and the other part fades over what was left of it, to or from silence. So the level

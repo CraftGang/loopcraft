@@ -323,7 +323,7 @@ fn stems(project: &Project, o: &RenderOptions, path: &str) -> Vec<Part> {
             .tracks
             .iter()
             .enumerate()
-            .filter(|(i, track)| !track.muted && sounds(*i))
+            .filter(|(i, _)| project.track_audible(*i) && sounds(*i))
             .map(|(i, track)| {
                 let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
                 Part { file: file(i + 1, &name), lane: Some(i), ..Part::default() }

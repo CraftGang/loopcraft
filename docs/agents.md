@@ -404,6 +404,9 @@ its tests hand the app scripted devices. What an agent can drive anywhere:
 |---|---|
 | `playlist.trackHeight` | `height` (points, 16 to 280, or `small`, `normal`, `large`), `track?` (every track when left out). Answers `height`. Pass `drag` to make a run of them one undo step, as the Alt+wheel does |
 | `playlist.track` | `height` takes the same as above |
+| `playlist.groupTracks` | `from`, `to` (the first and last track of a run), `name?`, `group?` (the id of a group next to the run, which it joins). A track of another group leaves it. Answers `group`, the id. A group is in `track_groups` (`id`, `name`, `color`, `folded`, `muted`), and its tracks carry its id as `group` |
+| `playlist.ungroupTracks` | `group` (id). The tracks stay where they are |
+| `playlist.trackGroup` | `group` (id), `name?`, `color?`, `folded?` (its tracks out of sight in the playlist; their clips still play), `muted?` (its tracks silent, whatever each is set to). A command that takes `clips` acts on a folded group's clips as on any: pass `"inSight": true` to act as the playlist does, where a member of a clip group on a folded track is left out unless named, and `playlist.moveClips` and `playlist.pasteClips` refuse to land a clip on a folded track |
 | `browser.favorite` | `path` (a file) or `item` (a browser row's id, for an instrument, an effect or a preset), `on?` (toggles when left out). Answers the favourites of that kind. An automation clip's row (`browser.automation<i>`) is refused: use `automation.favorite` |
 | `automation.favorite` | `automation` (the clip's index), `on?` (`true` or `false`; toggles when left out). Stars the automation clip for the browser's Favourites, or takes its star off. Answers `automation` and `on` |
 | `browser.favorites` | The favourite files, then the favourite items, then the open project's starred automation clips as their rows' ids (`browser.automation<i>`) |
@@ -420,7 +423,8 @@ project's clip in the same place is not starred), and starring it is an edit tha
 `ui_widgets` lists what is on screen. The patterns: `transport.play`, `transport.tempo`, `transport.position` (a read-out: a screen reader is told `Position: bar:step:tick`),
 `view.mixer`, `snap`, `pattern.picker` (its rows are `pattern.picker.<n>`), `rack.<channel>.step<n>`, `rack.<channel>.volume`,
 `rack.<channel>.name`, `playlist.grid`, `playlist.clip<n>`, `playlist.track<n>.mute`, `playlist.track<n>.arm`, `playlist.track<n>.more` (the
-track's menu key; it and the arm light only on a track 40 points tall or more), `playlist.scroll.x` (the overview over the ruler:
+track's menu key; it and the arm light only on a track 40 points tall or more), `playlist.group<id>.fold`, `.mute` and `.name` (a
+group's header row; its menu `playlist.group<id>.menu.<item>`), `playlist.scroll.x` (the overview over the ruler:
 drag its window to scroll, its edges to zoom), `playlist.marker<n>` (a tab of the marker lane: click, drag, double-click), `piano.grid`,
 `piano.note<n>`, `piano.keys`, `piano.ruler`, `piano.tool.<tool>`, `piano.channel`, `piano.stamp`,
 `piano.tools` (its entries are `piano.menu.<item>`, a tool's dialog `piano.menu.dialog.<tool>` with
