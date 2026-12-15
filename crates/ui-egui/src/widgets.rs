@@ -329,8 +329,8 @@ pub fn menu_header(ui: &mut Ui, text: &str) {
 }
 
 /// The installed instruments on offer (favourites first, hidden ones left out), under a header,
-/// as entries `<menu>.installed.<n>` of a menu, `n` the plugin's place in the full list. A long
-/// list scrolls, so that every entry can be reached. Returns the `plugin` that
+/// as entries `<menu>.installed.<n>` of a menu, `n` the plugin's place in the full list. Lay it out
+/// in [`menu_scroll`] with the entries above it, so that a long list can be reached. Returns the `plugin` that
 /// `plugin.addInstalled` takes for the one clicked: its format, path and id, which still name it
 /// if a scan replaces the list in between.
 pub fn installed_instruments(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str) -> Option<serde_json::Value> {
@@ -341,14 +341,22 @@ pub fn installed_instruments(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str) ->
     ui.separator();
     menu_header(ui, "Installed");
     let mut picked = None;
-    egui::ScrollArea::vertical().id_salt((menu, "installed")).max_height(320.0).show(ui, |ui| {
-        for (n, f) in offered {
-            if menu_item(app, ui, menu, &format!("installed.{n}"), &f.name, true) {
-                picked = Some(serde_json::json!({"format": f.format, "path": f.path, "id": f.id}));
-            }
+    for (n, f) in offered {
+        if menu_item(app, ui, menu, &format!("installed.{n}"), &f.name, true) {
+            picked = Some(serde_json::json!({"format": f.format, "path": f.path, "id": f.id}));
         }
-    });
+    }
     picked
+}
+
+/// The rest of an open menu, `body`, in a scroll area no taller than the room the window leaves
+/// it, so that every entry of a long menu can be reached at any window size and interface scale.
+/// (A menu is kept inside the window; what is taller than the window is cut off.)
+pub fn menu_scroll<R>(ui: &mut Ui, id: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
+    // The window's height, less what the menu shows above this and its frame and margins.
+    let above = ui.cursor().top() - ui.min_rect().top();
+    let room = (ui.ctx().content_rect().height() - above - 24.0).max(MENU_ROW_H * 3.0);
+    egui::ScrollArea::vertical().id_salt((id, "scroll")).max_height(room).show(ui, body).inner
 }
 
 /// A menu label as the item part of its automation id: `Rotate left` → `rotateLeft`.

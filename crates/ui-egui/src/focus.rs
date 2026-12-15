@@ -1289,6 +1289,43 @@ mod tests {
         assert_eq!((project.channels.len(), project.channels.last().map(|c| c.plugin.name())), (channels + 1, Some("Pad 59")));
     }
 
+    /// A 1024 × 600 window at 200 %: the built-in instruments alone are taller than the window,
+    /// and both Add menus still reach the last installed instrument, by pointer and by keys.
+    #[test]
+    fn a_window_too_short_for_the_add_menus_still_reaches_every_instrument() {
+        crate::pickers::tests::installed();
+        let mut session = Session::default();
+        session.view.browser = false;
+        crate::rig::tiled(&mut session);
+        let mut rig = Rig::sized(session, 1.0 / 60.0, egui::vec2(512.0, 300.0), 2.0, |app| app);
+        let none = Modifiers::NONE;
+        let shown = |rig: &Rig, id: &str| {
+            let app = rig.app();
+            app.last_widgets.iter().rposition(|(w, _)| w == id).is_some_and(|n| !app.last_clipped.contains(&n)) && rig.rect(id).bottom() <= 300.0
+        };
+        // By pointer, in each menu: the last one is scrolled to and added.
+        for (menu, entry) in [("rack.add", "rack.add.menu.installed.59"), ("menu.add", "menu.add.installed.59")] {
+            let channels = rig.app().session.project.channels.len();
+            rig.click(menu);
+            assert!(rig.has(entry) && !shown(&rig, entry), "{entry} starts out of sight");
+            rig.click(entry);
+            let project = &rig.app().session.project;
+            assert_eq!((project.channels.len(), project.channels.last().map(|c| c.plugin.name())), (channels + 1, Some("Pad 59")), "{menu}");
+            rig.key("Escape");
+        }
+        // By keys: End brings the last into sight, Home the first back.
+        press(&mut rig, none, Key::F10);
+        while at(&rig) != "menu.add" {
+            press(&mut rig, none, Key::ArrowRight);
+        }
+        press(&mut rig, none, Key::ArrowDown);
+        let first = at(&rig);
+        press(&mut rig, none, Key::End);
+        assert!(at(&rig) == "menu.add.installed.59" && shown(&rig, "menu.add.installed.59"), "{}", at(&rig));
+        press(&mut rig, none, Key::Home);
+        assert!(at(&rig) == first && shown(&rig, &first), "{}", at(&rig));
+    }
+
     #[test]
     fn the_menu_bar_is_opened_walked_and_left_by_keys() {
         let mut rig = rig();
