@@ -1499,6 +1499,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: 
                 r.lost("note pans", usize::from(n.pan != 0.0));
                 r.lost("note fine pitches", usize::from(n.fine != 0.0));
                 r.lost("note filter cutoffs and resonances", usize::from(n.cutoff != 0.0 || n.resonance != 0.0));
+                r.lost("note releases", usize::from(n.release != 0.0));
                 events.clear();
                 if expand {
                     chord.clear();
@@ -1520,6 +1521,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: 
                         fine: n.fine.clamp(-100.0, 100.0) / 100.0,
                         cutoff: 0.0,
                         resonance: 0.0,
+                        release: 0.0,
                         len: f64::from(n.len.max(1)),
                         seed,
                         porta: false,
@@ -1535,6 +1537,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: 
                         fine: 0.0,
                         cutoff: 0.0,
                         resonance: 0.0,
+                        release: 0.0,
                         len: f64::from(n.len.max(1)),
                         porta: false,
                     });

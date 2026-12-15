@@ -1031,7 +1031,7 @@ impl Renderer {
     pub fn note_on(&mut self, channel: usize, key: u8, vel: f32) {
         let (project, tps) = (self.project.clone(), self.ticks_per_sample(self.block_tempo()));
         self.chord.clear();
-        let note = Played { key, vel, pan: 0.0, fine: 0.0, cutoff: 0.0, resonance: 0.0, len: f64::INFINITY, seed: u32::from(key), porta: false };
+        let note = Played { key, vel, pan: 0.0, fine: 0.0, cutoff: 0.0, resonance: 0.0, release: 0.0, len: f64::INFINITY, seed: u32::from(key), porta: false };
         self.play_note(&project.channels, channel, &note, 0, tps, Some((channel, key)));
     }
 
@@ -1339,6 +1339,7 @@ impl Renderer {
                 key: m.key,
                 cutoff: m.cutoff,
                 resonance: m.resonance,
+                release: m.release,
                 porta: m.porta,
             }));
             Tone::order(&mut self.chord);
@@ -1351,6 +1352,7 @@ impl Renderer {
             fine: n.fine.clamp(-100.0, 100.0) / 100.0,
             cutoff: n.cutoff,
             resonance: n.resonance,
+            release: n.release,
             len: f64::from(n.len.max(1)),
             seed: n.start.wrapping_mul(131).wrapping_add(id),
             porta: n.porta,
@@ -1539,6 +1541,9 @@ impl Renderer {
             v.porta_in = (e.porta && s.porta() > 0.0).then_some(frames);
             if (e.cutoff, e.resonance) != (0.0, 0.0) {
                 v.shift_filter(ch, e.cutoff, e.resonance);
+            }
+            if e.release != 0.0 {
+                v.stretch_release(e.release);
             }
             v.played = played;
             v.cue = cue;
@@ -2934,6 +2939,8 @@ mod tests_monitor;
 mod tests_more;
 #[cfg(test)]
 mod tests_note_filter;
+#[cfg(test)]
+mod tests_note_release;
 #[cfg(test)]
 mod tests_pads;
 #[cfg(test)]

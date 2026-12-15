@@ -226,6 +226,7 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
                     fine: n.fine.clamp(-100.0, 100.0) / 100.0,
                     cutoff: 0.0,
                     resonance: 0.0,
+                    release: 0.0,
                     len: f64::from(n.len.max(1)),
                     seed,
                     porta: false,
