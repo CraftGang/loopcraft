@@ -56,7 +56,8 @@ for the curve at full size.
   <kbd>Ctrl</kbd>+<kbd>A</kbd> selects every point, <kbd>Delete</kbd> removes the selected ones.
 - **Snap**: points land on the grid of the toolbar's snap setting.
 - **Slide**: dragging a point takes every point after it along, keeping their spacing and levels.
-  The switch holds for points dragged in the playlist too.
+  The switch also applies when you drag a single point with Select or in the Playlist.
+  Full-length Playlist clips follow the end of the curve. Trimmed clips keep their length.
 - The scale at the left reads in the target's units.
 
 Along the bottom: **Simplify** (drops points a straight line already covers, within the tolerance in

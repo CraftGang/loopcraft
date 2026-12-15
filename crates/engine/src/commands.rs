@@ -1364,15 +1364,29 @@ fn automation_points(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
     let slide = flag(p, "slide").unwrap_or(s.view.automation.slide);
-    let points = &mut automation_mut(s, p)?.points;
-    let i = match p.get("index").filter(|v| !v.is_null()) {
+    let automation = need(p, "automation")? as usize;
+    let moving = p.get("index").filter(|v| !v.is_null());
+    // Classify placements at the start of the gesture. Its moving end can pass the end of a trimmed clip.
+    let initial = (slide && moving.is_some()).then(|| {
+        p.get("drag")
+            .and_then(Value::as_str)
+            .filter(|key| s.last_drag.as_deref().and_then(|d| d.strip_prefix("automation.point:")) == Some(*key))
+            .and_then(|_| s.undo.last().map(|(project, _)| project))
+            .unwrap_or(&s.project)
+            .clone()
+    });
+    let project = s.edit();
+    let auto = project.automation.get_mut(automation).ok_or_else(|| missing("automation clip", automation))?;
+    let old_end = auto.end();
+    let points = &mut auto.points;
+    let i = match moving {
         Some(v) => {
             let i = whole(v).filter(|i| *i < points.len()).ok_or_else(|| Error::NotFound(format!("point {v}")))?;
             // A moved point stays between its neighbours, so indexes stay put during a drag. Sliding,
             // the points after it go along, so only the last of them has to stay inside the clip.
-            let (old, end) = (points.get(i).map_or(0, |n| n.tick), points.last().map_or(0, |n| n.tick));
+            let old = points.get(i).map_or(0, |n| n.tick);
             let lo = i.checked_sub(1).and_then(|j| points.get(j)).map_or(0, |n| n.tick);
-            let hi = if slide { MAX_TICK.saturating_sub(end.saturating_sub(old)) } else { points.get(i + 1).map_or(MAX_TICK, |n| n.tick) };
+            let hi = if slide { MAX_TICK.saturating_sub(old_end.saturating_sub(old)) } else { points.get(i + 1).map_or(MAX_TICK, |n| n.tick) };
             let to = tick.min(hi).max(lo);
             let moved = if slide { points.get_mut(i..) } else { points.get_mut(i..=i) };
             for pt in moved.into_iter().flatten() {
@@ -1390,6 +1404,23 @@ pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
             at
         }
     };
+    let end = auto.end();
+    if end != old_end
+        && let Some(initial) = initial
+    {
+        let source = ClipSource::Automation { index: automation };
+        let initial_end = initial.automation.get(automation).map_or(old_end, AutomationClip::end);
+        let playlists = std::iter::once((&initial.clips, &initial.markers)).chain(initial.arrangements.iter().map(|a| (&a.clips, &a.markers)));
+        for ((before, markers), clips) in playlists.zip(project.clip_lists()) {
+            let bars = initial.bars_for(markers);
+            for (was, clip) in before.iter().zip(clips).filter(|(c, _)| c.source == source && c.offset == 0) {
+                let bar = bars.at(was.start).len;
+                if was.len == initial_end.max(bar) {
+                    clip.len = end.max(bar);
+                }
+            }
+        }
+    }
     Ok(json!({"index": i}))
 }
 

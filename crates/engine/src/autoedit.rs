@@ -841,6 +841,33 @@ mod tests {
     }
 
     #[test]
+    fn sliding_resizes_full_length_placements_and_undo_restores_them() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [384, 0.5], [768, 0.9]]));
+        for start in [0, 960, 1920] {
+            run(&mut s, "playlist.addClip", json!({"automation": 0, "start": start}));
+        }
+        run(&mut s, "playlist.setClip", json!({"clip": 1, "len": 512}));
+        run(&mut s, "playlist.setClip", json!({"clip": 2, "offset": 48}));
+        // This arrangement's signature gives the placement a one-bar minimum of 816 ticks.
+        run(&mut s, "arrangement.add", json!({}));
+        run(&mut s, "marker.signature", json!({"bar": 2, "name": "17/8"}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 384}));
+        run(&mut s, "arrangement.select", json!({"arrangement": 0}));
+        let lengths = |s: &Session| s.project.all_clips().map(|c| c.len).collect::<Vec<_>>();
+        for tick in [128, 480] {
+            run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": tick, "value": 0.5, "slide": true, "drag": "point"}));
+        }
+        assert_eq!(s.project.automation[0].end(), 864);
+        assert_eq!(lengths(&s), [864, 512, 768, 864]);
+        // The newly exposed tail plays its tempo ramp through the last beat.
+        let tail = loopcraft_audio::song_secs(&s.project, 864.0) - loopcraft_audio::song_secs(&s.project, 768.0);
+        assert!(tail < loopcraft_audio::ticks_to_secs(&s.project, 96));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.automation[0].end(), 768);
+        assert_eq!(lengths(&s), [768, 512, 768, 816]);
+    }
+
+    #[test]
     fn curves_are_drawn_turned_around_thinned_and_pasted() {
         // A drawn run takes the place of what lay between its ends.
         let ramp: Vec<Value> = (0..=10).map(|i| json!([i * 10, if i == 5 { 0.9 } else { f64::from(i) / 10.0 }])).collect();

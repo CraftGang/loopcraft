@@ -119,18 +119,6 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
     // An undo may have left the selection naming points that are gone.
     let selected: Vec<usize> = state.selected.iter().copied().filter(|i| *i < auto.points.len()).collect();
 
-    // The whole curve fits at zoom 1: as far as its last point or the longest clip that plays it, and no less than four bars.
-    let bar_ticks = project.bar_ticks().max(1);
-    let played = project.clips.iter().filter(|c| c.source == ClipSource::Automation { index: clip }).map(|c| c.offset.saturating_add(c.len)).max();
-    let total = auto.end().max(played.unwrap_or(0)).max(4 * bar_ticks) as f32 * 1.03;
-    let lens_id = ui.id().with("lens");
-    let mut lens = ui.data(|d| d.get_temp::<Lens>(lens_id)).unwrap_or(Lens { zoom: 1.0, scroll: 0.0 });
-    let ppt = area.width() / total * lens.zoom;
-    lens.scroll = lens.scroll.clamp(0.0, (total - area.width() / ppt).max(0.0));
-    let frame = Frame { origin: area.left() - lens.scroll * ppt, ppt, floor: area.bottom() - MARGIN, ceiling: area.top() + MARGIN };
-    let grid = if state.snap { app.snap_grid(STEP, bar_ticks) } else { 1 };
-    let at = |pos: Pos2| (autocurve::nearest(frame.tick(pos.x), grid), frame.level(pos.y));
-
     // The bar: the tools, snap, and what the pointer is on.
     let mut left = bar.left();
     for (tool, id, caption, hint) in Tool::ALL {
@@ -145,7 +133,30 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
     if widgets::text_button(app, ui, "autoedit.slide", slot(&mut left, bar.top(), 50.0), "Slide", state.slide, "A dragged point takes the later ones along") {
         app.exec("automation.edit", json!({"slide": !state.slide}));
     }
+    widgets::access(app, ui, egui::Id::new("autoedit.slide"), |node| node.set_toggled(state.slide.into()));
     let about = Rect::from_min_max(pos2(left + 10.0, bar.top()), bar.max);
+
+    let hint = Tool::ALL.iter().find(|(tool, ..)| *tool == state.tool).map_or("", |(.., hint)| hint);
+    let hint = format!("{hint}. Drag a stretch's handle to bend it. Right-click a point for its menu, a handle to straighten it. Ctrl+scroll zooms");
+    let resp = widgets::hit(app, ui, "autoedit.curve", area, Sense::click_and_drag(), &hint);
+    // The whole curve fits at zoom 1: as far as its last point or the longest clip that plays it, and no less than four bars.
+    let bar_ticks = project.bar_ticks().max(1);
+    let drag_scale = ui.id().with(("drag scale", clip));
+    let held_scale = ui.data(|d| d.get_temp::<f32>(drag_scale)).filter(|_| resp.dragged_by(PointerButton::Primary) && !resp.drag_started());
+    let total = held_scale.unwrap_or_else(|| {
+        let played = project.clips.iter().filter(|c| c.source == ClipSource::Automation { index: clip }).map(|c| c.offset.saturating_add(c.len)).max();
+        auto.end().max(played.unwrap_or(0)).max(4 * bar_ticks) as f32 * 1.03
+    });
+    if resp.drag_started_by(PointerButton::Primary) {
+        ui.data_mut(|d| d.insert_temp(drag_scale, total));
+    }
+    let lens_id = ui.id().with("lens");
+    let mut lens = ui.data(|d| d.get_temp::<Lens>(lens_id)).unwrap_or(Lens { zoom: 1.0, scroll: 0.0 });
+    let ppt = area.width() / total * lens.zoom;
+    lens.scroll = lens.scroll.clamp(0.0, (total - area.width() / ppt).max(0.0));
+    let frame = Frame { origin: area.left() - lens.scroll * ppt, ppt, floor: area.bottom() - MARGIN, ceiling: area.top() + MARGIN };
+    let grid = if state.snap { app.snap_grid(STEP, bar_ticks) } else { 1 };
+    let at = |pos: Pos2| (autocurve::nearest(frame.tick(pos.x), grid), frame.level(pos.y));
 
     // The well: bars along the ruler and down the curve, the target's own numbers up the side.
     widgets::sunken(&p, well, 3.0, t::INSET_DARK());
@@ -180,9 +191,6 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
         g.vline(frame.x(song - f64::from(c.start) + f64::from(c.offset)), area.y_range(), Stroke::new(1.0, t::PLAYHEAD()));
     }
 
-    let hint = Tool::ALL.iter().find(|(tool, ..)| *tool == state.tool).map_or("", |(.., hint)| hint);
-    let hint = format!("{hint}. Drag a stretch's handle to bend it. Right-click a point for its menu, a handle to straighten it. Ctrl+scroll zooms");
-    let resp = widgets::hit(app, ui, "autoedit.curve", area, Sense::click_and_drag(), &hint);
     let (memory, key) = (resp.id.with("drag"), app.drag_key("autoedit"));
     let draw = |app: &mut LoopcraftApp, points: Value| app.exec("automation.draw", json!({"automation": clip, "points": points, "drag": key}));
     if resp.drag_started_by(PointerButton::Primary)
@@ -194,7 +202,8 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
                 if !selected.contains(&i) {
                     app.exec("automation.edit", json!({"select": [i]}));
                 }
-                Drag::Move(app.session.view.automation.selected.iter().position(|s| *s == i).unwrap_or(0))
+                let selection = &app.session.view.automation.selected;
+                if state.slide && selection.len() == 1 { Drag::Curve(Hit::Point(i)) } else { Drag::Move(selection.iter().position(|s| *s == i).unwrap_or(0)) }
             }
             (_, Some(hit)) => Drag::Curve(hit),
             (Tool::Select, None) => Drag::Band(origin),
@@ -515,6 +524,35 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.02
+    }
+
+    #[test]
+    fn select_slides_a_single_point_without_refitting_under_the_held_pointer() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut rig = Rig::new();
+        rig.run("automation.points", json!({"automation": 0, "points": [[0, 0.2], [768, 0.8], [1536, 0.4]]}));
+        rig.run("automation.edit", json!({"automation": 0, "tool": "select"}));
+        let slide = rig.h.get_by_role_and_label(Role::Button, "Slide");
+        assert_eq!(slide.accesskit_node().toggled(), Some(Toggled::False));
+        slide.focus();
+        rig.frames(3);
+        rig.key("Enter");
+        assert_eq!(rig.h.get_by_role_and_label(Role::Button, "Slide").accesskit_node().toggled(), Some(Toggled::True));
+
+        let (from, to) = (rig.in_editor(768.0, 0.8), rig.in_editor(1152.0, 0.8));
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        rig.h.event(egui::Event::PointerMoved(from));
+        rig.h.event(button(from, true));
+        rig.h.event(egui::Event::PointerMoved(to));
+        rig.frames(4);
+        assert_eq!(rig.ticks(), [0, 1152, 1920]);
+        assert_eq!(rig.state().selected, [1]);
+        rig.h.event(button(to, false));
+        rig.frames(2);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.ticks(), [0, 768, 1536]);
     }
 
     #[test]
