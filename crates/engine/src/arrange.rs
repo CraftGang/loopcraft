@@ -28,12 +28,14 @@ pub struct State {
     /// shortcut: a place, not the track itself: inserting, deleting or moving a track above it
     /// leaves the light where it was. Follow the track if arming is ever kept with the project.
     pub armed: Option<usize>,
+    /// What clips snap to here; `None` follows the toolbar's snap ([`crate::View::snap`]).
+    pub snap: Option<crate::views::Snap>,
 }
 
 impl State {
     /// What is the user's and not the project's or a window's: it stays when those go.
     pub(crate) fn kept(&self) -> State {
-        State { tool: self.tool, tempo_lane: self.tempo_lane, ..State::default() }
+        State { tool: self.tool, tempo_lane: self.tempo_lane, snap: self.snap, ..State::default() }
     }
 }
 

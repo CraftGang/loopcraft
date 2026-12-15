@@ -523,6 +523,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         arrangements(app, ui, &p, key, &project);
         app.dock.tools_end(key.right() + 4.0, strip.right());
     }
+    let (key, local) = (Rect::from_min_size(key.right_top() + vec2(6.0, 0.0), vec2(84.0, 21.0)), app.session.view.arrange.snap);
+    if key.right() <= strip.right() {
+        if let Some(snap) = crate::snap_picker(app, ui, "playlist.snap", key, local) {
+            app.session.view.arrange.snap = snap;
+        }
+        app.dock.tools_end(key.right() + 4.0, strip.right());
+    }
     let tool = app.session.view.arrange.tool;
     let (ctrl, shift, alt) = ui.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
 
@@ -646,7 +653,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let h_of = |track: usize| tops.get(track).zip(tops.get(track + 1)).map_or(TRACK_H, |(top, foot)| foot - top);
     let track_of = |y: f32| tops.partition_point(|top| *top <= y - grid.top() + scroll_y).saturating_sub(1).min(project.tracks.len().saturating_sub(1));
     // Alt takes edits off the grid, whose bars and beats are those of the signature in force at the place.
-    let mode = app.session.view.snap;
+    // The playlist's own snap, or the toolbar's while it follows that.
+    let mode = app.session.view.arrange.snap.unwrap_or(app.session.view.snap);
     let cell = |s: &Section| if alt { 1 } else { crate::snap_cell(mode, s.beat, s.beat, s.len) };
     let section = |tick: f32| bars.at(tick.max(0.0) as u32);
     // The least a clip is dragged to: a cell of the project's own signature.
@@ -1128,7 +1136,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The keyboard's cursor, while the grid has the keyboard: kept in sight, ringed in the focus
     // colour, and told to a screen reader as where it stands ("track 2, bar 2 beat 3").
     let keys = app.focus.canvas(ui, &resp);
-    let cell = match app.snap_grid(project.beat_ticks(), bar) {
+    let cell = match crate::snap_cell(mode, project.beat_ticks(), project.beat_ticks(), bar) {
         1 => project.beat_ticks(),
         cell => cell,
     };
@@ -1731,6 +1739,45 @@ mod tests {
         app.exec("playlist.addClip", json!({"start": 1536}));
         h.step();
         assert!(h.state().session.project.clips.len() == 2 && h.state().playlist.selected.is_empty());
+    }
+
+    #[test]
+    fn the_playlist_snaps_to_its_own_grid_or_follows_the_toolbar() {
+        use loopcraft_engine::views::Snap;
+        let mut session = Session::default();
+        session.view.browser = false;
+        // The piano roll on a grid of its own leaves the playlist on the toolbar's bars.
+        (session.view.snap, session.view.piano.snap) = (Snap::Bar, Some(Snap::Step));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        h.run_steps(3);
+        type H<'a> = egui_kittest::Harness<'a, LoopcraftApp>;
+        let rect = |h: &H<'_>, id: &str| h.state().last_widgets.iter().rev().find(|w| w.0 == id).unwrap_or_else(|| panic!("no '{id}'")).1;
+        let press = |h: &mut H<'_>, at: Pos2| {
+            h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            }
+            h.run_steps(3);
+        };
+        let click = |h: &mut H<'_>, id: &str| press(h, rect(h, id).center());
+        // Draws a clip at `tick` on the first track: where it starts.
+        let draw_at = |h: &mut H<'_>, tick: f32| {
+            let (grid, view) = (rect(h, "playlist.grid"), &h.state().playlist);
+            let at = pos2(grid.left() + (tick - view.scroll) * view.px_per_tick + 1.0, grid.top() + 10.0);
+            press(h, at);
+            h.state().session.project.clips.last().map(|c| c.start)
+        };
+        assert_eq!(draw_at(&mut h, 411.0), Some(384));
+        // A grid of its own, then back on the toolbar's, which it follows as that changes.
+        click(&mut h, "playlist.snap");
+        click(&mut h, "playlist.snap.3");
+        assert_eq!(h.state().session.view.arrange.snap, Some(Snap::Beat));
+        assert_eq!(draw_at(&mut h, 1700.0), Some(1632));
+        click(&mut h, "playlist.snap");
+        click(&mut h, "playlist.snap.0");
+        h.state_mut().session.view.snap = Snap::Step;
+        h.run_steps(2);
+        assert_eq!((h.state().session.view.arrange.snap, draw_at(&mut h, 2340.0)), (None, Some(2328)));
     }
 
     /// An audio clip's own handles and drags, its keys, and the dialog its menu opens.

@@ -727,14 +727,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         crate::follow(&mut app.piano.scroll, app.transport.tick as f32, grid.width() / app.piano.px_per_tick, project.bar_ticks());
     }
     let (ppt, scroll, top_key) = (app.piano.px_per_tick, app.piano.scroll, app.piano.top_key);
+    // The piano roll's own snap, or the toolbar's while it follows that.
+    let grid_step = crate::snap_cell(set.snap.unwrap_or(app.session.view.snap), STEP, project.beat_ticks(), project.bar_ticks());
     // The grid the note tools work on: the snap grid, or steps when snap is off.
-    let tool_grid = match app.snap_grid(STEP, project.bar_ticks()) {
+    let tool_grid = match grid_step {
         1 => STEP,
         grid => grid,
     };
     let (ctrl, shift, alt) = ui.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
     // Alt places freely.
-    let grid_step = app.snap_grid(STEP, project.bar_ticks());
     let snap_with = |alt: bool| if alt { 1 } else { grid_step };
     let snap_to = snap_with(alt);
     let x_of = |tick: f32| grid.left() + (tick - scroll) * ppt;
@@ -788,6 +789,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if switch_key(app, ui, &p, "piano.porta", cell(36.0), "Porta", set.porta, hint).clicked() {
         let piano = &mut app.session.view.piano;
         (piano.porta, piano.slide) = (!set.porta, false);
+    }
+    cell(8.0);
+    if let Some(snap) = crate::snap_picker(app, ui, "piano.snap", cell(84.0), set.snap) {
+        app.session.view.piano.snap = snap;
     }
     cell(8.0);
     let names: Vec<&str> = project.channels.iter().map(|c| c.name.as_str()).collect();
@@ -1683,6 +1688,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use egui_kittest::Harness;
+    use loopcraft_engine::views::Snap;
     use loopcraft_engine::{Session, View};
 
     use super::*;
@@ -1843,6 +1849,29 @@ mod tests {
         click(&mut h, "piano.stamp.0");
         click_cell(&mut h, 800.0, 66, Modifiers::NONE);
         assert_eq!(notes(&h).last(), Some(&(792, 48, 65)), "F# is not in C major: the note lands on F");
+    }
+
+    #[test]
+    fn the_piano_roll_snaps_to_its_own_grid_or_follows_the_toolbar() {
+        let mut h = harness();
+        h.state_mut().session.view.snap = Snap::Bar;
+        h.run_steps(2);
+        click_cell(&mut h, 411.0, 60, Modifiers::NONE);
+        assert_eq!(notes(&h).last().map(|n| n.0), Some(384), "following the toolbar: on the bar");
+        // Its own grid: a step after the bar line, while the toolbar stays on bars.
+        click(&mut h, "piano.snap");
+        click(&mut h, "piano.snap.2");
+        assert_eq!((h.state().session.view.piano.snap, h.state().session.view.snap), (Some(Snap::Step), Snap::Bar));
+        click_cell(&mut h, 411.0, 64, Modifiers::NONE);
+        assert_eq!(notes(&h).last().map(|n| n.0), Some(408));
+        // Back on Main, the toolbar's later changes reach it.
+        click(&mut h, "piano.snap");
+        click(&mut h, "piano.snap.0");
+        h.state_mut().session.view.snap = Snap::Beat;
+        h.run_steps(2);
+        assert_eq!(h.state().session.view.piano.snap, None);
+        click_cell(&mut h, 900.0, 67, Modifiers::NONE);
+        assert_eq!(notes(&h).last().map(|n| n.0), Some(864));
     }
 
     #[test]

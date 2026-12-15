@@ -909,6 +909,8 @@ pub struct State {
     pub slide: bool,
     /// The notes the draw and paint tools lay down are portamento notes ([`Note::porta`]).
     pub porta: bool,
+    /// What notes snap to here; `None` follows the toolbar's snap ([`crate::View::snap`]).
+    pub snap: Option<crate::views::Snap>,
 }
 
 impl Default for State {
@@ -927,6 +929,7 @@ impl Default for State {
             ghosts: true,
             slide: false,
             porta: false,
+            snap: None,
         }
     }
 }
