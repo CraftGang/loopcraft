@@ -2590,6 +2590,13 @@ impl LoopcraftApp {
         for &tab in std::iter::once(&active).chain(tabs.iter().filter(|tab| **tab != active)) {
             let front = tab == active;
             let parts = if front { self.crumbs(tab) } else { vec![tab.title().to_string()] };
+            // Leave the other editor's tab visible when the active editor has a long title.
+            let mut tab_room = room;
+            if front && tabs.len() > 1 {
+                let name = p.layout_no_wrap(tab.title().to_string(), t::display(t::TITLE), t::TEXT()).size().x;
+                tab_room.max.x -= self.dock.title_min - name - 18.0;
+            }
+            let p = p.with_clip_rect(tab_room);
             let start = x;
             for part in &parts {
                 let galley = p.layout_no_wrap(part.clone(), t::display(t::TITLE), if front { t::TEXT() } else { t::TEXT_DIM() });
@@ -2604,7 +2611,8 @@ impl LoopcraftApp {
                     x += 6.0;
                 }
             }
-            let r = Rect::from_x_y_ranges(start - 4.0..=(x - 2.0).min(room.right()).max(start + widgets::MIN_HIT - 4.0), header.y_range());
+            x = x.min(tab_room.right()).max(start);
+            let r = Rect::from_x_y_ranges(start - 4.0..=(x - 2.0).max(start + widgets::MIN_HIT - 4.0), header.y_range());
             let hint = if tabs.len() > 1 {
                 "Show this window in front of the others docked with it"
             } else {
@@ -3084,6 +3092,21 @@ pub(crate) fn snap_cell(snap: Snap, auto: u32, beat: u32, bar: u32) -> u32 {
         Snap::Beat => beat,
         Snap::Bar => bar.max(1),
         Snap::None => 1,
+    }
+}
+
+/// The settings an editor's own snap picker offers after Main.
+const SNAPS: [Snap; 5] = [Snap::Auto, Snap::Step, Snap::Beat, Snap::Bar, Snap::None];
+
+/// An editor's own snap picker: `local` is its setting, `None` while it follows the toolbar's
+/// (Main). The picker and its command share an id.
+pub(crate) fn snap_picker(app: &mut LoopcraftApp, ui: &egui::Ui, id: &str, rect: Rect, local: Option<Snap>) {
+    let shown = local.map_or_else(|| format!("Main: {}", app.session.view.snap.label()), |snap| snap.label().to_string());
+    let options: Vec<&str> = std::iter::once("Main").chain(SNAPS.iter().map(|snap| snap.label())).collect();
+    let current = local.and_then(|snap| SNAPS.iter().position(|s| *s == snap)).map_or(0, |at| at + 1);
+    let hint = "Snap in this window: a grid of its own, or Main to follow the toolbar's";
+    if let Some(n) = widgets::dropdown(app, ui, id, rect, &shown, &options, Some(current), hint) {
+        app.exec(id, json!({"snap": n.checked_sub(1).and_then(|at| SNAPS.get(at))}));
     }
 }
 

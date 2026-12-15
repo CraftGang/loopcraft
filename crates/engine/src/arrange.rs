@@ -28,12 +28,14 @@ pub struct State {
     /// shortcut: a place, not the track itself: inserting, deleting or moving a track above it
     /// leaves the light where it was. Follow the track if arming is ever kept with the project.
     pub armed: Option<usize>,
+    /// What clips snap to here; `None` follows the toolbar's snap ([`crate::View::snap`]).
+    pub snap: Option<crate::views::Snap>,
 }
 
 impl State {
     /// What is the user's and not the project's or a window's: it stays when those go.
     pub(crate) fn kept(&self) -> State {
-        State { tool: self.tool, tempo_lane: self.tempo_lane, ..State::default() }
+        State { tool: self.tool, tempo_lane: self.tempo_lane, snap: self.snap, ..State::default() }
     }
 }
 
@@ -77,7 +79,20 @@ fn relocate(then: &Project, now: &Project, source: &ClipSource) -> Option<ClipSo
 pub use loopcraft_project::MAX_TRACKS;
 const TIME: &str = "start?, end? (ticks; the time selection when omitted)";
 
+pub(crate) const SNAP_PARAMS: &str = "snap (auto|step|beat|bar|none, or null for Main)";
+
+pub(crate) fn set_snap(local: &mut Option<crate::views::Snap>, p: &Value) -> Result<Value> {
+    let snap = p.get("snap").ok_or_else(|| Error::BadParam(SNAP_PARAMS.into()))?;
+    *local = match snap {
+        Value::Null => None,
+        Value::String(_) => Some(crate::views::Snap::deserialize(snap).map_err(|_| Error::BadParam(SNAP_PARAMS.into()))?),
+        _ => return Err(Error::BadParam(SNAP_PARAMS.into())),
+    };
+    Ok(json!({"snap": local}))
+}
+
 pub const COMMANDS: &[Command] = &[
+    cmd("playlist.snap", "Playlist snap", "", "", SNAP_PARAMS, |s, p| set_snap(&mut s.view.arrange.snap, p)),
     cmd("playlist.duplicateClip", "Duplicate clip", "", "", "clip (the copy follows it on the same track)", duplicate_clip),
     cmd("playlist.sliceClip", "Slice clip", "", "", "clip, tick (song position inside the clip)", slice_clip),
     cmd(
@@ -956,6 +971,26 @@ mod tests {
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
         s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+    }
+
+    #[test]
+    fn headless_editor_snap_commands_set_and_clear_independent_overrides() {
+        let mut s = Session::default();
+        for (command, snap, piano, playlist) in [
+            ("piano.snap", Some("step"), Some("step"), None),
+            ("playlist.snap", Some("none"), Some("step"), Some("none")),
+            ("piano.snap", None, None, Some("none")),
+            ("playlist.snap", None, None, None),
+        ] {
+            let args = json!({"command": command, "params": {"snap": snap}});
+            s.control("engine.execute", &args).unwrap().unwrap();
+            let state = s.control("engine.inspect", &json!({})).unwrap().unwrap();
+            assert_eq!(state["view"]["piano"]["snap"], json!(piano));
+            assert_eq!(state["view"]["arrange"]["snap"], json!(playlist));
+        }
+        for bad in [json!({}), json!({"snap": "unknown"}), json!({"snap": 0})] {
+            assert!(s.execute("piano.snap", &bad).is_err());
+        }
     }
 
     #[test]

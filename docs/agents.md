@@ -343,7 +343,10 @@ without `--bridge`) has no window and is not affected.
   unsaved changes (its buttons are `confirm.save`, `confirm.dontsave`, `confirm.cancel`).
 - `engine.inspect` shows the view too: under `view`, which windows are open and which float
   (`floating`), the snap setting (`snap`), and the piano roll's tool, highlighted scale, root and
-  ghost switch (`piano`).
+  ghost switch (`piano`). `piano.snap` and `arrange.snap` are each editor's own snap, `null` while
+  it follows the toolbar's; their boxes are `piano.snap` and `playlist.snap` (items `<id>.0`, Main,
+  to `<id>.5`, none). Execute the command with the same id and a `snap` parameter of `auto`
+  (Line), `step`, `beat`, `bar`, `none` or `null` (Main).
 - `engine.inspect` → `monitor` has what the top bar's load well shows: `load` and `peak` (the
   audio thread's share of its time, 1 = all of it), `memory_mb` (the app's resident memory where
   the platform lets the standard library read it, Linux and Android; `null` elsewhere),
