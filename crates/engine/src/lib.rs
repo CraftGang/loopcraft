@@ -523,16 +523,49 @@ impl Session {
 
     /// Decodes every file a plugin plays (audio, a SoundFont for its player, a convolution
     /// reverb's impulse response) that isn't in the bank yet. Missing or unreadable files stay
-    /// silent (a reverb plays its synthesised space) and are reported, never fatal.
+    /// silent (a reverb plays its synthesised space) and are reported, never fatal. A file that is
+    /// gone from where the project says is looked for by name in the browser's folders: when one
+    /// file there has its name, everything that played it plays that one (see [`Session::relink`]);
+    /// when several do, they are reported to choose from (`file.relink`) and nothing is changed.
     pub(crate) fn load_samples(&mut self) -> Vec<String> {
-        let (mut problems, mut tried) = (Vec::new(), std::collections::BTreeSet::new());
+        self.load_files().0
+    }
+
+    /// [`Session::load_samples`], and the files it relinked, from where to where.
+    fn load_files(&mut self) -> (Vec<String>, Vec<(String, String)>) {
+        let (mut problems, mut tried, mut relinked) = (Vec::new(), std::collections::BTreeSet::new(), Vec::new());
         let project = self.project.clone();
+        let gone: Vec<&str> = (project.plugins().flat_map(Plugin::files))
+            .filter(|path| !self.bank.contains_key(*path) && !self.bank.fonts.contains_key(*path) && !std::path::Path::new(path).exists())
+            .map(String::as_str)
+            .collect();
+        let moved = if gone.is_empty() { Default::default() } else { library::moved(&gone) };
         for (plugin, path) in project.plugins().flat_map(|plugin| plugin.files().map(move |path| (plugin, path))) {
             let font = plugin.kind == PluginKind::SoundFont;
+            let held = |s: &Self, path: &str| if font { s.bank.fonts.contains_key(path) } else { s.bank.contains_key(path) };
             // (A file that several pads or channels play is read, and reported, once.)
-            if if font { self.bank.fonts.contains_key(path) } else { self.bank.contains_key(path) } || !tried.insert((path, font)) {
+            if held(self, path) || !tried.insert((path, font)) {
                 continue;
             }
+            let path = match moved.get(path).map_or(&[][..], Vec::as_slice) {
+                [to] => {
+                    self.relink(path, to);
+                    relinked.push((path.clone(), to.clone()));
+                    if held(self, to) {
+                        continue;
+                    }
+                    to
+                }
+                [] => path,
+                many => {
+                    problems.push(format!(
+                        "{path}: missing; the browser's folders hold {} files of its name, choose one with file.relink: {}",
+                        many.len(),
+                        many.join(", ")
+                    ));
+                    continue;
+                }
+            };
             let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
             let loaded = crate::read_file(path).map_err(|e| e.to_string()).and_then(|bytes| {
                 if font {
@@ -548,7 +581,18 @@ impl Session {
                 problems.push(format!("{path}: {e}"));
             }
         }
-        problems
+        (problems, relinked)
+    }
+
+    /// Points everything that plays the file at `from` to the one at `to`; whether anything did.
+    pub(crate) fn relink(&mut self, from: &str, to: &str) -> bool {
+        if !self.project.plugins().flat_map(Plugin::files).any(|f| f == from) {
+            return false;
+        }
+        for file in self.edit().plugins_mut().flat_map(Plugin::files_mut).filter(|f| *f == from) {
+            *file = to.to_string();
+        }
+        true
     }
 
     /// [`Session::load_samples`], and then a warning for each impulse response of `plugins` (the
@@ -556,9 +600,10 @@ impl Session {
     /// played, or not at the output's rate, whether its file was read now or was in the bank
     /// already. A file is reported once.
     pub(crate) fn load_impulses(&mut self, plugins: &[Plugin]) -> Vec<String> {
-        let mut problems = self.load_samples();
+        let (mut problems, relinked) = self.load_files();
         let rate = self.with_renderer(|r| r.sample_rate()) as u32;
         for path in plugins.iter().filter(|p| p.kind == PluginKind::Convolution).flat_map(Plugin::files) {
+            let path = relinked.iter().find(|(from, _)| from == path).map_or(path, |(_, to)| to);
             let told = format!("{path}: ");
             let why = self.bank.get(path).and_then(|audio| {
                 loopcraft_audio::unplayable_impulse(audio)
@@ -662,8 +707,11 @@ impl Session {
         midiio::forget_places(self);
         autoedit::forget(self);
         // Its reverbs' impulse responses are checked whether they are read now or were in the bank.
-        let reverbs: Vec<Plugin> = self.project.plugins().filter(|p| p.kind == PluginKind::Convolution).cloned().collect();
+        let (opened, reverbs): (_, Vec<Plugin>) =
+            (self.project.clone(), self.project.plugins().filter(|p| p.kind == PluginKind::Convolution).cloned().collect());
         warnings.extend(self.load_impulses(&reverbs));
+        // Samples found in the browser's folders changed where the project points: saving keeps that.
+        self.dirty = !Arc::ptr_eq(&opened, &self.project);
         warnings
     }
 
