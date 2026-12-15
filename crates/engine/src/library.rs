@@ -278,71 +278,85 @@ fn list(_: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"entries": entries.into_iter().map(describe).collect::<Vec<_>>(), "truncated": truncated}))
 }
 
-/// Up to `limit` files under the added folders whose name contains `query` (lower case), nearest
-/// the top first, and whether the walk stopped before it had seen everything.
-fn find_files(query: &str, limit: usize) -> (Vec<Value>, bool) {
-    walk(|name| name.to_lowercase().contains(query), limit)
+#[derive(Default)]
+struct Walk {
+    files: Vec<Value>,
+    truncated: bool,
+    limited: bool,
+    unavailable: bool,
 }
-
-/// Most files of one name offered to choose from when a missing file could be any of them.
-const MAX_MOVED: usize = 16;
 
 /// Where the files a project plays at `paths` may have gone, now they are not there: for each,
 /// the files of its name (any case) under the added folders, nearest the top first, each once.
-/// The folders are walked once for them all.
-pub(crate) fn moved(paths: &[&str]) -> (BTreeMap<String, Vec<String>>, bool) {
+/// The folders are walked once for them all. A notice explains why the list may be incomplete.
+pub(crate) fn moved(paths: &[&str]) -> (BTreeMap<String, Vec<String>>, Option<&'static str>) {
     // (A project saved on another system may use either separator.)
     let name = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase();
     let names: std::collections::HashSet<String> = paths.iter().map(|p| name(p)).collect();
     let mut seen = std::collections::HashSet::new();
-    let (found, mut incomplete) = walk(|file| names.contains(&file.to_lowercase()), MAX_ENTRIES);
-    let found: Vec<String> = found
-        .into_iter()
-        .filter_map(|f| f["path"].as_str().map(str::to_string))
-        // A file reached through two added folders (one inside the other) is one file.
-        .filter(|f| {
-            if f.len() > loopcraft_project::MAX_PATH {
-                incomplete = true;
-                return false;
-            }
-            seen.insert(std::fs::canonicalize(f).unwrap_or_else(|_| PathBuf::from(f)))
-        })
-        .collect();
-    let of = |path: &str| -> Vec<String> { found.iter().filter(|f| name(f) == name(path)).take(MAX_MOVED).cloned().collect() };
-    (paths.iter().map(|path| (path.to_string(), of(path))).collect(), incomplete)
+    // Recovery keeps every match within the folder walk's entry budget.
+    let found = walk(|file| names.contains(&file.to_lowercase()), MAX_WALK);
+    let mut notice = if found.limited || found.truncated {
+        Some("Browser search incomplete: folder scan limit reached")
+    } else if found.unavailable {
+        Some("Browser search incomplete: some folders or files could not be read")
+    } else {
+        None
+    };
+    let mut by_name = BTreeMap::<String, Vec<String>>::new();
+    for file in found.files {
+        let Some(path) = file["path"].as_str() else { continue };
+        if path.len() > loopcraft_project::MAX_PATH {
+            notice.get_or_insert("Browser search incomplete: some paths are too long");
+        } else if seen.insert(std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))) {
+            by_name.entry(name(path)).or_default().push(path.to_string());
+        }
+    }
+    let mut matches = BTreeMap::new();
+    for path in paths {
+        matches.entry(path.to_string()).or_insert_with(|| by_name.get(&name(path)).cloned().unwrap_or_default());
+    }
+    (matches, notice)
 }
 
-fn walk(hit: impl Fn(&str) -> bool, limit: usize) -> (Vec<Value>, bool) {
+fn walk(hit: impl Fn(&str) -> bool, limit: usize) -> Walk {
     let mut queue: VecDeque<(PathBuf, usize)> = folders().into_iter().map(|f| (PathBuf::from(f), 0)).collect();
-    let (mut found, mut budget) = (Vec::new(), MAX_WALK);
-    let mut incomplete = false;
+    let mut result = Walk::default();
+    let mut budget = MAX_WALK;
     while let Some((dir, depth)) = queue.pop_front() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
-            incomplete = true;
+            result.unavailable = true;
             continue;
         };
         for entry in entries {
-            if budget == 0 || found.len() >= limit {
-                return (found, true);
+            if budget == 0 {
+                result.limited = true;
+                return result;
             }
             budget -= 1;
             let Ok(entry) = entry else {
-                incomplete = true;
+                result.unavailable = true;
                 continue;
             };
             let Ok(metadata) = entry.path().metadata() else {
-                incomplete = true;
+                result.unavailable = true;
                 continue;
             };
             match usable(&entry, metadata.is_dir()) {
                 Some((true, ..)) if depth < MAX_DEPTH => queue.push_back((entry.path(), depth + 1)),
-                Some((true, ..)) => incomplete = true,
-                Some(file) if !file.0 && hit(&file.1) => found.push(describe(file)),
+                Some((true, ..)) => result.limited = true,
+                Some(file) if !file.0 && hit(&file.1) => {
+                    if result.files.len() == limit {
+                        result.truncated = true;
+                        return result;
+                    }
+                    result.files.push(describe(file));
+                }
                 _ => {}
             }
         }
     }
-    (found, incomplete)
+    result
 }
 
 /// Everything the browser shows whose name contains the query, whatever the case: patterns,
@@ -366,11 +380,11 @@ fn search(s: &mut Session, p: &Value) -> Result<Value> {
             )
             .chain(presets::FACTORY.iter().filter(|pr| hit(pr.name)).map(|pr| named(pr.name, "preset", "plugin", json!(pr.kind.id()))))
             .collect();
-    let (files, cut) = find_files(&query, limit.saturating_sub(matches.len()));
-    let truncated = cut || matches.len() > limit;
-    matches.extend(files);
+    let files = walk(hit, limit.saturating_sub(matches.len()));
+    let truncated = files.truncated || matches.len() > limit;
+    matches.extend(files.files);
     matches.truncate(limit);
-    Ok(json!({"matches": matches, "truncated": truncated}))
+    Ok(json!({"matches": matches, "truncated": truncated, "unavailable": files.unavailable, "limited": files.limited}))
 }
 
 fn preview(s: &mut Session, p: &Value) -> Result<Value> {
@@ -459,6 +473,7 @@ mod tests {
         let names: Vec<_> = found["matches"].as_array().unwrap().iter().filter(|m| m["kind"] == "audio").map(|m| m["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["Zebra 808.wav", "soft ZEBRA.WAV"], "any case, any depth, nearest first, only files LoopCraft can use");
         assert_eq!(found["truncated"], false);
+        assert_eq!(found["unavailable"], false);
         assert!(found["matches"].as_array().unwrap().iter().any(|m| m["path"] == wav.as_str()));
         let one = s.execute("browser.search", &json!({"query": "zebra", "limit": 1})).unwrap();
         assert!(one["matches"].as_array().unwrap().len() == 1 && one["truncated"] == true);
@@ -488,9 +503,13 @@ mod tests {
         ] {
             assert!(s.execute(id, &bad).is_err(), "{id} {bad}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let offline = s.execute("browser.search", &json!({"query": "offline-sample-pack"})).unwrap();
+        assert_eq!(offline["matches"], json!([]));
+        assert_eq!(offline["unavailable"], true);
+        assert_eq!(offline["truncated"], false);
         s.execute("browser.removeFolder", &json!({"path": path})).unwrap();
         assert!(!s.can_undo(), "searching and starring are not edits");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

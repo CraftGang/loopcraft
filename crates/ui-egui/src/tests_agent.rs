@@ -57,8 +57,8 @@ fn choose_a_moved_sample_on_startup_and_reopen() {
     session.execute("browser.addFolder", &json!({"path": dir})).unwrap();
     session.execute("file.open", &json!({"path": project})).unwrap();
     let mut rig = rig(session);
-    let check = |rig: &Rig, path: &std::path::Path| {
-        for ch in rig.app().session.project.channels.iter().rev().take(2) {
+    let check = |session: &Session, path: &std::path::Path| {
+        for ch in session.project.channels.iter().rev().take(2) {
             assert_eq!(std::path::Path::new(&ch.plugin.sample), path);
         }
     };
@@ -67,7 +67,7 @@ fn choose_a_moved_sample_on_startup_and_reopen() {
     }
     rig.click("relink.skip");
     assert!(!rig.has("relink.skip") && !rig.app().session.dirty);
-    check(&rig, &old);
+    check(&rig.app().session, &old);
     std::fs::write(&a, b"broken WAV").unwrap();
     rig.run("file.open", json!({"path": project}));
     rig.h.get_by_role_and_label(Role::Button, a.to_str().unwrap()).click_accesskit();
@@ -75,13 +75,13 @@ fn choose_a_moved_sample_on_startup_and_reopen() {
     let error = &rig.app().status;
     assert!(error.strip_prefix(&format!("{}: ", a.display())).is_some_and(|reason| !reason.is_empty()));
     rig.h.get_by_label(&format!("Could not load replacement: {error}"));
-    check(&rig, &old);
+    check(&rig.app().session, &old);
     assert!(!rig.app().session.dirty);
     for path in [&b, &a] {
         rig.h.get_by_role_and_label(Role::Button, path.to_str().unwrap()).click_accesskit();
         rig.frames(4);
         assert!(!rig.has("relink.skip") && rig.app().session.dirty);
-        check(&rig, path);
+        check(&rig.app().session, path);
         if path == &b {
             std::fs::copy(&b, &a).unwrap();
             rig.run("file.open", json!({"path": project}));
@@ -89,16 +89,47 @@ fn choose_a_moved_sample_on_startup_and_reopen() {
     }
 
     // A sole, unreadable match fails before the desktop is constructed on startup.
-    std::fs::remove_file(&b).unwrap();
+    let spare = dir.join("spare.wav");
+    std::fs::rename(&b, &spare).unwrap();
     std::fs::write(&a, b"broken WAV").unwrap();
     let mut session = bare();
     let opened = session.execute("file.open", &json!({"path": project})).unwrap();
     let error = opened["warnings"][0].as_str().unwrap();
     assert!(error.contains(a.to_str().unwrap()));
-    let startup = Rig::with(session, PACE);
+    let mut startup = Rig::with(session, PACE);
     startup.h.get_by_label(&format!("Could not load replacement: {error}"));
-    check(&startup, &old);
+    check(&startup.app().session, &old);
     assert!(startup.has("relink.skip") && !startup.app().session.dirty);
+
+    // Sixteen shallow matches precede the intended replacement in a nested pack.
+    for index in 1..16 {
+        let pack = dir.join(format!("pack{index}"));
+        std::fs::create_dir(&pack).unwrap();
+        std::fs::write(pack.join("kick.wav"), b"other").unwrap();
+    }
+    let nested = dir.join("B").join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let intended = nested.join("kick.wav");
+    std::fs::rename(spare, &intended).unwrap();
+    // An unavailable second root leaves these matches usable and the chooser explains the partial search.
+    let offline = dir.join("offline");
+    std::fs::create_dir(&offline).unwrap();
+    startup.run("browser.addFolder", json!({"path": offline}));
+    std::fs::remove_dir(&offline).unwrap();
+    let opened = startup.run("file.open", json!({"path": project}));
+    startup.h.get_by_label("Browser search incomplete: some folders or files could not be read");
+    let candidates = opened["matches"][old.to_str().unwrap()].as_array().unwrap();
+    assert_eq!(candidates.len(), 17);
+    assert_eq!(candidates.last(), Some(&json!(intended)));
+    startup.click("relink.match16");
+    check(&startup.app().session, &intended);
+    startup.run("file.save", json!({}));
+    startup.run("browser.removeFolder", json!({"path": dir}));
+    startup.run("browser.removeFolder", json!({"path": offline}));
+    let mut reopened = bare();
+    let opened = reopened.execute("file.open", &json!({"path": project})).unwrap();
+    assert_eq!(opened["warnings"], json!([]));
+    check(&reopened, &intended);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

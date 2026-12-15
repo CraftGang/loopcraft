@@ -327,6 +327,8 @@ pub const DEFAULT_SAMPLE_RATE: f32 = 48000.0;
 pub struct MissingFile {
     pub candidates: Vec<String>,
     #[serde(skip)]
+    pub search_notice: Option<&'static str>,
+    #[serde(skip)]
     pub error: Option<String>,
 }
 
@@ -547,11 +549,11 @@ impl Session {
         if gone.is_empty() {
             return warnings;
         }
-        let (moved, incomplete) = library::moved(&gone);
+        let (moved, search_notice) = library::moved(&gone);
         for (path, candidates) in moved {
             let mut error = None;
             let warning = match candidates.as_slice() {
-                [to] if !incomplete => match self.relink(&path, to) {
+                [to] if search_notice.is_none() => match self.relink(&path, to) {
                     Ok(()) => continue,
                     Err(e) => {
                         let message = e.to_string();
@@ -559,15 +561,17 @@ impl Session {
                         message
                     }
                 },
-                [] if !incomplete => continue,
-                [] => format!("{path}: missing; Browser search incomplete"),
+                [] => match search_notice {
+                    Some(reason) => format!("{path}: missing; {reason}"),
+                    None => continue,
+                },
                 files => {
-                    let reason = if incomplete { "Browser search incomplete" } else { "multiple matches" };
+                    let reason = search_notice.unwrap_or("multiple matches");
                     format!("{path}: missing; {reason}, choose one with file.relink: {}", files.join(", "))
                 }
             };
             if !candidates.is_empty() {
-                self.missing_files.insert(path.clone(), MissingFile { candidates, error });
+                self.missing_files.insert(path.clone(), MissingFile { candidates, search_notice, error });
             }
             warnings.insert(path, warning);
         }

@@ -197,6 +197,8 @@ struct Found {
     roots: Vec<String>,
     files: Vec<Entry>,
     truncated: bool,
+    limited: bool,
+    unavailable: bool,
 }
 
 /// What the browser keeps between frames, in egui's memory under [`State::id`].
@@ -742,15 +744,27 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
         if searching {
             if st.found.as_ref().is_none_or(|f| f.query != tree.query || f.roots != roots) {
                 let reply = app.exec("browser.search", json!({"query": tree.query, "limit": MAX_FOUND})).unwrap_or_default();
-                let (files, truncated) = (entries(&reply["matches"]), reply["truncated"] == true);
-                st.found = Some(Found { query: tree.query.clone(), roots, files, truncated });
+                st.found = Some(Found {
+                    query: tree.query.clone(),
+                    roots,
+                    files: entries(&reply["matches"]),
+                    truncated: reply["truncated"] == true,
+                    limited: reply["limited"] == true,
+                    unavailable: reply["unavailable"] == true,
+                });
             }
             let found = st.found.as_ref();
             for (name, path, kind) in found.into_iter().flat_map(|f| &f.files) {
                 tree.file("found", 1, name, path, kind);
             }
+            if found.is_some_and(|f| f.unavailable) {
+                tree.fixed("browser.found.unavailable".into(), 1, Glyph::None, "Some folders or files could not be read", t::TEXT_DIM(), Kind::Note);
+            }
+            if found.is_some_and(|f| f.limited) {
+                tree.fixed("browser.found.limited".into(), 1, Glyph::None, "Folder search reached its scan limit", t::TEXT_DIM(), Kind::Note);
+            }
             if found.is_some_and(|f| f.truncated) {
-                tree.fixed("browser.found.more".into(), 1, Glyph::None, "More in your folders: narrow the search", t::TEXT_DIM(), Kind::Note);
+                tree.fixed("browser.found.more".into(), 1, Glyph::None, "Narrow the search to see other matches", t::TEXT_DIM(), Kind::Note);
             }
         } else if filtering {
             // The files that carry the tags, wherever they are: no folder is walked for them.
@@ -1383,6 +1397,28 @@ pub(crate) fn selected(ctx: &egui::Context) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_hints_distinguish_a_full_result_list_from_an_unavailable_folder() {
+        let dir = crate::rig::sandbox("browser-search-hints").join("samples");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        app.session.execute("browser.addFolder", &json!({"path": dir})).unwrap();
+        let rows = |app: &mut LoopcraftApp| {
+            let mut state = State { query: "search-hint-test".into(), ..State::default() };
+            build(app, &mut state, &[], library::folders(), 3, vec![])
+        };
+        for i in 0..=MAX_FOUND {
+            std::fs::write(dir.join(format!("search-hint-test-{i}.wav")), []).unwrap();
+        }
+        let full = rows(&mut app);
+        assert!(full.iter().any(|n| n.id == "browser.found.more"));
+        assert!(!full.iter().any(|n| n.id == "browser.found.unavailable"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let offline = rows(&mut app);
+        assert!(offline.iter().any(|n| n.id == "browser.found.unavailable"));
+        assert!(!offline.iter().any(|n| n.id == "browser.found.more"));
+    }
 
     #[test]
     fn the_tree_that_is_kept_follows_what_it_shows() {

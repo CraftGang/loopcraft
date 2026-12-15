@@ -1247,6 +1247,9 @@ impl LoopcraftApp {
         let modal = egui::Modal::new(id).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() * 0.8).min(560.0));
             ui.heading("Choose a replacement file");
+            if let Some(notice) = file.search_notice {
+                ui.label(notice);
+            }
             if let Some(error) = &file.error {
                 egui::ScrollArea::vertical().id_salt("relink-error").max_height(ctx.content_rect().height() * 0.25).show(ui, |ui| {
                     ui.add(egui::Label::new(format!("Could not load replacement: {error}")).wrap());
