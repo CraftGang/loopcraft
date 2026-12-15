@@ -259,7 +259,7 @@ impl RenderJob {
         let (frames, peak) = (audio.frames(), audio.peak());
         if o.split == Split::Single {
             self.out.value = json!({"path": file, "frames": frames, "seconds": frames as f64 / f64::from(o.sample_rate), "peak": peak});
-        } else if peak < 1e-5 {
+        } else if peak == 0.0 || (o.split != Split::Lanes && peak < 1e-5) {
             // What is silent in the mix gets no file.
             return Ok(None);
         }

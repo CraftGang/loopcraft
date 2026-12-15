@@ -158,6 +158,7 @@ impl RenderOptions {
             self.normalize = Some(peak.ok_or_else(|| Error::BadParam(format!("'normalize' must be -60 to 0 dBFS, not {v}")))? as f32);
         }
         match (self.format, self.bits) {
+            (Format::Midi, _) if self.split == Split::Lanes => Err(Error::BadParam("playlist stems require an audio format".into())),
             (Format::Midi, _) if self.mode == Range::Loop => Err(Error::BadParam("a MIDI file holds the whole song or one pattern".into())),
             (Format::Mp3, _) if !MP3_BITRATES.contains(&self.bitrate) => Err(Error::BadParam(format!("'bitrate' must be one of {MP3_BITRATES:?} kbit/s"))),
             (Format::Mp3, _) if !MP3_RATES.contains(&self.sample_rate) => {
@@ -926,9 +927,10 @@ mod tests {
         project.tracks[2].name = "Moves".into();
         s.replace_project(project, None);
         let options = json!({"mode": "song", "tail_mode": "cut", "sample_rate": 8000, "bits": 32});
-        export(&mut s, "file.export", &dir.join("mix.wav"), &[options.clone()]);
+        export(&mut s, "file.export", &dir.join("mix.wav"), std::slice::from_ref(&options));
         let mix = read(dir.join("mix.wav").to_str().unwrap());
-        let out = export(&mut s, "file.export", &dir.join("lanes"), &[options, json!({"split": "lanes"})]);
+        let lane_options = [options, json!({"split": "lanes"})];
+        let out = export(&mut s, "file.export", &dir.join("lanes"), &lane_options);
         let files: Vec<&str> = out["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
         let names: Vec<&str> = files.iter().map(|f| f.rsplit('/').next().unwrap()).collect();
         assert_eq!(names, ["01 Lane A.wav", "02 Track 2.wav"], "{out}");
@@ -941,6 +943,14 @@ mod tests {
         let worst = (0..mix.frames()).map(|i| (a.channels[0][i] + b.channels[0][i] - mix.channels[0][i]).abs()).fold(0.0, f32::max);
         assert!(worst < 1e-3, "the lanes add up to the mix: {worst}");
         assert_eq!(s.project.clips.iter().filter(|c| c.muted).count(), 0, "the project itself is untouched");
+        run(&mut s, "mixer.set", json!({"insert": 0, "volume": 1e-6}));
+        let quiet = export(&mut s, "file.export", &dir.join("quiet"), &lane_options);
+        let quiet_files = quiet["files"].as_array().unwrap();
+        assert_eq!(quiet_files.len(), files.len());
+        for file in quiet_files {
+            let peak = read(file.as_str().unwrap()).peak();
+            assert!(peak > 0.0 && peak < 1e-5, "quiet lane peak {peak}");
+        }
         // A pattern has no playlist tracks.
         let p = json!({"path": dir.join("pattern").to_str().unwrap(), "mode": "pattern", "split": "lanes"});
         assert!(s.execute("file.export", &p).is_err() && !dir.join("pattern").exists());
@@ -995,6 +1005,8 @@ mod tests {
             p["path"] = json!(path);
             assert!(matches!(s.execute(id, &p), Err(Error::BadParam(_))), "{id} {options}");
         }
+        let midi_lanes = json!({"path": path, "format": "midi", "split": "lanes"});
+        assert!(matches!(s.execute("file.export", &midi_lanes), Err(Error::BadParam(msg)) if msg.contains("playlist stems require an audio format")));
         // No loop region, no loop export.
         run(&mut s, "transport.clearLoop", json!({}));
         for split in ["single", "tracks"] {

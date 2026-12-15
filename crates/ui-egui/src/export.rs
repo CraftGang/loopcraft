@@ -74,6 +74,9 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
         path = format!("{path}.{extension}");
     }
     let mut params = json!(options);
+    if options.format == Format::Midi {
+        params["split"] = json!(Split::Single);
+    }
     params["path"] = json!(path);
     // (A MIDI file is written at once: there is nothing to render.)
     params["background"] = json!(true);
@@ -332,7 +335,7 @@ mod tests {
         ] {
             *answer.borrow_mut() = Some(dir.join(name).to_str().unwrap().to_string());
             let options = if format == Format::Mp3 { mp3 } else { options };
-            let single = RenderOptions { format, split: if format == Format::Midi { Split::Channels } else { Split::Single }, ..options };
+            let single = RenderOptions { format, split: if format == Format::Midi { Split::Lanes } else { Split::Single }, ..options };
             assert!(exported(&mut app, &single) && asked.borrow().last() == Some(&dialog) && dir.join(name).is_file(), "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
