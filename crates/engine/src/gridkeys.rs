@@ -140,7 +140,7 @@ fn nudge(s: &mut Session, p: &Value, across: i64, up: i64) -> Result<Value> {
     let semitones = num(p, "semitones").map_or(1, |n| n.clamp(1.0, MAX_SEMITONES) as i64);
     let (dtick, dkey) = (across * i64::from(grid(p)), up * semitones);
     let notes = notes_mut(s, p)?;
-    let picked = group(notes, p)?;
+    let picked = crate::pianoroll::grouped(notes, group(notes, p)?);
     let lands = |n: &Note| {
         let (start, key) = (i64::from(n.start) + dtick, i64::from(n.key) + dkey);
         (0..=i64::from(MAX_TICK)).contains(&start) && (0..=127).contains(&key)

@@ -283,6 +283,15 @@ fn picked<'a>(s: &'a mut Session, p: &Value) -> Result<(&'a mut Vec<Note>, Vec<u
     Ok((notes, out))
 }
 
+/// Append notes from one channel and pattern, keeping its groups distinct from those already here.
+pub(crate) fn append_notes(notes: &mut Vec<Note>, incoming: Vec<Note>) {
+    let from = notes.len();
+    notes.extend(incoming);
+    if from != 0 {
+        crate::workspace::fresh_groups(notes, from, |n| &mut n.group);
+    }
+}
+
 /// Include the other members of every group touched in this channel and pattern.
 pub fn grouped(notes: &[Note], mut indexes: Vec<usize>) -> Vec<usize> {
     let groups: BTreeSet<_> = indexes.iter().filter_map(|&i| notes.get(i)).map(|n| n.group).filter(|&g| g != 0).collect();

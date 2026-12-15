@@ -95,7 +95,7 @@ fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     let mut notes = 0;
     for (channel, taken) in taken.notes {
         notes += taken.len();
-        pattern.notes.entry(channel).or_default().extend(taken);
+        crate::pianoroll::append_notes(pattern.notes.entry(channel).or_default(), taken);
     }
     for clip in project.clip_lists().flatten() {
         if clip.source == (ClipSource::Pattern { index: with }) {
@@ -197,6 +197,23 @@ mod tests {
         run(&mut s, "edit.undo", json!({}));
         assert_eq!((names(&s).as_str(), clips(&s).as_str()), ("ABCD", "ABC"));
         assert!(s.execute("pattern.remove", &json!({"pattern": 4})).is_err());
+    }
+
+    #[test]
+    fn merged_patterns_move_their_note_groups_independently() {
+        let mut s = Session::default();
+        run(&mut s, "pattern.add", json!({}));
+        for (pattern, start) in [(0, 0), (1, 96)] {
+            for key in [60, 64] {
+                run(&mut s, "note.add", json!({"pattern": pattern, "start": start, "key": key}));
+            }
+            run(&mut s, "note.group", json!({"pattern": pattern, "indexes": [0, 1]}));
+        }
+        run(&mut s, "pattern.merge", json!({"pattern": 0}));
+        for (start, members) in [(0, [0, 1]), (96, [2, 3])] {
+            let out = run(&mut s, "pianoRoll.moveUp", json!({"start": start, "key": 60}));
+            assert_eq!(out["indexes"], json!(members));
+        }
     }
 
     #[test]

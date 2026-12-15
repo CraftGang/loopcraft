@@ -619,7 +619,7 @@ fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
     }
     ui.separator();
     for (id, label, picked) in [
-        ("group", "Group notes (Ctrl+G)", Pick::Run("note.group", json!({}))),
+        ("group", "Group notes (Shift+G)", Pick::Run("note.group", json!({}))),
         ("ungroup", "Ungroup notes (Alt+G)", Pick::Run("note.ungroup", json!({}))),
         ("selectAll", "Select all (Ctrl+A)", Pick::SelectAll),
         ("invertSelection", "Invert selection (Ctrl+I)", Pick::Invert),
@@ -1405,7 +1405,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 match notes.get(index) {
                     // A selected note drags the whole selection by the same amount.
                     Some(n) if group.len() > 1 && group.contains(&index) => {
-                        let (dstart, dkey) = (i64::from(start) - i64::from(n.start), i64::from(pitch) - i64::from(n.key));
+                        let mut dstart = i64::from(start) - i64::from(n.start);
+                        let mut dkey = i64::from(pitch) - i64::from(n.key);
+                        for member in group.iter().filter_map(|&i| notes.get(i)) {
+                            let (tick, key) = (i64::from(member.start), i64::from(member.key));
+                            dstart = dstart.clamp(-tick, i64::from(MAX_TICK) - tick);
+                            dkey = dkey.clamp(-key, 127 - key);
+                        }
+                        held_note = Some(((channel, (i64::from(n.key) + dkey) as u8), Some(n.vel)));
                         if dstart != 0 || dkey != 0 {
                             app.exec("note.edit", json!({"channel": channel, "indexes": group, "dstart": dstart, "dkey": dkey, "drag": key}));
                         }
@@ -1480,7 +1487,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     egui::Popup::context_menu(&resp).open_memory(open).show(|ui| pick = tools_menu(app, ui, tool_grid, scale).or(pick.take()));
 
-    if ui.rect_contains_pointer(rect) && !ui.ctx().text_edit_focused() {
+    let over_roll = ui.rect_contains_pointer(rect);
+    if (resp.has_focus() || over_roll) && !ui.ctx().text_edit_focused() {
+        for (modifiers, command) in [(Modifiers::SHIFT, "note.group"), (Modifiers::ALT, "note.ungroup")] {
+            if ui.input_mut(|i| i.consume_key(modifiers, Key::G)) {
+                pick = Some(Pick::Run(command, json!({})));
+            }
+        }
+    }
+    if over_roll && !ui.ctx().text_edit_focused() {
         let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
         // (While the grid has the keyboard, deleting is its command's, by whatever key that is bound to.)
         if !resp.has_focus() && (pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace)) {
@@ -1502,8 +1517,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             .chain([
                 (Modifiers::COMMAND, Key::A, Pick::SelectAll),
                 (Modifiers::COMMAND, Key::I, Pick::Invert),
-                (Modifiers::COMMAND, Key::G, Pick::Run("note.group", json!({}))),
-                (Modifiers::ALT, Key::G, Pick::Run("note.ungroup", json!({}))),
                 (Modifiers::COMMAND, Key::Q, Pick::Run("note.quantize", on_grid())),
                 (Modifiers::COMMAND, Key::L, Pick::Run("note.legato", json!({}))),
                 (Modifiers::COMMAND, Key::U, Pick::Run("note.chop", on_grid())),
@@ -2001,6 +2014,9 @@ mod tests {
         h.run_steps(2);
         h.state_mut().piano.selected = vec![0, 1, 2];
         press(&mut h, Modifiers::COMMAND, Key::G);
+        let project = &h.state().session.project;
+        assert!(project.patterns[0].notes[&project.channels[0].id].iter().all(|note| note.group == 0));
+        press(&mut h, Modifiers::SHIFT, Key::G);
         h.state_mut().piano.selected.clear();
         let saved = serde_json::to_vec_pretty(&*h.state().session.project).unwrap();
         let mut h = harness();
@@ -2012,6 +2028,46 @@ mod tests {
         press(&mut h, Modifiers::ALT, Key::G);
         drag(&mut h, to, from);
         assert_eq!(notes(&h), [(96, 48, 60), (0, 48, 64), (96, 48, 67), (240, 48, 72)]);
+    }
+
+    #[test]
+    fn grouped_notes_keep_their_spacing_at_time_and_pitch_limits() {
+        let mut h = harness();
+        for (start, key) in [(0, 126), (96, 60), (192, 64)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 48}));
+        }
+        h.state_mut().exec("note.group", json!({"indexes": [0, 1, 2]}));
+        h.run_steps(2);
+        let (from, to) = (cell(&h, 116.0, 60), cell(&h, 20.0, 66));
+        drag(&mut h, from, to);
+        assert_eq!(notes(&h), [(0, 48, 127), (96, 48, 61), (192, 48, 65)]);
+    }
+
+    #[test]
+    fn focused_grid_moves_grouped_notes_with_the_pointer_outside() {
+        let mut h = harness();
+        for key in [60, 64, 67] {
+            h.state_mut().exec("note.add", json!({"start": 0, "key": key, "len": 48}));
+        }
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("piano.grid")));
+        h.event(egui::Event::PointerGone);
+        h.run_steps(3);
+        h.state_mut().piano.selected = vec![0, 1];
+        h.key_press_modifiers(Modifiers::SHIFT, Key::G);
+        h.run_steps(3);
+        h.state_mut().piano.selected.clear();
+        h.state_mut().piano.cursor = (0, 64);
+        h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
+        h.run_steps(3);
+        let start = h.state().piano.cursor.0;
+        assert!(start > 0);
+        assert_eq!(notes(&h), [(start, 48, 60), (start, 48, 64), (0, 48, 67)]);
+        h.state_mut().piano.selected = vec![1];
+        h.key_press_modifiers(Modifiers::ALT, Key::G);
+        h.run_steps(3);
+        h.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
+        h.run_steps(3);
+        assert_eq!(notes(&h), [(start, 48, 60), (0, 48, 64), (0, 48, 67)]);
     }
 
     #[test]

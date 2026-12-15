@@ -255,8 +255,9 @@ fn paste_row(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let notes = notes_mut(s, p)?;
     notes.retain(|n| !is_step(n));
-    notes.extend(steps.iter().cloned());
-    Ok(json!({"steps": steps.len()}))
+    let count = steps.len();
+    crate::pianoroll::append_notes(notes, steps);
+    Ok(json!({"steps": count}))
 }
 
 #[cfg(test)]
@@ -478,12 +479,16 @@ mod tests {
         }
         run(&mut s, "step.set", json!({"channel": 0, "step": 6, "pitch": 3, "shift": 0.5}));
         run(&mut s, "note.add", json!({"channel": 0, "start": 96, "len": 96, "key": 62}));
+        run(&mut s, "note.group", json!({"channel": 0, "indexes": [0, 1]}));
         let revision = s.revision;
         assert_eq!(run(&mut s, "step.copyRow", json!({"channel": 0}))["steps"], 2);
         assert_eq!(s.revision, revision, "copying edits nothing");
         run(&mut s, "channel.step", json!({"channel": 1, "step": 9}));
         run(&mut s, "note.add", json!({"channel": 1, "start": 192, "len": 48, "key": 70}));
+        run(&mut s, "note.group", json!({"channel": 1, "indexes": [0, 1]}));
         assert_eq!(run(&mut s, "step.pasteRow", json!({"channel": 1}))["steps"], 2);
+        let pasted = &s.project.patterns[0].notes[&s.project.channels[1].id];
+        assert_eq!(crate::pianoroll::grouped(pasted, vec![1]), [1, 2]);
         assert_eq!(row(&s, 1), [(0, ROOT_KEY), (6 * STEP + 12, ROOT_KEY + 3), (192, 70)], "steps are replaced, longer notes kept");
         assert_eq!(run(&mut s, "step.clear", json!({"channel": 0}))["steps"], 2);
         assert_eq!(row(&s, 0), [(96, 62)]);

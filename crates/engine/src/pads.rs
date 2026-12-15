@@ -281,15 +281,15 @@ fn from_channels(s: &mut Session, p: &Value) -> Result<Value> {
     let end = project.add_channel(made).ok_or_else(rack_full)?;
     let id = project.channels.get(end).map_or(0, |c| c.id);
     for pattern in &mut project.patterns {
-        let hits: Vec<_> = sources
-            .iter()
-            .enumerate()
-            .flat_map(|(pad, ch)| pattern.notes.remove(&ch.id).unwrap_or_default().into_iter().map(move |note| (pad, note)))
-            .map(|(pad, mut note)| {
-                note.key = dp::key_of(pad);
-                note
-            })
-            .collect();
+        let mut hits = Vec::new();
+        for (pad, ch) in sources.iter().enumerate() {
+            if let Some(mut notes) = pattern.notes.remove(&ch.id) {
+                for note in &mut notes {
+                    note.key = dp::key_of(pad);
+                }
+                crate::pianoroll::append_notes(&mut hits, notes);
+            }
+        }
         if !hits.is_empty() {
             pattern.notes.insert(id, hits);
         }
@@ -441,6 +441,20 @@ mod tests {
 
     fn render(s: &Session) -> AudioBuffer {
         render_offline(s.project.clone(), s.bank(), 22050, PlayMode::Pattern(0), 0.2)
+    }
+
+    #[test]
+    fn collected_channels_keep_their_note_groups_separate() {
+        let mut s = beat();
+        let kit = s.channel;
+        run(&mut s, "pads.toChannels", json!({}));
+        for channel in [kit + 1, kit + 3] {
+            run(&mut s, "note.group", json!({"channel": channel, "indexes": [0, 1]}));
+        }
+        run(&mut s, "pads.fromChannels", json!({"channels": [kit + 1, kit + 3]}));
+        let hits = &s.project.patterns[0].notes[&s.project.channels[s.channel].id];
+        assert_eq!(crate::pianoroll::grouped(hits, vec![0]), [0, 1]);
+        assert_eq!(crate::pianoroll::grouped(hits, vec![2]), [2, 3]);
     }
 
     #[test]
