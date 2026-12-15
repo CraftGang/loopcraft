@@ -617,6 +617,11 @@ pub struct LoopcraftApp {
     copied: bool,
     /// A text field had the keyboard as this frame began ([`Self::clipboard_keys`]).
     typing: bool,
+    /// What was held as the frame ended, the copies, cuts and pastes still to see their key let
+    /// go, and the keys for the next frame ([`Self::clipboard_keys`]).
+    clipboard_held: egui::Modifiers,
+    clipboard_pending: [bool; 3],
+    clipboard_input: Vec<egui::Event>,
     /// Which of them (by place) are painted controls that show nothing in the hint bar.
     unhinted: Vec<usize>,
     last_unhinted: Vec<usize>,
@@ -734,6 +739,9 @@ impl LoopcraftApp {
             last_clipped: Vec::new(),
             copied: false,
             typing: false,
+            clipboard_held: egui::Modifiers::NONE,
+            clipboard_pending: [false; 3],
+            clipboard_input: Vec::new(),
             unhinted: Vec::new(),
             last_unhinted: Vec::new(),
             reveal: None,
@@ -955,34 +963,37 @@ impl LoopcraftApp {
     }
 
     /// Synthetic input queued by the control channel (the headless harness feeds it itself).
-    /// At the end of a frame, when the keyboard has gone where this frame's clicks sent it: a
-    /// copy, cut or paste from the window system that no text field took comes back next frame
-    /// as its keys ([`clipboard_keys`]), and a copy or cut of ours leaves [`CLIPBOARD_TEXT`] on
-    /// the system clipboard, without which egui-winit drops the Ctrl+V (Cmd+V) that follows.
-    /// (A shortcut being set in the settings waits for keys of its own, and turns these away.)
+    /// At the end of a frame, when the keyboard has gone where this frame's clicks sent it: the
+    /// window system's copy, cut and paste, and the Ctrl+V (Cmd+V) it dropped, come back next
+    /// frame as their keys ([`clipboard_keys`]) unless a text field took them, and a copy or cut
+    /// of ours leaves [`CLIPBOARD_TEXT`] on the system clipboard. (A shortcut being set in the
+    /// settings waits for keys of its own, and turns these away.)
     pub(crate) fn clipboard_keys(&mut self, ctx: &egui::Context) {
         if std::mem::take(&mut self.copied) {
             ctx.copy_text(CLIPBOARD_TEXT.into());
         }
-        if self.settings.capture.is_some() {
+        let (events, now) = ctx.input(|i| (i.events.clone(), i.modifiers));
+        let held = std::mem::replace(&mut self.clipboard_held, now);
+        let (keys, raw) = clipboard_keys(&events, held, &mut self.clipboard_pending);
+        // A field that had the keyboard as the frame began took them, even if it let go of the
+        // keyboard later in the frame (Enter after the paste).
+        if self.settings.capture.is_some() || self.typing {
             return;
         }
-        let clipboard = |e: &egui::Event| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_));
-        let keys = if ctx.text_edit_focused() {
-            // A field the keyboard came to this frame (the paste came with the click into it) did
-            // not see them, egui handing a field only what comes while it has the keyboard: they
-            // are its next frame. One that had the keyboard took them.
-            if self.typing {
-                return;
-            }
-            ctx.input(|i| i.events.iter().filter(|e| clipboard(e)).cloned().collect())
-        } else {
-            ctx.input(|i| clipboard_keys(&i.events, i.modifiers))
-        };
-        if !keys.is_empty() {
-            self.synthetic.extend(keys);
+        // A field the keyboard came to this frame (the paste came with the click into it) did not
+        // see them, egui handing a field only what comes while it has the keyboard: they are its
+        // next frame, as they came.
+        let next = if ctx.text_edit_focused() { raw } else { keys };
+        if !next.is_empty() {
+            self.clipboard_input.extend(next);
             ctx.request_repaint();
         }
+    }
+
+    /// What [`Self::clipboard_keys`] left for this frame. Fed in as they are: unlike synthetic
+    /// input they change no modifier the user holds.
+    pub fn take_clipboard_input(&mut self) -> Vec<egui::Event> {
+        std::mem::take(&mut self.clipboard_input)
     }
 
     pub fn take_synthetic_input(&mut self) -> Vec<egui::Event> {
@@ -2958,6 +2969,7 @@ impl eframe::App for LoopcraftApp {
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        raw_input.events.extend(self.take_clipboard_input());
         let events = self.take_synthetic_input();
         raw_input.events.extend(events);
     }
@@ -3475,21 +3487,58 @@ pub mod updates;
 /// What a copy or cut of ours leaves on the system clipboard ([`LoopcraftApp::clipboard_keys`]).
 pub(crate) const CLIPBOARD_TEXT: &str = "LoopCraft selection";
 
-/// The presses of C, X and V that `events` stand for. The window system hands Ctrl+C, Ctrl+X and
-/// Ctrl+V (Cmd on macOS; Ctrl+Insert, Shift+Insert and Shift+Delete on Windows) to egui as copy,
-/// cut and paste, the keys pressed lost; what Edit ▸ Copy, Cut and Paste and the editors' own
-/// clipboard keys answer to is the keys. `held` is what was held: with Ctrl (Cmd) it goes with
-/// the key, so Ctrl+Shift+V stays itself; without (Shift+Insert, the Paste key) the key is plain
-/// Ctrl+V.
-pub(crate) fn clipboard_keys(events: &[egui::Event], held: egui::Modifiers) -> Vec<egui::Event> {
+/// The presses of C, X and V that `events` stand for, and the copy, cut and paste events among
+/// them as they came. The window system hands Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS;
+/// Ctrl+Insert, Shift+Insert and Shift+Delete on Windows) to egui as copy, cut and paste, the
+/// presses lost, and drops a Ctrl+V while the system clipboard holds no text; what Edit ▸ Copy,
+/// Cut and Paste and the editors' own clipboard keys answer to is the keys.
+///
+/// Each event goes with what was held when it came (`held` as the events begin, then each
+/// change among them): with Ctrl (Cmd) all of it, so Ctrl+Shift+V stays itself; without
+/// (Shift+Insert, the Paste key) plain Ctrl. A copy, cut or paste waits for its key to be let go
+/// (`pending`); the letting go of C, X or V with Ctrl held that no event came before is a press
+/// the window system dropped, and stands for it.
+pub(crate) fn clipboard_keys(events: &[egui::Event], mut held: egui::Modifiers, pending: &mut [bool; 3]) -> (Vec<egui::Event>, Vec<egui::Event>) {
     use egui::{Event, Key, Modifiers};
-    let modifiers = if held.command { held } else { Modifiers::COMMAND };
-    let key = |event: &Event| match event {
-        Event::Copy => Some(Key::C),
-        Event::Cut => Some(Key::X),
-        Event::Paste(_) => Some(Key::V),
-        _ => None,
+    const KEYS: [Key; 3] = [Key::C, Key::X, Key::V];
+    let (mut keys, mut raw) = (Vec::new(), Vec::new());
+    let press = |keys: &mut Vec<Event>, key: Key, modifiers: Modifiers| {
+        let modifiers = if modifiers.command { modifiers } else { Modifiers::COMMAND };
+        keys.extend([true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }));
     };
-    let keys = events.iter().filter_map(key);
-    keys.flat_map(|key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers })).collect()
+    for event in events {
+        match event {
+            Event::ModifiersChanged(now) => held = *now,
+            Event::Copy | Event::Cut | Event::Paste(_) => {
+                let n = match event {
+                    Event::Copy => 0,
+                    Event::Cut => 1,
+                    _ => 2,
+                };
+                pending[n] = true;
+                raw.push(event.clone());
+                press(&mut keys, KEYS[n], held);
+            }
+            // (Ours have no physical key: only the keyboard's are looked at.)
+            Event::Key { key, physical_key: Some(_), pressed: false, modifiers, .. } => {
+                let of: &[usize] = match key {
+                    Key::C | Key::Copy => &[0],
+                    Key::X | Key::Cut | Key::Delete => &[1],
+                    Key::V | Key::Paste => &[2],
+                    Key::Insert => &[0, 2],
+                    _ => &[],
+                };
+                for &n in of {
+                    if std::mem::take(&mut pending[n]) {
+                        continue;
+                    }
+                    if *key == KEYS[n] && modifiers.command {
+                        press(&mut keys, *key, *modifiers);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (keys, raw)
 }
