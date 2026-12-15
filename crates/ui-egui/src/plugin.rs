@@ -631,19 +631,26 @@ fn installed(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, hosted: &Hosted
     let automate = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 60.0), vec2(inner.width(), 26.0));
     if names.is_empty() {
         p.text(automate.left_center(), Align2::LEFT_CENTER, "No parameters to automate", font(11.5), t::TEXT_DIM());
-    } else if let Some(picked) = widgets::dropdown(
-        app,
-        ui,
-        &format!("{tag}.automate"),
-        automate,
-        "Automate a parameter…",
-        &names,
-        None,
-        "Make an automation clip of one of the plugin's parameters",
-    ) && let Some(&id) = ids.get(picked)
-    {
-        let target = plugin_param_target(&app.session.project, target, id);
-        app.exec("automation.add", json!({"target": target, "place": true}));
+    } else {
+        // However many it lists, each can be reached: the list scrolls ([`widgets::menu_scroll`]).
+        let id = format!("{tag}.automate");
+        let resp = widgets::hit(app, ui, &id, automate, Sense::click(), "Make an automation clip of one of the plugin's parameters");
+        widgets::button_face(&p, automate, &resp, t::BUTTON(), false);
+        widgets::label(&p, automate, "Automate a parameter…", 12.5, t::TEXT());
+        let mut picked = None;
+        egui::Popup::menu(&resp).show(|ui| {
+            widgets::menu_scroll(ui, &id, |ui| {
+                for (n, name) in names.iter().enumerate() {
+                    if widgets::menu_item(app, ui, &id, &n.to_string(), name, true) {
+                        picked = Some(n);
+                    }
+                }
+            });
+        });
+        if let Some(&param) = picked.and_then(|n| ids.get(n)) {
+            let target = plugin_param_target(&app.session.project, target, param);
+            app.exec("automation.add", json!({"target": target, "place": true}));
+        }
     }
     let button = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 26.0), vec2(inner.width(), 26.0));
     let open = handle.is_some_and(|handle| app.plugin_host.as_ref().is_some_and(|host| host.editor_open(handle)));

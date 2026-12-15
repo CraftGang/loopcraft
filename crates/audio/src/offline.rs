@@ -88,7 +88,7 @@ impl FxRender {
             }
             let (l, r) = (&mut l[..n], &mut r[..n]);
             // The song's clock stands still, but nothing is stopped: a Lo-Fi's tape runs ([`Song::stopped`]).
-            self.chain.process_at(&self.slots, l, r, &key, &self.impulses, &self.hosts, &[], sr, self.tempo, Song::default());
+            self.chain.process_at(&self.slots, l, r, &key, &self.impulses, &self.hosts, &crate::hosted::Sent::NONE, &[], sr, self.tempo, Song::default());
             let cut = self.late.min(n);
             self.late -= cut;
             for (side, block) in self.out.iter_mut().zip([&*l, &*r]) {

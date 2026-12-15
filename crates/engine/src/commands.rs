@@ -1273,7 +1273,8 @@ fn automation_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Automatio
 /// What `target` is called, and where it stands on its curve scale (0–1) for the targets a new
 /// clip starts at the standing of (the levels and pans of channels and mixer tracks and the effect
 /// settings start at 0.8 instead, as they always did); an error when the project has no such thing.
-pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(String, Option<f32>)> {
+/// An installed plugin's parameter is checked against `hosts`, the copies loaded for `project`.
+pub(crate) fn describe_target(project: &Project, hosts: &loopcraft_audio::Hosts, target: &Target) -> Result<(String, Option<f32>)> {
     let channel = |id: u32| project.channels.iter().find(|c| c.id == id).ok_or_else(|| Error::NotFound(format!("channel id {id}")));
     let param_of = |kind: PluginKind, param: usize| kind.params().get(param).ok_or_else(|| missing("parameter", param));
     let insert_name = |i: usize| {
@@ -1285,14 +1286,14 @@ pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(Str
     };
     let slot = |i: usize, sl: usize| project.mixer.get(i).and_then(|m| m.effects.get(sl)).ok_or_else(|| missing("effect slot", sl));
     let standing = project.automation_level(target);
-    // A parameter of an installed plugin: named and checked by what its loaded copy says it has,
-    // and a new clip starts at its default. One that is not loaded is taken at its word.
+    // A parameter of an installed plugin: named and checked by what its loaded copy says it has
+    // (none at all, for one that lists none), and a new clip starts at its default. A plugin no
+    // copy of which is loaded (not yet, or it would not load) is taken at its word.
     let plugin_param = |plugin: &Plugin, id: u32| -> Result<(String, Option<f32>)> {
         let hosted = plugin.hosted.as_deref().ok_or_else(|| Error::BadParam("only an installed plugin has parameters named by id".into()))?;
-        let params = loopcraft_audio::hosted::live_params(hosted.uid);
-        if params.is_empty() {
+        let Some(params) = hosts.params_of(hosted) else {
             return Ok((format!("{} parameter {id}", hosted.name), None));
-        }
+        };
         let param = params.iter().find(|param| param.id == id).ok_or_else(|| missing("parameter", id as usize))?;
         if !param.automatable {
             return Err(Error::BadParam(format!("{} '{}' cannot be automated", hosted.name, param.name)));
@@ -1336,6 +1337,11 @@ pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(Str
     })
 }
 
+/// [`describe_target`] against the copies `s` has loaded.
+pub(crate) fn describe(s: &Session, target: &Target) -> Result<(String, Option<f32>)> {
+    describe_target(&s.project, &s.with_renderer(|r| r.hosts()), target)
+}
+
 /// The target a command names in `target`. A channel setting may go by its id (`porta`).
 pub(crate) fn parse_target(p: &Value) -> Result<Target> {
     let mut target = p.get("target").cloned().unwrap_or(Value::Null);
@@ -1353,10 +1359,10 @@ pub(crate) fn parse_target(p: &Value) -> Result<Target> {
 
 pub(crate) fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
     let target = parse_target(p)?;
-    let project = &s.project;
     // The clip's name, and the level a new one lies at: where the control stands now, so that
     // making the clip changes nothing yet.
-    let (described, level) = describe_target(project, &target)?;
+    let (described, level) = describe(s, &target)?;
+    let project = &s.project;
     let level = level.unwrap_or(0.8);
     // The song in whole bars, four at least.
     let bars = project.bars();

@@ -119,8 +119,9 @@ Links are saved with the project. Controller moves are not undo steps.
   note, not inside a held note.
 - Automation is read once per audio block.
 - An installed plugin is sent its automated parameters as each audio block starts, while the song
-  plays. Where no clip plays it keeps the value the last clip left, and while its editor holds it a
-  block passes it by. A curve on its parameter is not linked to a MIDI controller from its window.
+  plays, in the blocks it processes: switched off, or held by its editor, it is sent nothing. Where
+  no clip plays it keeps the value the last clip left. A MIDI controller or a control-surface control
+  cannot be linked to its parameters; a Peak or Envelope Controller can drive one.
 - A tempo curve moves the song and its export. An audio clip of a sampler stretched to tempo follows
   the curve; notes that play a stretched sampler, and a looping or reversed one, keep the stored tempo.
 - A [Peak Controller](effects.md#peak-controller) and an [Envelope Controller](effects.md#envelope-controller)

@@ -136,6 +136,50 @@ pub trait Plugin: Send {
 
 pub type Shared = Arc<Mutex<Box<dyn Plugin>>>;
 
+/// What automation sends installed plugins in one block, kept together by plugin (its loaded
+/// copy's uid), each plugin's changes in the order they were sent: a plugin takes its share
+/// ([`Sent::of`]) with [`Plugin::automate`] just before the block's [`Plugin::process`], under the
+/// same lock, so a plugin that does not process the block is not left holding it. Room is made
+/// for it up front; past that, a change is left out, so it never allocates on the audio thread.
+#[derive(Default)]
+pub struct Sent {
+    uids: Vec<u64>,
+    changes: Vec<Change>,
+}
+
+impl Sent {
+    /// Nothing sent to anyone.
+    pub const NONE: Sent = Sent { uids: Vec::new(), changes: Vec::new() };
+
+    /// Room for `n` changes.
+    pub fn with_capacity(n: usize) -> Sent {
+        Sent { uids: Vec::with_capacity(n), changes: Vec::with_capacity(n) }
+    }
+
+    pub fn clear(&mut self) {
+        self.uids.clear();
+        self.changes.clear();
+    }
+
+    /// Notes `change` for the plugin `uid`, after the ones it was sent before; `false`, and left
+    /// out, when there is no room for it.
+    pub fn push(&mut self, uid: u64, change: Change) -> bool {
+        if self.uids.len() >= self.uids.capacity() || self.changes.len() >= self.changes.capacity() {
+            return false;
+        }
+        let at = self.uids.partition_point(|of| *of <= uid);
+        self.uids.insert(at, uid);
+        self.changes.insert(at, change);
+        true
+    }
+
+    /// The changes sent to the plugin `uid`, in the order they were sent.
+    pub fn of(&self, uid: u64) -> &[Change] {
+        let (from, to) = (self.uids.partition_point(|of| *of < uid), self.uids.partition_point(|of| *of <= uid));
+        self.changes.get(from..to).unwrap_or(&[])
+    }
+}
+
 /// Reads a copy's state off its lock ([`Plugin::saver`]).
 pub type Saver = Box<dyn FnOnce() -> Option<Vec<u8>> + Send>;
 
@@ -159,13 +203,6 @@ static LIVE: Mutex<Option<Arc<Hosts>>> = Mutex::new(None);
 /// after it has let go of the renderer.
 pub fn set_live(hosts: &Arc<Hosts>) -> Option<Arc<Hosts>> {
     LIVE.lock().unwrap_or_else(PoisonError::into_inner).replace(hosts.clone())
-}
-
-/// The parameters of the copy of the hosted plugin `uid` the real-time render plays ([`LIVE`],
-/// [`Hosts::params`]): none while it plays none.
-pub fn live_params(uid: u64) -> Arc<[Param]> {
-    let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
-    live.as_ref().and_then(|hosts| hosts.params.get(&uid).cloned()).unwrap_or_else(|| Arc::from([]))
 }
 
 /// Sets what loads installed plugins, once for the process; `false` when one was set before.
@@ -296,6 +333,13 @@ impl Hosts {
     /// loaded: none for one that is not loaded.
     pub fn params(&self, uid: u64) -> &[Param] {
         self.params.get(&uid).map_or(&[][..], |params| &params[..])
+    }
+
+    /// The parameters of the loaded copy that plays `entry`, as it said when it was loaded: `None`
+    /// when no copy of that very plugin is loaded (not yet, or it would not load).
+    pub fn params_of(&self, entry: &Entry) -> Option<&[Param]> {
+        self.live.get(&entry.uid).filter(|(was, _)| *was == Identity::of(entry))?;
+        Some(self.params(entry.uid))
     }
 
     /// The loaded copy of the hosted plugin `uid`.

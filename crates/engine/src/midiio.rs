@@ -1141,7 +1141,7 @@ fn place(project: &mut Project, (parts, feeds): (Vec<Part>, &Feeds), file: &Sour
                 project.apply_automation(&target, *first);
             }
             // (Thinning that left out changes is said, even where what is kept holds still.)
-            let name = describe_target(project, &target).map_or_else(|_| String::new(), |(name, _)| name);
+            let name = describe_target(project, &loopcraft_audio::Hosts::default(), &target).map_or_else(|_| String::new(), |(name, _)| name);
             said(&name, had, r);
             if levels.len() > 1 {
                 curves.push((name, target, levels));

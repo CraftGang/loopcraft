@@ -23,7 +23,7 @@ use loopcraft_project::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, automation_add, cmd, describe_target, flag, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick};
+use crate::commands::{Command, automation_add, cmd, describe, flag, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick};
 use crate::{Error, Result, Session, controllers};
 
 pub use loopcraft_project::MAX_POINTS;
@@ -616,7 +616,7 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
 
 fn record(s: &mut Session, p: &Value) -> Result<Value> {
     let target = parse_target(p)?;
-    describe_target(&s.project, &target)?;
+    describe(s, &target)?;
     let standing = || s.project.automation_level(&target).ok_or_else(|| Error::NotFound("the parameter is gone".into()));
     let level = num(p, "level").map_or_else(standing, |level| Ok(level as f32))?;
     let Some(song) = num(p, "tick").filter(|tick| tick.is_finite() && *tick >= 0.0).or_else(|| playhead(s)) else {

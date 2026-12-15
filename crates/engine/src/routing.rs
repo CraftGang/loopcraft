@@ -8,7 +8,7 @@ use loopcraft_project::{ClipSource, EffectSlot, Insert, Plugin, PluginKind, Send
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, MAX_EFFECTS, cmd, describe_target, flag, index, insert_mut, missing, need, no_history, parse_target, path_of, plugin_kind};
+use crate::commands::{Command, MAX_EFFECTS, cmd, describe, flag, index, insert_mut, missing, need, no_history, parse_target, path_of, plugin_kind};
 use crate::{Error, Result, Session};
 
 pub use loopcraft_project::MAX_INSERTS;
@@ -418,7 +418,7 @@ fn link_effect(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"linked": false}));
     }
     let target = if p.get("target").is_some_and(|target| !target.is_null()) { parse_target(p)? } else { crate::controllers::last_tweaked(s)? };
-    let label = describe_target(&s.project, &target)?.0;
+    let label = describe(s, &target)?.0;
     if !s.project.can_link(&target) {
         return Err(Error::BadParam(format!("a {} can't drive {}: the length of the song goes by it", kind.label(), label.to_lowercase())));
     }
@@ -985,6 +985,63 @@ mod tests {
         assert_eq!(s.project.clips.iter().filter(|c| matches!(c.source, ClipSource::Automation { .. })).count(), 1);
         run(&mut s, "channel.remove", json!({"channel": 1}));
         assert!(automated(&s).is_empty());
+    }
+
+    #[test]
+    fn a_curve_on_an_installed_plugins_parameter_is_checked_against_the_sessions_own_copy() {
+        use loopcraft_audio::hosted::{self, Loader, Note, Param, Transport};
+        use loopcraft_project::Hosted;
+        /// `knobs` lists Cutoff (3) and a Meter automation cannot drive (8); `silent` lists none.
+        struct Stand(bool);
+        impl hosted::Plugin for Stand {
+            fn process(&mut self, _: &[Note], _: &Transport, _: &mut [f32], _: &mut [f32]) {}
+            fn params(&self) -> Vec<Param> {
+                let param = |id, name: &str, automatable| Param { id, name: name.into(), min: 0.0, max: 4.0, default: 1.0, steps: 0, automatable };
+                if self.0 { vec![param(3, "Cutoff", true), param(8, "Meter", false)] } else { Vec::new() }
+            }
+        }
+        struct Loads;
+        impl Loader for Loads {
+            fn load(&self, entry: &Hosted, _: &[u8], _: f32, _: usize) -> std::result::Result<Box<dyn hosted::Plugin>, String> {
+                // Only these: every other plugin of the engine's tests still fails to load.
+                match entry.id.as_str() {
+                    "knobs" => Ok(Box::new(Stand(true))),
+                    "silent" => Ok(Box::new(Stand(false))),
+                    other => Err(format!("no plugin {other}")),
+                }
+            }
+        }
+        hosted::set_loader(Box::new(Loads));
+        // Two sessions, each with its own plugin under the same uid.
+        let session = |id: &str| {
+            let mut s = Session::default();
+            s.edit().channels[1].plugin = Plugin::of_hosted(Hosted { id: id.into(), name: id.into(), uid: 9301, ..Hosted::default() }, true);
+            s.execute("channel.select", &json!({"channel": 0})).unwrap();
+            for _ in 0..500 {
+                if s.with_renderer(|r| r.hosts().get(9301).is_some()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            s
+        };
+        let (mut knobs, mut silent) = (session("knobs"), session("silent"));
+        let add = |s: &mut Session, id: u32| {
+            let channel = s.project.channels[1].id;
+            s.execute("automation.add", &json!({"target": {"type": "channel-plugin-param", "channel": channel, "id": id}}))
+        };
+        add(&mut knobs, 3).unwrap();
+        let curve = knobs.project.automation.last().unwrap();
+        assert_eq!((curve.name.as_str(), curve.points[0].value), ("knobs Cutoff", 0.25), "named by its copy, at its default");
+        assert!(add(&mut knobs, 8).is_err(), "not one automation can drive");
+        assert!(add(&mut knobs, 5).is_err(), "not one it lists");
+        // A loaded copy that lists no parameters has none to drive, whatever the other session's says.
+        assert!(add(&mut silent, 3).is_err() && silent.project.automation.is_empty());
+
+        // A MIDI controller or a control-surface control cannot drive one: refused, not linked to nothing.
+        let target = json!({"type": "channel-plugin-param", "channel": knobs.project.channels[1].id, "id": 3});
+        assert!(knobs.execute("controller.link", &json!({"target": target, "cc": 74})).is_err() && knobs.project.controllers.is_empty());
+        assert!(knobs.execute("surface.add", &json!({"target": target})).is_err() && knobs.project.surface.is_empty());
     }
 
     #[test]
