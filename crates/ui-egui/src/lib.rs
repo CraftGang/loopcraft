@@ -3519,7 +3519,8 @@ pub(crate) const CLIPBOARD_TEXT: &str = "LoopCraft selection";
 
 /// The first copy, cut or paste among `events` from `from` on: where its gesture starts and
 /// where its copy, cut or paste event is. A Ctrl/Cmd press of C, X or V is one too: on its own
-/// (Ctrl+Shift+V comes as its key), or with the event a browser sends after it, one gesture.
+/// (Ctrl+Shift+V comes as its key), or with the event a browser sends for it while the key is
+/// down, one gesture. (Its key let go of, or the pointer moved, a later event is another.)
 fn gesture(events: &[egui::Event], from: usize) -> Option<(usize, usize)> {
     use egui::{Event, Key};
     let event_of = |e: &Event| match e {
@@ -3536,7 +3537,13 @@ fn gesture(events: &[egui::Event], from: usize) -> Option<(usize, usize)> {
     let start = from + events.get(from..)?.iter().position(either)?;
     let Some(letter) = press_of(&events[start]) else { return Some((start, start)) };
     let next = events[start + 1..].iter().position(either).map(|n| start + 1 + n);
-    Some((start, next.filter(|n| event_of(&events[*n]) == Some(letter)).unwrap_or(start)))
+    let apart = |e: &Event| {
+        control::is_pointer(e)
+            || matches!(e, Event::PointerGone | Event::Key { key: Key::Tab, pressed: true, .. })
+            || matches!(e, Event::Key { key, pressed: false, .. } if *key == letter)
+    };
+    let paired = next.filter(|n| event_of(&events[*n]) == Some(letter) && !events[start + 1..*n].iter().any(apart));
+    Some((start, paired.unwrap_or(start)))
 }
 
 /// The presses of C, X and V that `events` stand for. The window system hands Ctrl+C, Ctrl+X and

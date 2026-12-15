@@ -1339,13 +1339,40 @@ fn a_shifted_paste_goes_to_the_editor_it_came_over() {
     use egui::{Event, Key, Modifiers};
     let (mut rig, over, piano) = clip_and_notes();
     rig.run("edit.copy", json!({}));
-    rig.run("playlist.copyClips", json!({"clips": [0]}));
+    rig.run("playlist.copyTime", json!({"start": 15 * 384, "end": 16 * 384}));
     let notes = rig.app().session.project.patterns[0].notes.clone();
     native(&mut rig, vec![Event::PointerMoved(piano)]);
     let held = Modifiers::COMMAND | Modifiers::SHIFT;
     let stroke = |pressed| Event::Key { key: Key::V, physical_key: Some(Key::V), pressed, repeat: false, modifiers: held };
     native(&mut rig, vec![Event::PointerMoved(over), Event::ModifiersChanged(held), stroke(true), stroke(false), Event::ModifiersChanged(Modifiers::NONE)]);
-    assert_eq!(rig.app().session.project.patterns[0].notes, notes, "no notes were pasted");
+    let project = &rig.app().session.project;
+    assert_eq!(project.clips.len(), 2, "the copied time was pasted ({})", rig.app().status);
+    assert_eq!(project.patterns[0].notes, notes, "no notes were pasted");
+}
+
+/// Ctrl+Shift+V (its key) and then Ctrl+V (a paste) in one batch, V let go of between them, are
+/// two pastes: each is done, by the editor the pointer was over at it.
+#[test]
+fn a_shifted_paste_and_a_paste_in_a_batch_are_two() {
+    use egui::{Event, Key, Modifiers};
+    for moved in [false, true] {
+        let (mut rig, over, piano) = clip_and_notes();
+        rig.run("playlist.copyTime", json!({"start": 15 * 384, "end": 16 * 384}));
+        rig.run("edit.copy", json!({}));
+        let before = notes(&rig).len();
+        native(&mut rig, vec![Event::PointerMoved(over)]);
+        let (cmd, held) = (Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT);
+        let press = Event::Key { key: Key::V, physical_key: Some(Key::V), pressed: true, repeat: false, modifiers: held };
+        let mut batch = vec![Event::ModifiersChanged(held), press, released(Key::V, held), Event::ModifiersChanged(cmd)];
+        if moved {
+            batch.push(Event::PointerMoved(piano));
+        }
+        batch.extend([Event::Paste(crate::CLIPBOARD_TEXT.into()), released(Key::V, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
+        native(&mut rig, batch);
+        let (clips, pasted) = (rig.app().session.project.clips.len(), notes(&rig).len() - before);
+        // Over the playlist the paste puts the copied time's clip at the playhead; over the piano roll, the notes.
+        assert_eq!((clips, pasted), if moved { (2, before) } else { (3, 0) }, "moved {moved}: {:?}", rig.app().session.history().0);
+    }
 }
 
 /// Two cuts in one batch with the pointer moved between them go each to the editor it came
