@@ -1814,6 +1814,38 @@ mod tests {
     }
 
     #[test]
+    fn the_playlists_cursor_and_pointer_never_edit_a_folded_groups_tracks() {
+        let mut rig = rig();
+        let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start)).collect::<Vec<_>>();
+        rig.run("playlist.addClip", json!({"track": 1, "start": 0}));
+        rig.run("playlist.groupTracks", json!({"from": 1, "to": 2}));
+        rig.h.get_by_label_contains("Playlist,").focus();
+        rig.frames(3);
+        press(&mut rig, Modifiers::NONE, Key::ArrowDown);
+        assert_eq!(rig.app().playlist.cursor.1, 1);
+        // Folded under the cursor: Delete takes nothing out of sight, and Enter places on the
+        // track shown below, where the cursor goes.
+        rig.run("playlist.trackGroup", json!({"group": 1, "folded": true}));
+        press(&mut rig, Modifiers::NONE, Key::Delete);
+        assert_eq!(clips(&rig), [(1, 0)]);
+        press(&mut rig, Modifiers::NONE, Key::Enter);
+        assert_eq!((clips(&rig), rig.app().playlist.cursor.1), (vec![(1, 0), (3, 0)], 3));
+        // Shift and the arrows select only what is in sight.
+        press(&mut rig, Modifiers::SHIFT, Key::ArrowUp);
+        assert!(!rig.app().playlist.selected.contains(&0), "{:?}", rig.app().playlist.selected);
+
+        // With every track folded away, a click on the grid places nothing.
+        let last = rig.app().session.project.tracks.len() - 1;
+        rig.run("playlist.ungroupTracks", json!({"group": 1}));
+        rig.run("playlist.groupTracks", json!({"from": 0, "to": last}));
+        rig.run("playlist.trackGroup", json!({"group": 1, "folded": true}));
+        rig.frames(2);
+        let grid = rig.rect("playlist.grid");
+        rig.click_at(grid.center(), json!({}));
+        assert_eq!(clips(&rig), [(1, 0), (3, 0)]);
+    }
+
+    #[test]
     fn clips_are_placed_selected_moved_and_removed_with_the_playlists_cursor() {
         let mut rig = rig();
         let (none, shift, alt, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND);

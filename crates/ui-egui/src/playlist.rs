@@ -211,8 +211,13 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32
     for &(modifiers, key) in keys {
         // (As the key before left them.)
         let project = app.session.project.clone();
-        let (tick, track) = app.playlist.cursor;
-        let clips = || project.clips.iter().enumerate().filter(|(_, clip)| !clip.frozen_original());
+        let hidden = |t: usize| project.group_of(t).is_some_and(|g| g.folded);
+        // A cursor left on a track since folded away works from the nearest one in sight (below,
+        // else above); with none in sight the keys do nothing to the grid, as nothing is shown.
+        let (tick, at) = app.playlist.cursor;
+        let Some(track) = (at..project.tracks.len()).chain((0..at.min(project.tracks.len())).rev()).find(|t| !hidden(*t)) else { continue };
+        app.playlist.cursor.1 = track;
+        let clips = || project.clips.iter().enumerate().filter(|(_, clip)| !clip.frozen_original() && !hidden(clip.track));
         let under: Vec<usize> = clips().filter(|(_, clip)| clip.track == track && (clip.start..clip.end()).contains(&tick)).map(|(i, _)| i).collect();
         let under = loopcraft_engine::workspace::grouped(&project, under);
         let group = if app.playlist.selected.is_empty() { under.clone() } else { app.playlist.selected.clone() };
@@ -249,9 +254,8 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32
         };
         let last_track = project.tracks.len().saturating_sub(1) as i64;
         // Up and down step over the tracks of a folded group, which are out of sight.
-        let hidden = |t: i64| project.group_of(t as usize).is_some_and(|g| g.folded);
         let mut next = track as i64 + dtrack;
-        while dtrack != 0 && (0..=last_track).contains(&next) && hidden(next) {
+        while dtrack != 0 && (0..=last_track).contains(&next) && hidden(next as usize) {
             next += dtrack;
         }
         let next = if (0..=last_track).contains(&next) { next } else { track as i64 };
@@ -457,10 +461,16 @@ fn rows(project: &Project) -> Vec<f32> {
             y += GROUP_H;
         }
         tops.push(y);
-        y += if group.is_some_and(|g| g.folded) { 0.0 } else { track.height };
+        y += shown_height(project, i);
     }
     tops.push(y);
     tops
+}
+
+/// How tall playlist track `i` is drawn: its height, or none while its group is folded.
+fn shown_height(project: &Project, i: usize) -> f32 {
+    let folded = project.group_of(i).is_some_and(|g| g.folded);
+    project.tracks.get(i).map_or(0.0, |track| if folded { 0.0 } else { track.height })
 }
 
 /// The header row of a group of tracks, `band` wide from the header column across the grid: its
@@ -765,7 +775,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let rows_h = tops.last().copied().unwrap_or(0.0);
     let max_scroll_y = (rows_h - grid.height()).max(0.0);
     // The track header an arrow sends the keyboard to comes into sight before the headers are laid out.
-    let heading = app.focus.heading(headed).and_then(|(_, track)| Some((*tops.get(track)?, *tops.get(track + 1)?)));
+    let heading = app.focus.heading(headed).and_then(|(_, track)| Some((*tops.get(track)?, tops.get(track)? + shown_height(&project, track))));
     {
         let view = &mut app.playlist;
         if let Some((top, foot)) = heading {
@@ -786,12 +796,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let tick_of = |x: f32| scroll + (x - grid.left()) / ppt;
     // A clip on a track the project does not have (a damaged file) draws below the last one.
     let y_of = |track: usize| grid.top() + tops.get(track).copied().unwrap_or(rows_h) - scroll_y;
-    let h_of = |track: usize| tops.get(track).zip(tops.get(track + 1)).map_or(TRACK_H, |(top, foot)| foot - top);
-    // The track shown at a height: over a group's header row or past the last, the one shown nearest above.
+    // (Not the gap to the next track's top, which takes in the header row of a group below it.)
+    let h_of = |track: usize| if track < project.tracks.len() { shown_height(&project, track) } else { TRACK_H };
+    // The track shown at a height: over a group's header row or past the last, the one shown
+    // nearest above. With none shown (every track folded away), one the playlist does not have:
+    // whatever is asked of it is refused, and nothing lands out of sight.
     let track_of = |y: f32| {
         let (at, shown) = (y - grid.top() + scroll_y, |i: &usize| h_of(*i) > 0.0);
         let mut tracks = 0..project.tracks.len();
-        tracks.clone().filter(shown).take_while(|i| tops.get(*i).is_some_and(|top| *top <= at)).last().or_else(|| tracks.find(shown)).unwrap_or(0)
+        let above = tracks.clone().filter(shown).take_while(|i| tops.get(*i).is_some_and(|top| *top <= at)).last();
+        above.or_else(|| tracks.find(shown)).unwrap_or(project.tracks.len())
     };
     // Alt takes edits off the grid, whose bars and beats are those of the signature in force at the place.
     let mode = app.session.view.snap;

@@ -509,8 +509,10 @@ fn group_tracks(s: &mut Session, p: &Value) -> Result<Value> {
         (from, to) = (from.min(first), to.max(last));
     }
     let project = s.edit();
+    // The least id no group has: never one already taken, whatever ids a file brought.
+    let free = (1..=u32::MAX).find(|id| project.track_groups.iter().all(|g| g.id != *id)).unwrap_or(u32::MAX);
     let id = joined.unwrap_or_else(|| {
-        let id = project.track_groups.iter().map(|g| g.id).max().unwrap_or(0).saturating_add(1);
+        let id = free;
         let name = text(p, "name").map_or_else(|| format!("Group {}", project.track_groups.len() + 1), |n| n.chars().take(64).collect());
         let color = project.tracks.get(from).map_or(Track::default().color, |t| t.color);
         project.track_groups.push(TrackGroup { id, name, color, ..TrackGroup::default() });
@@ -655,12 +657,19 @@ fn make_unique(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"pattern": pattern}))
 }
 
-/// Mutes every track but this one; when that is already so, unmutes them all.
+/// Mutes every track but this one, and unmutes the group it is in; when that is already so,
+/// unmutes them all.
 fn solo_track(s: &mut Session, p: &Value) -> Result<Value> {
     let i = track_at(s, p)?;
-    let solo = !s.project.tracks.iter().enumerate().all(|(j, t)| t.muted == (j != i));
-    for (j, track) in s.edit().tracks.iter_mut().enumerate() {
+    let solo = !(s.project.tracks.iter().enumerate().all(|(j, t)| t.muted == (j != i)) && s.project.track_audible(i));
+    let group = s.project.tracks.get(i).map_or(0, |t| t.group);
+    let project = s.edit();
+    for (j, track) in project.tracks.iter_mut().enumerate() {
         track.muted = solo && j != i;
+    }
+    // (A muted group would silence the soloed track; the group's other tracks are muted themselves.)
+    if solo {
+        project.track_groups.iter_mut().filter(|g| g.id == group && group != 0).for_each(|g| g.muted = false);
     }
     Ok(json!({"solo": solo}))
 }
@@ -1507,6 +1516,24 @@ mod tests {
         assert_eq!((groups(&s), s.project.track_groups.len()), (vec![0, 2, 2, 2, 0, 0], 1));
         run(&mut s, "playlist.ungroupTracks", json!({"group": 2}));
         assert!(s.project.track_groups.is_empty() && groups(&s).iter().all(|g| *g == 0));
+
+        // A new group never takes an id one has, whatever ids the file brought.
+        s.edit().track_groups.push(TrackGroup { id: u32::MAX, ..TrackGroup::default() });
+        s.edit().tracks[0].group = u32::MAX;
+        let id = run(&mut s, "playlist.groupTracks", json!({"from": 2, "to": 3}))["group"].as_u64().unwrap() as u32;
+        assert!(id != u32::MAX && s.project.track_groups.len() == 2 && groups(&s)[..4] == [u32::MAX, 0, id, id]);
+    }
+
+    #[test]
+    fn a_track_soloed_in_a_muted_group_is_heard() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.groupTracks", json!({"from": 1, "to": 2}));
+        run(&mut s, "playlist.trackGroup", json!({"group": 1, "muted": true}));
+        assert_eq!(run(&mut s, "playlist.soloTrack", json!({"track": 2}))["solo"], true);
+        let audible = |s: &Session| (0..s.project.tracks.len()).filter(|t| s.project.track_audible(*t)).collect::<Vec<_>>();
+        assert_eq!(audible(&s), [2]);
+        assert_eq!(run(&mut s, "playlist.soloTrack", json!({"track": 2}))["solo"], false, "again brings the others back");
+        assert_eq!(audible(&s).len(), s.project.tracks.len());
     }
 
     #[test]

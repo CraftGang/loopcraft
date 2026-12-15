@@ -339,8 +339,8 @@ the clip under it, <kbd>Shift</kbd>+arrows select, <kbd>Alt</kbd>+arrows move th
 ## Known limits
 
 - A group holds tracks only, not other groups, and has no solo and no mixer track of its own.
-- The keyboard reaches a group from the menu of one of its tracks, not from its header row, and the
-  arrows step over a folded group's tracks.
+- A group's header row is not a row of the track headers' arrow-key grid: the arrows step over it,
+  and the playlist's cursor steps over a folded group's tracks.
 - A clip cut inside one of its fades (split, slice, chop, a cut of time) shares the fade between
   the two parts: the part that keeps the clip's end keeps the whole fade and stops where the fade
   had got to, and the other part fades over what was left of it, to or from silence. So the level

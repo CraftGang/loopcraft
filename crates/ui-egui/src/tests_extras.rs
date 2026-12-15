@@ -306,3 +306,21 @@ fn tracks_grouped_from_their_menu_fold_under_a_header_row_that_mutes_and_ungroup
     rig.pick(rig.rect("playlist.group1.name").center(), "playlist.group1.menu", "ungroup");
     assert!(project(&rig).track_groups.is_empty() && project(&rig).track_audible(2));
 }
+
+#[test]
+fn a_folded_groups_tracks_stay_hidden_above_the_header_row_of_the_group_after_it() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    rig.run("channel.step", json!({"channel": 0, "step": 0}));
+    rig.run("playlist.addClip", json!({"track": 2, "start": 0}));
+    rig.run("playlist.groupTracks", json!({"from": 1, "to": 2}));
+    rig.run("playlist.groupTracks", json!({"from": 3, "to": 4}));
+    rig.frames(2);
+    // A track ends where its own height does: the next group's header row is not part of it.
+    let (clip, second) = (rig.rect("playlist.clip0"), rig.rect("playlist.group2.name"));
+    assert!(clip.bottom() <= second.top(), "{clip:?} runs into {second:?}");
+    rig.click("playlist.group1.fold");
+    rig.frames(2);
+    assert!(!rig.has("playlist.clip0") && !rig.has("playlist.track2.name"));
+    let (first, second) = (rig.rect("playlist.group1.name"), rig.rect("playlist.group2.name"));
+    assert!((second.top() - first.bottom()).abs() < 4.0, "{first:?} {second:?}");
+}
