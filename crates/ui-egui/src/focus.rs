@@ -267,7 +267,7 @@ pub struct Focus {
 }
 
 fn popup() -> Id {
-    Id::new("focus.popup")
+    Id::unique("focus.popup")
 }
 
 /// What the events of a frame ask of a slider: the keys of the one that has the keyboard, or a
@@ -675,9 +675,13 @@ impl Focus {
             }
             // (An arrow with nowhere to go stays in the menu: it is not egui's to go wandering with.)
             (_, Key::ArrowRight) => step(&bars, open, 1).into_iter().for_each(|next| self.open_bar(ctx, next)),
+            // The submenu closes, and the keyboard is back on its entry. (Not by pressing the entry:
+            // egui takes a press of the entry the keyboard is on for going into the submenu.)
             (_, Key::ArrowLeft | Key::Escape) if parent.is_some() => {
                 focus(parent);
-                parent.into_iter().for_each(press);
+                if let Some(parent) = parent {
+                    egui::containers::menu::MenuState::from_id(ctx, parent.layer.id, |state| state.open_item = None);
+                }
             }
             (_, Key::ArrowLeft) => step(&bars, open, -1).into_iter().for_each(|before| self.open_bar(ctx, before)),
             // A letter goes to the next entry that begins with it, and is no shortcut and no note
@@ -1286,7 +1290,13 @@ mod tests {
         press(&mut rig, none, Key::ArrowDown);
         assert!(at(&rig).starts_with("menu.file.export") && at(&rig) != "menu.file.export", "{}", at(&rig));
         press(&mut rig, none, Key::ArrowLeft);
-        assert!(at(&rig) == "menu.file.sub.export" && !rig.has("menu.file.exportMp3") && rig.has("menu.file.new"));
+        assert!(
+            at(&rig) == "menu.file.sub.export" && !rig.has("menu.file.exportMp3") && rig.has("menu.file.new"),
+            "{} {} {}",
+            at(&rig),
+            rig.has("menu.file.exportMp3"),
+            rig.has("menu.file.new")
+        );
         press(&mut rig, none, Key::Enter);
         assert_eq!(at(&rig), "menu.file.export", "Enter opens a submenu as Right does");
         press(&mut rig, none, Key::Escape);
@@ -1341,7 +1351,7 @@ mod tests {
         press(&mut rig, Modifiers::NONE, Key::F10);
         assert!(at(&rig) == "menu.file" && rig.app().focus.ringed == rig.h.ctx.memory(|m| m.focused()));
         focus(&mut rig, Role::Button, "Stop");
-        assert_eq!(rig.app().focus.ringed, Some(Id::new("transport.stop")));
+        assert_eq!(rig.app().focus.ringed, Some(Id::unique("transport.stop")));
     }
 
     #[test]

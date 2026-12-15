@@ -189,7 +189,7 @@ impl LoopcraftApp {
                 let values: std::collections::HashMap<egui::Id, &str> = self.focus.values.iter().map(|(id, value)| (*id, value.as_str())).collect();
                 let listed = self.last_widgets.iter().enumerate().filter(|(_, (id, _))| id.starts_with(prefix)).map(|(n, (id, r))| {
                     let mut widget = json!({"id": id, "x": r.left(), "y": r.top(), "w": r.width(), "h": r.height()});
-                    if let Some(value) = values.get(&egui::Id::new(id.as_str())) {
+                    if let Some(value) = values.get(&egui::Id::unique(id.as_str())) {
                         widget["value"] = json!(value);
                     }
                     // Listed in the order they were painted, so this is a search in a sorted list.
@@ -235,6 +235,7 @@ impl LoopcraftApp {
                     delta: egui::vec2(d("dx"), d("dy")),
                     phase: egui::TouchPhase::Move,
                     modifiers: modifiers(p),
+                    source: egui::MouseWheelSource::Unknown,
                 });
                 Ok(Value::Null)
             }
@@ -306,7 +307,13 @@ impl LoopcraftApp {
             if req.method == "ui.screenshot" {
                 // Answered when the frame capture arrives (see `collect_screenshots`).
                 self.shots.push((req.params.get("path").and_then(Value::as_str).unwrap_or("loopcraft.png").to_string(), req.reply));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                let (shot, waker) = (self.shot.clone(), ctx.clone());
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
+                    if let Ok(mut slot) = shot.lock() {
+                        *slot = Some(image);
+                    }
+                    waker.request_repaint();
+                })));
                 continue;
             }
             self.answer(&req.reply, &req.method, &req.params);
@@ -318,7 +325,7 @@ impl LoopcraftApp {
         if self.shots.is_empty() {
             return;
         }
-        let Some(image) = ctx.input(|i| i.events.iter().find_map(|e| if let Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None })) else {
+        let Some(image) = self.shot.lock().ok().and_then(|mut slot| slot.take()) else {
             ctx.request_repaint();
             return;
         };

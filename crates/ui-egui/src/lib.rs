@@ -397,7 +397,7 @@ impl Panel {
 
     /// The layer of its window in the windows layout.
     fn layer(self) -> egui::LayerId {
-        egui::LayerId::new(egui::Order::Middle, egui::Id::new(("window", self.id())))
+        egui::LayerId::new(egui::Order::Middle, egui::Id::unique(("window", self.id())))
     }
 
     /// Where it floats until it is moved, from the workspace's top left corner (that of a
@@ -525,7 +525,7 @@ impl Row {
     /// a group is is known from the frame before.
     fn group(&mut self, p: &egui::Painter, id: &'static str) -> bool {
         self.close(p);
-        let width = egui::Id::new(("toolbar.width", id));
+        let width = egui::Id::unique(("toolbar.width", id));
         let fits = self.x + 7.0 + p.ctx().data(|d| d.get_temp::<f32>(width)).unwrap_or(0.0) <= self.right;
         let shown = fits && prefs::toolbar_shown(id) && !self.away.contains(&id);
         if shown {
@@ -603,6 +603,8 @@ pub struct LoopcraftApp {
     release_modifiers: bool,
     /// Pending `ui.screenshot` requests: path and where to answer.
     shots: Vec<(String, Sender<Value>)>,
+    /// The frame capture they wait for, as the window hands it to [`egui::ScreenshotCallback`].
+    shot: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>,
     /// Pending `ui.widgets` requests, answered after the frame that notes the controls' values.
     widget_asks: Vec<ControlRequest>,
     /// Automation ids and rects of the controls painted this frame / last frame.
@@ -728,6 +730,7 @@ impl LoopcraftApp {
             synthetic_modifiers: None,
             release_modifiers: false,
             shots: Vec::new(),
+            shot: std::sync::Arc::default(),
             widget_asks: Vec::new(),
             widgets: Vec::new(),
             last_widgets: Vec::new(),
@@ -1301,7 +1304,7 @@ impl LoopcraftApp {
 
     fn show_prompt(&mut self, ctx: &egui::Context) {
         let Some(mut prompt) = self.prompt.take() else { return };
-        self.focus.dialog(egui::Id::new("prompt"));
+        self.focus.dialog(egui::Id::unique("prompt"));
         let mut done = None;
         egui::Window::new(prompt.title.clone()).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -60.0]).show(ctx, |ui| {
             ui.add_space(6.0);
@@ -1352,7 +1355,7 @@ impl LoopcraftApp {
     /// still running, work left behind by a session that ended badly, and a preset about to be saved over.
     fn show_confirm(&mut self, ctx: &egui::Context) {
         let Some(confirm) = self.confirm.take() else { return };
-        self.focus.dialog(egui::Id::new("confirm"));
+        self.focus.dialog(egui::Id::unique("confirm"));
         let (title, text, buttons): (&str, String, &[&str]) = match &confirm {
             Confirm::Unsaved(..) => ("Unsaved changes", "This project has changes that are not saved.".into(), &["Save", "Don't save", "Cancel"]),
             Confirm::Replace(params) => {
@@ -1444,7 +1447,7 @@ impl LoopcraftApp {
         if !open {
             return;
         }
-        let id = egui::Id::new("about");
+        let id = egui::Id::unique("about");
         egui::Window::new("About LoopCraft").id(id).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(
             ctx,
             |ui| {
@@ -1527,7 +1530,7 @@ impl LoopcraftApp {
         let Some(mut drag) = self.drag.take() else { return };
         let (pos, down, cancel) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.key_pressed(egui::Key::Escape)));
         let Some(pos) = pos.filter(|_| !cancel) else { return };
-        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag")));
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag")));
         let mut drop = drag.drop.take();
         // (Docked, the mixer shares the workspace's layer, which no window is over.)
         let mixer_in_front = drag.mixer.take().is_some_and(|mixer| ctx.layer_id_at(pos).is_none_or(|top| top == mixer));
@@ -2307,7 +2310,7 @@ impl LoopcraftApp {
                 let key = self.drag_key("master.volume");
                 self.exec("mixer.set", json!({"insert": 0, "volume": mixer::fader_to_gain(to), "drag": key}));
             }
-            widgets::access(self, ui, egui::Id::new("master.volume"), |node| node.set_value(mixer::db_reading(mixer::fader_to_gain(level))));
+            widgets::access(self, ui, egui::Id::unique("master.volume"), |node| node.set_value(mixer::db_reading(mixer::fader_to_gain(level))));
             if !row.away.contains(&"volume.pitch") {
                 self.master_pitch(ui, row.slot(36.0, 2.0));
             }
@@ -2517,7 +2520,7 @@ impl LoopcraftApp {
         // The title is laid out first, where the tools left it room the frame before: to the
         // keyboard the tab comes first, then the window keys, the tools and the body.
         let bar = self.dock.bar;
-        let kept = egui::Id::new(("panel.title", active.id()));
+        let kept = egui::Id::unique(("panel.title", active.id()));
         let (left, right) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(kept)).unwrap_or_default();
         self.dock.tools_end(bar.left() + left, bar.right() - right);
         let flip = self.panel_title(ui, header, tabs, active, entered);
@@ -2768,7 +2771,7 @@ impl LoopcraftApp {
             let strip = Rect::from_min_size(rect.min, vec2(rect.width(), bar));
             let id = format!("panel.{}.titlebar", panel.id());
             self.register_in(ui, &id, strip);
-            let grab = ui.interact(strip, egui::Id::new(&id), Sense::click_and_drag());
+            let grab = ui.interact(strip, egui::Id::unique(&id), Sense::click_and_drag());
             let foot = if frame.minimised { 0.0 } else { f32::from(inset.bottom) };
             let inner = Rect::from_min_max(rect.min + vec2(f32::from(inset.left), f32::from(inset.top)), rect.max - vec2(f32::from(inset.right), foot));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).id_salt(("window", panel.id())));
@@ -2822,7 +2825,7 @@ impl LoopcraftApp {
                 _ => a + CORNER..=b - CORNER,
             };
             let zone = Rect::from_x_y_ranges(span(left, right, rect.left(), rect.right()), span(top, bottom, rect.top(), rect.bottom()));
-            let resp = ui.interact(zone, egui::Id::new(("window.edge", panel.id(), name)), Sense::drag());
+            let resp = ui.interact(zone, egui::Id::unique(("window.edge", panel.id(), name)), Sense::drag());
             if resp.hovered() || resp.dragged() {
                 ui.ctx().set_cursor_icon(cursor);
             }

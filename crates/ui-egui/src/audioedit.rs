@@ -71,7 +71,7 @@ type Asked = Option<(&'static str, Value)>;
 /// Whether the shortcut of command `id` is the audio editor's this frame: the pointer was over it
 /// on the last one, and it has its own undo, redo, cut, copy and paste.
 pub(crate) fn claims(ctx: &egui::Context, id: &str) -> bool {
-    let over = ctx.data(|d| d.get_temp::<u64>(egui::Id::new(HOVERED))).is_some_and(|seen| seen + 1 >= ctx.cumulative_frame_nr());
+    let over = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique(HOVERED))).is_some_and(|seen| seen + 1 >= ctx.cumulative_frame_nr());
     over && matches!(id, "edit.undo" | "edit.redo" | "edit.cut" | "edit.copy" | "edit.paste")
 }
 
@@ -88,7 +88,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     };
     let pending = app.session.editor_pending();
     let (mut state, mut asked) = (shown.clone(), None);
-    let open = widgets::window(app, ctx, egui::Id::new("audioedit"), "Audio editor", workspace.center() - SIZE / 2.0, workspace, frame, |app, ui| {
+    let open = widgets::window(app, ctx, egui::Id::unique("audioedit"), "Audio editor", workspace.center() - SIZE / 2.0, workspace, frame, |app, ui| {
         asked = body(app, ui, &mut state, &project, (index, channel), &buf, pending);
     });
     if state != shown {
@@ -255,7 +255,7 @@ fn body(
     // Over the window, its own undo, redo, cut, copy and paste (a focused text field's in it).
     if ui.rect_contains_pointer(rect) {
         let (ctx, now) = (ui.ctx().clone(), ui.ctx().cumulative_frame_nr());
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new(HOVERED), now));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(HOVERED), now));
     }
     if ui.rect_contains_pointer(rect) && !ui.ctx().text_edit_focused() {
         let ctx = ui.ctx().clone();
@@ -969,7 +969,7 @@ fn batch_window(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, fr
     let Some(shown) = app.session.view.audio_editor.batch.clone() else { return };
     const BATCH: egui::Vec2 = vec2(560.0, 196.0);
     let (mut batch, mut go) = (shown.clone(), false);
-    let open = widgets::window(app, ctx, egui::Id::new("audiobatch"), "Process folder", workspace.center() - BATCH / 2.0, workspace, frame, |app, ui| {
+    let open = widgets::window(app, ctx, egui::Id::unique("audiobatch"), "Process folder", workspace.center() - BATCH / 2.0, workspace, frame, |app, ui| {
         let (rect, _) = ui.allocate_exact_size(BATCH, Sense::hover());
         let p = ui.painter().clone();
         p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());

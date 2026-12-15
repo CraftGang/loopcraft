@@ -1060,7 +1060,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
         // A note of a kit goes by its pad's name, to the eye and to a screen reader.
         let name = || crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
-        focus::item(app, ui, egui::Id::new(("piano.note", i)), nr.intersect(grid), || {
+        focus::item(app, ui, egui::Id::unique(("piano.note", i)), nr.intersect(grid), || {
             let porta = if n.porta { ", portamento" } else { "" };
             (format!("{}, {}{porta}", name(), focus::place(n.start, n.len, project.bar_ticks())), app.piano.selected.contains(&i))
         });
@@ -2460,7 +2460,7 @@ mod tests {
         let also = [json!({"start": 384, "key": 67, "len": 48}), json!({"start": 576, "key": 69, "len": 48})];
         resizing_two(&mut h, &also);
         // With the keyboard on the grid, its keys come before the release in the frame.
-        h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("piano.grid")));
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("piano.grid")));
         h.run_steps(1);
         let at = cell(&h, 144.0, 60);
         key_and_release(&mut h, Key::Delete, at);
