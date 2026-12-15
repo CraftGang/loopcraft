@@ -382,7 +382,6 @@ move further. …". Moving the cursor on lets that go.
   says what a key did. A screen reader can read the notes and clips but not act on one.
 - <kbd>Tab</kbd> reaches what is on screen: scroll a long rack or mixer to get to the rest.
 - The Menu key does not open a control's menu: use <kbd>Shift</kbd>+<kbd>F10</kbd>.
-- Drum pads are played with the mouse or the typing keyboard, not with <kbd>Enter</kbd>.
 - No screen reader was run against this version: what is described is what LoopCraft tells one.
 - The web version does not talk to screen readers: it paints into one canvas. The keys work there as on the desktop.
 - Which windows float, and the snap setting, are not part of the project file.

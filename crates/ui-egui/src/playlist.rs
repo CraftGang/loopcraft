@@ -1503,7 +1503,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if item(ui, "split", "Split selected at the playhead", true) {
             action = Some(("playlist.split", json!({"clips": group, "tick": playhead})));
         }
-        if matches!(clip.source, ClipSource::Pattern { .. }) && item(ui, "unique", "Make unique", true) {
+        if matches!(clip.source, ClipSource::Pattern { .. } | ClipSource::Audio { .. }) && item(ui, "unique", "Make unique", clip.audio.frozen == 0) {
             action = Some(("playlist.makeUnique", json!({"clip": i})));
         }
         // The selection becomes one group; a grouped clip can leave with the rest of its group.

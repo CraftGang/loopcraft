@@ -108,13 +108,19 @@ and has **Apply** (<kbd>Enter</kbd>) and **Close** (<kbd>Esc</kbd>). Apply is on
 ## Note properties
 
 Double-click or <kbd>Alt</kbd>+click a note, or choose **Tools ▸ Properties…**, for its velocity, pan, fine pitch in
-cents, filter cutoff and resonance, start and length in ticks, and its mute, slide and portamento switches. With several notes selected the
+cents, filter cutoff and resonance, release, start and length in ticks, and its mute, slide and portamento switches. With several notes selected the
 dialog changes them all by the amounts you set.
 
 A note's **Filter cutoff** and **Resonance** run from -1 to 1 and are added to the instrument's own
 cutoff and resonance knobs as the note starts: -0.5 closes the filter half the knob's travel for that
 note alone, 0 leaves it as the knob is. They work on the instruments with a filter (Sampler with its
 filter on, Triple Osc, Bass Line, SuperSaw, Wavetable); every other instrument ignores them.
+
+A note's **Release** runs from -1 to 1 too, and sets how long the note takes to die away once it
+ends: 1 makes the instrument's release four times as long for that note alone, -1 a quarter as long,
+and 0 leaves it as the instrument has it. It works on the instruments with a release stage (the
+Sampler with one shot off, Triple Osc, Wavetable and the other synths, the SoundFont Player); the
+drum synths and installed plugins ignore it.
 
 ![The note properties dialog for one note](images/piano-roll-properties.png)
 
@@ -136,8 +142,8 @@ at. The flag goes with the note through copy, paste, the note tools and undo.
 ## The event lane
 
 The strip under the grid shows one stem per note. Drag a stem's handle up or down. The button at its
-left chooses what the stems show (**Velocity**, **Pan**, **Fine pitch**, **Filter cutoff** or
-**Resonance**) and offers **LFO…** and
+left chooses what the stems show (**Velocity**, **Pan**, **Fine pitch**, **Filter cutoff**,
+**Resonance** or **Release**) and offers **LFO…** and
 **Scale levels…** to shape them across many notes.
 
 Notes are shaded by velocity; **View ▸ Velocity shading** switches that off.
@@ -196,7 +202,7 @@ long"), so a screen reader speaks it. The rest is under
 - Times in the dialogs are in ticks: 96 to a quarter note, 24 to a sixteenth.
 - The keyboard's cursor writes plain notes: stamps, the scale snap, velocity and the event lane
   are the pointer's.
-- Arpeggiate works on chords; on single notes it changes nothing.
-- No per-note release settings. Per-note filter settings and portamento are not written to
-  exported MIDI files.
+- Arpeggiate works on chords; on a single note it changes nothing unless **Octaves** is 2 or more,
+  which gives it copies an octave up to run through.
+- Per-note filter settings, releases and portamento are not written to exported MIDI files.
 - Portamento notes glide on the built-in instruments; an installed plugin plays them as plain notes.
