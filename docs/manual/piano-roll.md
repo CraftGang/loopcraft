@@ -1,7 +1,7 @@
 # Piano roll
 
 What you can do here: write and edit the notes of one channel in one pattern, with six tools, chord
-stamps, a scale to snap to, a menu of note tools and a lane for velocity, pan and fine pitch.
+stamps, a scale to snap to, a menu of note tools and a lane for velocity, pan, fine pitch and the filter.
 
 Open it with <kbd>F7</kbd>, with **Piano roll** in a channel's menu in the rack, or by clicking a
 channel's note miniature. It edits the selected channel in the selected pattern.
@@ -13,6 +13,8 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 | Control | What it does |
 |---|---|
 | Six tool buttons | Draw, paint, delete, mute, select, slice |
+| **Slide**, **Porta** | The notes the draw and paint tools lay down are slide notes, or portamento notes (see [Portamento notes](#portamento-notes)). One at a time; with both off they lay down plain notes |
+| Snap box | The grid notes are drawn and moved on in the piano roll: **Main** (the default) follows the toolbar's snap and shows it, or pick a grid of its own (Line, Step, Beat, Bar or none) that leaves the toolbar and the playlist as they are |
 | Channel box | The channel being edited. Pick another without leaving the piano roll |
 | Root and scale boxes | The scale tinted on the keys and rows. Click for the next, right-click for the one before |
 | **Snap** | Notes drawn and moved land on the tinted scale |
@@ -31,6 +33,13 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 | Mute | Click a note to silence it or bring it back |
 | Select | Drag a box around notes; click one to pick it |
 | Slice | Click a note to cut it in two |
+
+With Draw, Paint or Select, the pointer over a note's right edge turns into a left-right arrow: drag
+it to change the note's length. The new length shows see-through, ending on the grid line nearest
+the pointer, until you let go. A selected note takes the whole selection with it, every note longer
+or shorter by as much, and no note gets shorter than one grid cell (<kbd>Alt</kbd> ignores snap). Let
+go on the grid line you began on, or press <kbd>Esc</kbd>, and nothing changes. The whole drag is one
+undo step.
 
 Click a key at the left to hear it.
 
@@ -71,13 +80,14 @@ pentatonic, blues.
 
 ## The Tools menu
 
-The tools act on the selected notes; with none selected, on the time selection; with neither, on
-every note.
+Note editing tools act on the selected notes. With no notes selected, they use the time selection.
+With neither selection active, they edit every note.
 
 ![The Tools menu of the piano roll](images/piano-roll-tools.png)
 
 | Item | What it does |
 |---|---|
+| Export score as MIDI… | Saves the whole displayed channel in the current pattern, including its leading rest and notes outside the selection or time range |
 | Quantize (<kbd>Ctrl</kbd>+<kbd>Q</kbd>) | Moves note starts onto the grid |
 | Legato (<kbd>Ctrl</kbd>+<kbd>L</kbd>) | Stretches each note to the next |
 | Chop (<kbd>Ctrl</kbd>+<kbd>U</kbd>) | Cuts long notes into repeated short ones |
@@ -86,7 +96,7 @@ every note.
 | Flip | Mirrors the notes in time or in pitch |
 | Limit to scale | Moves notes onto the tinted scale |
 | Quantize…, Staccato…, Arpeggiate…, Strum…, Chop…, Thin out…, Randomize… (<kbd>Alt</kbd>+<kbd>R</kbd>), Humanize…, Scale levels…, LFO… | The same kind of tool with a dialog for its settings |
-| Mute or unmute, Slide on or off | Per-note switches. A slide note glides the note it overlaps to its pitch |
+| Mute or unmute, Slide on or off, Portamento on or off | Per-note switches. A slide note glides the note it overlaps to its pitch; a portamento note glides in from the note before it |
 | Transpose, Length…, Fine pitch… | Semitones, a fixed length in ticks, cents |
 | Properties… | The note properties dialog |
 | Select all, Invert selection | |
@@ -99,33 +109,101 @@ and has **Apply** (<kbd>Enter</kbd>) and **Close** (<kbd>Esc</kbd>). Apply is on
 ## Note properties
 
 Double-click or <kbd>Alt</kbd>+click a note, or choose **Tools ▸ Properties…**, for its velocity, pan, fine pitch in
-cents, start and length in ticks, and its mute and slide switches. With several notes selected the
+cents, filter cutoff and resonance, release, start and length in ticks, and its mute, slide and portamento switches. With several notes selected the
 dialog changes them all by the amounts you set.
 
+A note's **Filter cutoff** and **Resonance** run from -1 to 1 and are added to the instrument's own
+cutoff and resonance knobs as the note starts: -0.5 closes the filter half the knob's travel for that
+note alone, 0 leaves it as the knob is. They work on the instruments with a filter (Sampler with its
+filter on, Triple Osc, Bass Line, SuperSaw, Wavetable); every other instrument ignores them.
+
+A note's **Release** runs from -1 to 1 too, and sets how long the note takes to die away once it
+ends: 1 makes the instrument's release four times as long for that note alone, -1 a quarter as long,
+and 0 leaves it as the instrument has it. It works on the instruments with a release stage (the
+Sampler with one shot off, Triple Osc, Wavetable and the other synths, the SoundFont Player); the
+drum synths and installed plugins ignore it.
+
 ![The note properties dialog for one note](images/piano-roll-properties.png)
+
+## Portamento notes
+
+A portamento note starts at the pitch of the note its channel played before it and glides to its
+own pitch, on any channel, mono or not, whether that note still sounds or has ended. The glide
+takes the channel's **Porta ms** (see [Channel rack](channel-rack.md)); at 0 a portamento note plays
+as any other. The notes of a chord all glide in from the note before the chord, and in an arpeggio
+only the steps of the flagged notes glide. Starting the song again, or moving the playhead, starts
+afresh: the first portamento note then has nothing to glide from. A slide note is another thing:
+it starts no sound and bends the notes already sounding. A slide that starts while a portamento
+note is still gliding takes over from where the glide has got to.
+
+Flag notes with **Porta** on the bar above the grid as you draw them, with **Tools ▸ Portamento on
+or off**, or in the note properties dialog. A portamento note carries a tab in the corner it starts
+at. The flag goes with the note through copy, paste, the note tools and undo.
 
 ## The event lane
 
 The strip under the grid shows one stem per note. Drag a stem's handle up or down. The button at its
-left chooses what the stems show (**Velocity**, **Pan** or **Fine pitch**) and offers **LFO…** and
+left chooses what the stems show (**Velocity**, **Pan**, **Fine pitch**, **Filter cutoff**,
+**Resonance** or **Release**) and offers **LFO…** and
 **Scale levels…** to shape them across many notes.
 
 Notes are shaded by velocity; **View ▸ Velocity shading** switches that off.
+
+## From the browser
+
+Drag a MIDI file or a pattern out of the [browser](browser.md) onto the grid. A line marks the snap
+line at or before the pointer (hold <kbd>Alt</kbd> to place freely), and the notes go into the
+pattern shown, for the channel shown, starting there:
+
+- **A MIDI file:** its notes. A file that splits into more than one import part (by default one
+  part per MIDI channel for a format 0 file, one per track for the other formats) opens the
+  [import dialog](files.md) set to **Into pattern**, to take one part or all of them; a file of
+  one part goes straight in.
+- **A pattern:** the notes that pattern holds for the channel shown, its start on the line. A
+  pattern with no notes for the channel cannot be dropped.
+
+Anything else shows no drop. Each drop is one step to undo.
 
 ## From the keyboard
 
 With the keyboard on the grid (<kbd>Tab</kbd> to it, or <kbd>Ctrl</kbd>+<kbd>F6</kbd> to the piano
 roll and <kbd>Tab</kbd> on), a cursor a snap step wide stands on one key. The arrows move it
-(<kbd>Ctrl</kbd>: a bar, an octave), <kbd>Enter</kbd> or <kbd>Insert</kbd> writes a note there as
-long as the last one drawn, <kbd>Delete</kbd> removes the note under it, <kbd>Shift</kbd>+arrows
-select, <kbd>Alt</kbd>+arrows move the selection and <kbd>+</kbd> and <kbd>−</kbd> make it longer
-or shorter. The full table is under [Keyboard and screen readers](interface.md#keyboard-and-screen-readers).
+(<kbd>Ctrl</kbd>: a bar, an octave) and <kbd>Shift</kbd>+arrows select. The editing keys act on
+the selection, or else on the note under the cursor (where notes on that key overlap, the one that
+started last):
+
+| Key | Command | What it does |
+|---|---|---|
+| <kbd>Insert</kbd> | Add note at cursor (`pianoRoll.addNote`) | Writes a note at the cursor, as long as the last one drawn (a slide or portamento note while Slide or Porta is on), and selects it until the cursor moves |
+| <kbd>Enter</kbd> | Select note at cursor (`pianoRoll.selectNote`) | Selects the note under the cursor; where there is none, writes one |
+| <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> | Move notes left, right (`pianoRoll.moveLeft`, `pianoRoll.moveRight`) | A snap step earlier or later, the cursor going along; with <kbd>Ctrl</kbd> as well, a bar |
+| <kbd>Alt</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> | Move notes up, down (`pianoRoll.moveUp`, `pianoRoll.moveDown`) | A semitone; with <kbd>Ctrl</kbd> as well, an octave |
+| <kbd>=</kbd> (or <kbd>+</kbd>) | Lengthen notes (`pianoRoll.lengthen`) | A snap step longer; with no note there, the next note drawn is |
+| <kbd>−</kbd> | Shorten notes (`pianoRoll.shorten`) | A snap step shorter, down to one step |
+| <kbd>Delete</kbd> (or <kbd>Backspace</kbd>) | Delete notes at cursor (`pianoRoll.deleteNotes`) | Removes them |
+
+Each is a command of its own, an undo step each, and can be rebound in **Options ▸ Keyboard
+shortcuts** (the second keys in brackets work while the command keeps its own key). These keys
+are the grid's: they run only while it has the keyboard, and a key given to one of them is taken
+from no command elsewhere. <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd> and <kbd>Esc</kbd>
+cannot be given to them: they take the keyboard off the grid. A key given to one of them that
+was another's second key (a move with <kbd>Ctrl</kbd>, <kbd>+</kbd>, <kbd>Backspace</kbd>) runs
+the new command there from then on, and the shortcut editor says so. (In the editor, bare
+<kbd>Backspace</kbd> and <kbd>Delete</kbd> clear the shortcut being edited, as for every command:
+to give one of them to another grid command, run the `options.shortcut` command from a script,
+the command line or an agent, with `{"command": "pianoRoll.shorten", "shortcut": "Backspace"}`;
+see [Agents](agents.md).) A move that would take a
+note off the grid moves none of them. What
+each key did is said with the cursor's place ("Note added. C5, bar 1 beat 1, on a note 2 steps
+long"), so a screen reader speaks it. The rest is under
+[Keyboard and screen readers](interface.md#keyboard-and-screen-readers).
 
 ## Known limits
 
 - Times in the dialogs are in ticks: 96 to a quarter note, 24 to a sixteenth.
 - The keyboard's cursor writes plain notes: stamps, the scale snap, velocity and the event lane
   are the pointer's.
-- Arpeggiate works on chords; on single notes it changes nothing.
-- No per-note filter or release settings.
-- Nothing can be dropped onto the piano roll from the browser.
+- Arpeggiate works on chords; on a single note it changes nothing unless **Octaves** is 2 or more,
+  which gives it copies an octave up to run through.
+- Per-note filter settings, releases and portamento are not written to exported MIDI files.
+- Portamento notes glide on the built-in instruments; an installed plugin plays them as plain notes.

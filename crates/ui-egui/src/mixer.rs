@@ -85,11 +85,6 @@ fn db(gain: f32) -> String {
     if gain < 1e-4 { "-inf".to_string() } else { format!("{:+.1}", 20.0 * gain.log10()) }
 }
 
-/// To a screen reader every control of a strip leads with the track's name: `Insert 3, volume`.
-fn named(app: &LoopcraftApp, i: usize, what: &str) -> String {
-    format!("{}, {what}", insert_name(&app.session, i))
-}
-
 /// A pan position (-1 to 1) as a screen reader says it: `30% left`.
 pub(crate) fn pan_reading(pan: f32) -> String {
     match (pan * 100.0).round() as i32 {
@@ -144,7 +139,7 @@ pub(crate) fn target_items(target: Value) -> [(&'static str, &'static str, Value
 
 /// The right-click menu of the control `id` (painted earlier this frame) over `target`.
 pub(crate) fn target_menu(app: &mut LoopcraftApp, ui: &Ui, id: &str, target: Value) {
-    if let Some((command, params)) = ui.ctx().read_response(egui::Id::new(id)).and_then(|resp| menu(app, &resp, id, || target_items(target))) {
+    if let Some((command, params)) = ui.ctx().read_response(egui::Id::unique(id)).and_then(|resp| menu(app, &resp, id, || target_items(target))) {
         app.exec(command, params);
     }
 }
@@ -163,12 +158,13 @@ fn cell(strip: usize, row: usize) -> focus::Cell {
 }
 
 fn grid() -> egui::Id {
-    egui::Id::new("mixer.strips")
+    egui::Id::unique("mixer.strips")
 }
 
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
+    app.mixer_under_drag(ui.layer_id());
     let p = ui.painter().clone();
     p.rect_filled(rect, 0.0, t::MIXER());
     let (strips, fx) = rect.split_left_right_at_x(rect.right() - FX_W);
@@ -179,7 +175,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (page, total) = (lane.width().max(1.0), m.strip * count.saturating_sub(1) as f32);
     // The strip an arrow sends the keyboard to comes into sight before the strips are laid out,
     // as the selected one does when it changes.
-    let heading = app.focus.heading(grid()).map(|(strip, _)| strip).filter(|strip| *strip < count);
+    let heading = app.focus.heading(grid()).map(|(strip, ..)| strip).filter(|strip| *strip < count);
     let state = &mut app.mixer;
     let selected_now = (std::mem::replace(&mut state.shown, (selected, m.strip)) != (selected, m.strip)).then_some(selected);
     for strip in heading.into_iter().chain(selected_now).filter(|strip| *strip > 0) {
@@ -201,7 +197,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for i in 1..count {
         let strip_rect = Rect::from_min_size(pos2(left_of(i), lane.top()), vec2(m.strip, lane.height()));
         if lane_ui.is_rect_visible(strip_rect) {
-            strip(app, &lane_ui, i, strip_rect, &m);
+            strip(app, &mut lane_ui, i, strip_rect, &m);
         }
     }
     // Where a cable meets strip `i`, and whether that strip is in sight.
@@ -219,9 +215,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     effects(app, ui, fx);
 }
 
-fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
+fn strip(app: &mut LoopcraftApp, ui: &mut Ui, i: usize, rect: Rect, m: &Metrics) {
     let project = app.session.project.clone();
     let Some(ins) = project.mixer.get(i) else { return };
+    // To a screen reader a strip is a group named by its track, and its controls are named by
+    // what they are within it: `Volume` in `Insert 3`.
+    let strip_ui = widgets::group(app, ui, egui::Id::unique(("mixer.strip", i)), rect, || insert_name(&app.session, i));
+    let ui = &strip_ui;
     let p = ui.painter().clone();
     let selected = app.session.insert == i;
     let id = |what: &str| format!("mixer.{i}.{what}");
@@ -240,7 +240,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
     );
     app.focus.cell(ui, head_resp.id, cell(i, 0));
     widgets::access(app, ui, head_resp.id, |node| {
-        node.set_label(named(app, i, "mixer track"));
+        node.set_label("Select track");
         node.set_selected(selected);
     });
     if head_resp.clicked() {
@@ -272,7 +272,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
         "Mute / solo: click to mute, right-click to solo, Ctrl+click to solo this track alone",
     );
     app.focus.cell(ui, resp.id, cell(i, 1));
-    widgets::access(app, ui, resp.id, |node| node.set_label(named(app, i, "audible")));
+    widgets::access(app, ui, resp.id, |node| node.set_label("Audible"));
     if resp.clicked() {
         if i > 0 && ui.input(|input| input.modifiers.command) {
             app.exec("mixer.soloOnly", json!({"insert": i}));
@@ -295,9 +295,9 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
         let key = app.drag_key(&id("pan"));
         app.exec("mixer.set", json!({"insert": i, "pan": v * 2.0 - 1.0, "drag": key}));
     }
-    app.focus.cell(ui, egui::Id::new(id("pan")), cell(i, 2).slider());
-    widgets::access(app, ui, egui::Id::new(id("pan")), |node| {
-        node.set_label(named(app, i, "panning"));
+    app.focus.cell(ui, egui::Id::unique(id("pan")), cell(i, 2).slider());
+    widgets::access(app, ui, egui::Id::unique(id("pan")), |node| {
+        node.set_label("Panning");
         node.set_value(pan_reading(ins.pan));
     });
     target_menu(app, ui, &id("pan"), json!({"type": "insert-pan", "insert": i}));
@@ -308,7 +308,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
         return;
     }
     let held = peak(app, ui, i, Rect::from_min_max(pos2(rect.left() + 3.0, top), pos2(rect.right() - 3.0, top + PEAK_H)));
-    app.focus.cell(ui, egui::Id::new(id("peak")), cell(i, 3));
+    app.focus.cell(ui, egui::Id::unique(id("peak")), cell(i, 3));
     send(app, ui, i, pos2(cx, rect.bottom() - SEND_H + 12.0));
     let slot = Rect::from_min_max(pos2(travel.left() + 6.0, travel.top()), pos2(travel.left() + 9.0, travel.bottom()));
     widgets::sunken(&p, slot.expand2(vec2(1.0, 0.0)), 1.0, t::FADER_SLOT());
@@ -357,7 +357,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
     if resp.is_pointer_button_down_on() && ui.input(|input| input.pointer.primary_down()) {
         // The level reads beside the cap while it is held, wherever the pointer strays.
         app.hint = reading;
-        let tip = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("mixer.reading")));
+        let tip = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("mixer.reading")));
         let galley = tip.layout_no_wrap(format!("{} dB", db(ins.volume)), font(11.0), t::TEXT());
         let tag = Rect::from_min_size(pos2(cap.right() + 6.0, cap.center().y - galley.size().y / 2.0 - 3.0), galley.size() + vec2(10.0, 6.0));
         tip.rect_filled(tag, 3.0, t::INSET_DARK());
@@ -366,7 +366,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
     }
     widgets::access(app, ui, resp.id, |node| {
         focus::slider(node, pos, Some(db_reading(ins.volume)));
-        node.set_label(named(app, i, "volume"));
+        node.set_label("Volume");
     });
     let new = if resp.double_clicked() {
         Some(0.8)
@@ -413,6 +413,10 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
             });
         });
         widgets::submenu(app, ui, &format!("{menu}.copyTo"), "Copy state to", &entry);
+        let polarity = widgets::MenuRow::new("Reverse polarity").mark(widgets::Mark::Tick(ins.invert));
+        if widgets::menu_entry(app, ui, &menu, "polarity", "Reverse polarity", polarity, true) {
+            picked = Some(("mixer.set", json!({"insert": i, "invert": !ins.invert})));
+        }
         ui.separator();
         for (label, command, params, enabled) in [
             ("Move left", "mixer.moveInsert", json!({"insert": i, "to": i.saturating_sub(1)}), i > 1),
@@ -441,7 +445,7 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
         let Some(path) = app.pick(dialog) else { return };
         params["path"] = json!(path);
     }
-    if !matches!(command, "channel.set" | "mixer.saveState") {
+    if !matches!(command, "channel.set" | "mixer.set" | "mixer.saveState") {
         renumbered(app);
     }
     app.exec(command, params);
@@ -482,6 +486,8 @@ fn send(app: &mut LoopcraftApp, ui: &Ui, i: usize, center: Pos2) {
         let lamp = Rect::from_center_size(center, vec2(13.0, 13.0));
         let resp = widgets::led(app, ui, &id, lamp, src.to_master, &format!("{name} to master: click to switch the route on or off, right-click for routing"));
         app.focus.cell(ui, resp.id, cell(i, 5));
+        // In the master's group: where it goes is the group, what comes is the name.
+        widgets::access(app, ui, resp.id, |node| node.set_label(format!("Route from {name}")));
         if resp.clicked() {
             app.exec("mixer.route", json!({"insert": from, "to_master": !src.to_master}));
         }
@@ -495,9 +501,9 @@ fn send(app: &mut LoopcraftApp, ui: &Ui, i: usize, center: Pos2) {
     let kind = if keyed { "Sidechain" } else { "Send" };
     let hint = format!("{kind} from {name}: click to connect, drag for the level, down to zero to disconnect, right-click for routing");
     let turned = widgets::knob(app, ui, &id, knob, level, 1.0, &hint);
-    app.focus.cell(ui, egui::Id::new(id.as_str()), cell(i, 5).slider());
+    app.focus.cell(ui, egui::Id::unique(id.as_str()), cell(i, 5).slider());
     widgets::light(ui.painter(), center + vec2(12.0, 0.0), 2.5, if keyed { t::ACCENT() } else { t::LED() }, level > 0.0);
-    let Some(resp) = ui.ctx().read_response(egui::Id::new(id.as_str())) else { return };
+    let Some(resp) = ui.ctx().read_response(egui::Id::unique(id.as_str())) else { return };
     // A plain send is the sidechain switched off: either way the send is made when it is missing.
     let sidechain = |on: bool| json!({"insert": from, "to": i, "on": on});
     let routes = || [only(), ("Sidechain to this track", "mixer.sidechain", sidechain(true)), ("Send to this track", "mixer.sidechain", sidechain(false))];

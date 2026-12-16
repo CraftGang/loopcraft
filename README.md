@@ -195,11 +195,12 @@ window is covered step by step in the [user manual](docs/manual/README.md).
 
 - **Playlist.** Place pattern, audio and automation clips; move, resize, copy, slice and mute them;
   insert or delete time; loop a region. Markers, time signature and tempo changes along the song, an
-  overview bar to scroll and zoom, and track heights you set with Alt+wheel.
+  overview bar to scroll and zoom, track heights you set with Alt+wheel, and track groups that fold away
+  and mute together.
 - **Audio clips.** Gain, fades (straight, equal power or S-curve), reverse, pitch, time-stretch, crossfades, slip editing,
   chopping at transients and stripping silence.
 - **Automation.** An automation clip for any fader, knob, send, effect switch, note setting or the
-  tempo. Draw curves with six shapes, add an LFO on top, or record your moves while the song plays.
+  tempo, and for the parameters an installed CLAP or VST3 plugin lets a host automate. Draw curves with six shapes, add an LFO on top, or record your moves while the song plays.
 - **Performance mode.** Turn the playlist into pads: launch clips on the beat or bar, fire whole
   scenes, play from a MIDI controller, and record the jam back into the arrangement.
 
@@ -214,6 +215,8 @@ window is covered step by step in the [user manual](docs/manual/README.md).
   meter and tuner.
 - **Your own plugins.** CLAP and VST3 instruments and effects installed on your computer are listed in the plugin
   picker, play in channels and mixer slots, keep their settings in the project and open their own editors.
+  They are told the song's tempo, time signature, position and whether it plays, so synced delays, LFOs,
+  duckers and arpeggiators keep time with it.
   Options ▸ Manage plugins adds folders of your own, hides or stars plugins and looks again; each plugin file
   is opened by a process of its own, so one that crashes is only left out.
 - **Mixer.** A master and as many insert tracks as you need, ten effect slots each, sends, sidechains
@@ -236,10 +239,10 @@ window is covered step by step in the [user manual](docs/manual/README.md).
 - **Look and layout.** Three themes (Charcoal, Dark and Light), interface scale, trimmable toolbars, and
   a tiled desk whose windows float from their title bars, or a layout where windows float over the workspace.
 - **Keyboard and screen readers.** Tab, the arrows and Ctrl+F6 reach every control; every control tells
-  a screen reader its role, name and value. High contrast and reduce motion are in the settings
-  ([`docs/accessibility.md`](docs/accessibility.md)).
+  a screen reader its role, name and value. High contrast, reduce motion and interface scale follow the
+  system's own settings, or are set in the settings ([`docs/accessibility.md`](docs/accessibility.md)).
 
-**What's missing:** many more instruments and effects, plugin parameters as automation targets, signed
+**What's missing:** many more instruments and effects, MIDI controller links to installed plugins' parameters, signed
 installers and a hosted web app. If something on that list matters to you, [tell us](https://discord.gg/artcraft):
 it changes what we build next.
 

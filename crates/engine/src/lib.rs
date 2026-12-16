@@ -29,6 +29,7 @@ mod commands;
 pub mod composer;
 pub mod controllers;
 pub mod demo;
+pub mod gridkeys;
 pub mod hosting;
 pub mod jobs;
 pub mod library;
@@ -49,6 +50,7 @@ mod slicer;
 pub mod songs;
 pub mod steps;
 mod stretch;
+pub mod surface;
 pub mod templates;
 pub mod tempolane;
 pub mod userpresets;
@@ -79,6 +81,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         bounce::COMMANDS,
         package::COMMANDS,
         pianoroll::COMMANDS,
+        gridkeys::COMMANDS,
         steps::COMMANDS,
         prefs::COMMANDS,
         stretch::COMMANDS,
@@ -103,6 +106,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         midiio::COMMANDS,
         perform::COMMANDS,
         clipcursor::COMMANDS,
+        surface::COMMANDS,
     ]
     .concat()
 });
@@ -205,6 +209,8 @@ pub struct View {
     /// The list of controller links, and the on-screen keyboard and pads.
     pub remote_control: bool,
     pub touch_controller: bool,
+    /// Tools ▸ Control creator: the control surface, where its controls are added, named and linked.
+    pub control_creator: bool,
     /// The pickers and the smaller tool windows.
     pub tools: views::Tools,
     /// The file settings, the plugin manager or the background options: closed, or the one that is open.
@@ -251,6 +257,7 @@ impl Default for View {
             midi_import: None,
             remote_control: false,
             touch_controller: false,
+            control_creator: false,
             tools: views::Tools::default(),
             workspace: None,
             composer: composer::State::default(),
@@ -476,20 +483,30 @@ impl Session {
         let lead_in = self.lead_in();
         let performing = (self.perform.on, f64::from(self.perform.home));
         let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
-        let (basis, pos) = self.with_renderer(|r| (r.basis(), r.pos_ticks()));
-        // shortcut: the loop marker ahead is looked for here, after a command; a song left to wrap
-        // round by itself past its last loop marker passes the first until the next command.
-        // Follow the playhead from the host's frame if that shows.
-        let (loop_range, staged) = (self.looped(pos), basis.stage(project.clone()));
-        let (stretched, impulses, (hosts, rate), _replaced) = self.with_renderer(|r| {
-            r.metronome = metronome;
-            r.set_monitor(monitor);
-            r.lead_in = lead_in;
-            r.set_loop(loop_range);
-            r.mode = mode;
-            r.perform(performing.0, performing.1);
-            (r.stretched(), r.impulses(), (r.hosts(), r.sample_rate()), (r.install(staged), r.set_bank(bank.clone())))
-        });
+        // Staged again while what it was staged from was swapped out meanwhile (plugins the worker
+        // finished loading, which plan other delays; a device that opened at another rate).
+        let (stretched, impulses, (hosts, rate), _replaced) = loop {
+            let (basis, pos) = self.with_renderer(|r| (r.basis(), r.pos_ticks()));
+            // shortcut: the loop marker ahead is looked for here, after a command; a song left to wrap
+            // round by itself past its last loop marker passes the first until the next command.
+            // Follow the playhead from the host's frame if that shows.
+            let (loop_range, mut staged) = (self.looped(pos), Some(basis.stage(project.clone())));
+            let installed = self.with_renderer(|r| {
+                let staged = staged.take_if(|staged| r.current(staged))?;
+                r.metronome = metronome;
+                r.set_monitor(monitor);
+                r.lead_in = lead_in;
+                r.set_loop(loop_range);
+                r.mode = mode;
+                r.perform(performing.0, performing.1);
+                Some((r.stretched(), r.impulses(), (r.hosts(), r.sample_rate()), (r.install(staged), r.set_bank(bank.clone()))))
+            });
+            if let Some(installed) = installed {
+                break installed;
+            }
+            // (The stale staging goes here, off the renderer's lock.)
+            drop(staged);
+        };
         if !stretched.fits(&project, &bank) || !impulses.fits(&project, &bank) || !hosts.fits(&project, rate) {
             stretch::restretch(&self.restretch, &self.renderer, project, bank);
         }
@@ -523,7 +540,9 @@ impl Session {
                 if font {
                     loopcraft_audiofile::parse_sf2(&bytes).map(|parsed| self.add_soundfont(path, parsed))
                 } else {
-                    loopcraft_audiofile::decode(bytes, ext.as_deref()).map(|buf| self.add_sample(path, buf))
+                    // The markers a WAV file holds are where a Slicer in Markers mode cuts it.
+                    let markers = loopcraft_audiofile::wav_markers(&bytes);
+                    loopcraft_audiofile::decode(bytes, ext.as_deref()).map(|buf| self.add_marked_sample(path, buf, markers))
                 }
                 .map_err(|e| e.to_string())
             });
@@ -558,9 +577,22 @@ impl Session {
 
     /// Registers decoded audio under `name` (the web app and tests have no file system).
     pub fn add_sample(&mut self, name: &str, buf: AudioBuffer) {
+        self.add_marked_sample(name, buf, Vec::new());
+    }
+
+    /// [`Session::add_sample`] with the frames marked in the audio (a WAV file's cue points),
+    /// where a Slicer in Markers mode cuts it.
+    pub fn add_marked_sample(&mut self, name: &str, buf: AudioBuffer, mut markers: Vec<usize>) {
         let bank = Arc::make_mut(&mut self.bank);
         // The Slicer cuts at the transients: they are found here, once, not while notes play.
         bank.onsets.insert(name.to_string(), loopcraft_dsp::onsets(&buf).into());
+        markers.sort_unstable();
+        markers.dedup();
+        if markers.is_empty() {
+            bank.markers.remove(name);
+        } else {
+            bank.markers.insert(name.to_string(), markers.into());
+        }
         bank.insert(name.to_string(), Arc::new(buf));
     }
 
@@ -603,6 +635,7 @@ impl Session {
         self.channel = p.channels.iter().position(|c| Some(c.id) == focus).unwrap_or(self.channel);
         to.push((std::mem::replace(&mut self.project, p), label));
         self.dirty = true;
+        midiio::forget_places(self);
         true
     }
 
@@ -628,6 +661,7 @@ impl Session {
         // The tool in hand is the user's, not the project's.
         self.view.arrange = self.view.arrange.kept();
         self.view.rack = steps::State::default();
+        midiio::forget_places(self);
         autoedit::forget(self);
         // Its reverbs' impulse responses are checked whether they are read now or were in the bank.
         let reverbs: Vec<Plugin> = self.project.plugins().filter(|p| p.kind == PluginKind::Convolution).cloned().collect();
@@ -660,11 +694,14 @@ impl Session {
         let pass = autoedit::follow(self, id, params, &before);
         if !Arc::ptr_eq(&before, &self.project) {
             prune(&mut self.project);
+            midiio::follow_channel(self);
         }
         // A command that took the project to edit and left it as it was has changed nothing: no
         // undo step, no unsaved work. (The whole project is compared, but only after the copy the
-        // edit made of it anyway, and only as far as the first difference.)
-        if !Arc::ptr_eq(&before, &self.project) && *before == *self.project {
+        // edit made of it anyway, and only as far as the first difference.) Effects that are the
+        // same but not the same ones (a paste over its like, a copy moved past its original) are
+        // a change: the renderer tells them apart.
+        if !Arc::ptr_eq(&before, &self.project) && *before == *self.project && loopcraft_project::same_effects(&before, &self.project) {
             self.project = before.clone();
         }
         if !Arc::ptr_eq(&before, &self.project) {

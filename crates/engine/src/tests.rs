@@ -223,6 +223,29 @@ fn save_open_export_round_trip() {
 }
 
 #[test]
+fn a_portamento_note_keeps_its_flag_through_save_and_open() {
+    let dir = std::env::temp_dir().join(format!("loopcraft-engine-porta-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "note.add", json!({"start": 0, "key": 57, "len": 48}));
+    run(&mut s, "note.add", json!({"start": 48, "key": 69, "len": 48, "porta": true}));
+    let path = run(&mut s, "file.save", json!({"path": dir.join("porta").to_str().unwrap()}))["path"].as_str().unwrap().to_string();
+    // Only the flagged note writes the flag: the file of a project without one is what it was.
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("\"porta\": true").count(), 1, "{text}");
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let written = file["patterns"][0]["notes"].as_object().into_iter().flat_map(|m| m.values()).flat_map(|n| n.as_array().into_iter().flatten());
+    assert_eq!(written.map(|n| n.get("porta").is_some()).collect::<Vec<_>>(), [false, true], "{text}");
+    let saved = s.project.clone();
+    run(&mut s, "file.new", json!({}));
+    run(&mut s, "file.open", json!({"path": path}));
+    assert_eq!(*s.project, *saved);
+    let notes = &s.project.patterns[0].notes[&s.project.channels[0].id];
+    assert_eq!(notes.iter().map(|n| n.porta).collect::<Vec<_>>(), [false, true]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn demo_song_renders_music() {
     let mut s = Session::default();
     run(&mut s, "file.openDemo", json!({}));
@@ -355,6 +378,13 @@ fn editing_several_notes_at_once() {
     run(&mut s, "note.edit", json!({"dkey": -500, "dstart": -500}));
     assert!(notes(&s).iter().all(|n| n.0 == 0 && n.1 == 0));
     run(&mut s, "edit.undo", json!({}));
+    // Shortened together, no note goes below the shortest length asked for, and the rest keep the delta.
+    run(&mut s, "note.edit", json!({"indexes": [0, 3], "dlen": -4, "shortest": 12}));
+    assert!(notes(&s)[0].2 == notes(&s)[3].2 && notes(&s)[0].2 < 20 && notes(&s)[0].2 > 12, "both shortened alike, above the floor");
+    run(&mut s, "note.edit", json!({"indexes": [0, 1], "dlen": -100, "shortest": 12}));
+    assert!(notes(&s)[0].2 == 12 && notes(&s)[1].2 == 12, "a floor, not nothing");
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
 
     assert_eq!(run(&mut s, "note.duplicate", json!({"indexes": [1, 2]}))["indexes"], json!([4, 5]));
     assert_eq!(notes(&s)[4..], [(72, 74, 24), (96, 76, 24)], "the copy starts where the original span ends");
@@ -371,6 +401,29 @@ fn editing_several_notes_at_once() {
     for bad in [json!({"indexes": [9]}), json!({"indexes": "all"}), json!({"indexes": [-1]})] {
         assert!(s.execute("note.edit", &bad).is_err());
     }
+}
+
+#[test]
+fn a_patterns_notes_for_the_channel_paste_into_another_at_a_tick_in_one_step() {
+    let mut s = Session::default();
+    for (start, key) in [(0, 60), (96, 64)] {
+        run(&mut s, "note.add", json!({"start": start, "key": key, "len": 20}));
+    }
+    run(&mut s, "pattern.add", json!({}));
+    run(&mut s, "note.add", json!({"start": 0, "key": 50, "len": 20}));
+    let steps = s.undo.len();
+    assert_eq!(run(&mut s, "note.pastePattern", json!({"from": 0, "start": 384}))["indexes"], json!([1, 2]));
+    assert_eq!(notes_in(&s, 1), [(0, 50, 20), (384, 60, 20), (480, 64, 20)]);
+    assert_eq!(s.undo.len(), steps + 1);
+    // Into the pattern itself, at its start when no tick is given.
+    run(&mut s, "note.pastePattern", json!({"from": 0, "pattern": 0}));
+    assert_eq!(notes_in(&s, 0), [(0, 60, 20), (96, 64, 20), (0, 60, 20), (96, 64, 20)]);
+    // A pattern with nothing for the channel, or one that is not there, pastes nothing.
+    let before = s.project.clone();
+    for bad in [json!({"from": 0, "channel": 1}), json!({"from": 9}), json!({}), json!({"from": -1}), json!({"from": 0, "channel": 99})] {
+        assert!(s.execute("note.pastePattern", &bad).is_err(), "{bad}");
+    }
+    assert!(Arc::ptr_eq(&s.project, &before) || *s.project == *before);
 }
 
 fn notes_in(s: &Session, pattern: usize) -> Vec<(u32, u8, u32)> {
@@ -406,6 +459,39 @@ fn automation_commands() {
         assert!(s.execute("automation.add", &bad).is_err(), "{bad}");
     }
     assert!(s.execute("playlist.addClip", &json!({"automation": 7, "start": 0})).is_err());
+}
+
+#[test]
+fn an_automation_clips_star_stays_with_it() {
+    let mut s = Session::default();
+    for name in ["First", "Second"] {
+        run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "name": name}));
+    }
+    assert_eq!(run(&mut s, "automation.favorite", json!({"automation": 1})), json!({"automation": 1, "on": true}));
+    // Deleting the clip before it moves the star along with it, to no other clip.
+    run(&mut s, "automation.remove", json!({"automation": 0}));
+    assert_eq!(s.project.automation.iter().map(|a| (a.name.as_str(), a.favorite)).collect::<Vec<_>>(), [("Second", true)]);
+    run(&mut s, "automation.favorite", json!({"automation": 0, "on": false}));
+    assert!(!s.project.automation[0].favorite);
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.project.automation[0].favorite, "starring is a step of the history");
+    // Saved only when starred.
+    let saved = serde_json::to_string(&s.project.automation).unwrap();
+    assert!(saved.contains(r#""favorite":true"#), "{saved}");
+    // Malformed requests change no star: not a negative or fractional index, not an `on` that is no switch.
+    for bad in [
+        json!({"automation": 5}),
+        json!({}),
+        json!({"automation": -1}),
+        json!({"automation": 0.5}),
+        json!({"automation": "0"}),
+        json!({"automation": 0, "on": "no"}),
+        json!({"automation": 0, "on": 0}),
+        json!({"automation": 0, "on": null}),
+    ] {
+        assert!(s.execute("automation.favorite", &bad).is_err(), "{bad}");
+        assert!(s.project.automation[0].favorite, "{bad}");
+    }
 }
 
 #[test]

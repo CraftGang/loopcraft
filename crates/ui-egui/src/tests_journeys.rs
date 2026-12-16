@@ -737,7 +737,7 @@ fn journey_6_the_keyboard_alone() {
     // A beat by keys: Ctrl+F6 goes from panel to panel, Tab walks the controls of one in the
     // order they are laid out (a row of the rack is two stops: its controls, then its steps) and
     // Enter presses the one the keyboard is on. The kick's first step, then every fourth: Ctrl+Right is a beat on.
-    let focused = |rig: &Rig, id: &str| rig.h.ctx.memory(|m| m.focused()) == Some(egui::Id::new(id));
+    let focused = |rig: &Rig, id: &str| rig.h.ctx.memory(|m| m.focused()) == Some(egui::Id::unique(id));
     let mut keys = 0;
     while !focused(&rig, "panel.channelRack.tab") {
         chord(&mut rig, "ctrl", "F6");
@@ -1301,8 +1301,14 @@ fn journey_8_a_hostile_user_breaks_nothing_and_undo_goes_all_the_way_back() {
     ];
     let (mut hit, mut edits) = (0, 0);
     for (name, open, prefixes) in rounds {
-        // The desk as it starts out, then what the round is about.
+        // The desk as it starts out, with nothing holding the keyboard (a text field the last round
+        // left it in would take the keys that open this one), then what the round is about.
         chord(&mut rig, "ctrl+shift", "H");
+        rig.h.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
         for step in open {
             let method = if step.get("id").is_some() { "ui.click" } else { "ui.key" };
             rig.send(method, step);

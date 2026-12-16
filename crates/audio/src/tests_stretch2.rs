@@ -24,7 +24,7 @@ fn song(quality: f32, ramp: Option<(f32, f32)>) -> (Project, Arc<SampleBank>) {
     for (param, value) in [(sampler::STRETCH, 1.0), (sampler::TEMPO, 100.0), (sampler::QUALITY, quality)] {
         assert!(plugin.set(param, value));
     }
-    let ch = p.add_channel(Channel { plugin, volume: 1.0, ..Channel::default() });
+    let ch = p.add_channel(Channel { plugin, volume: 1.0, ..Channel::default() }).unwrap();
     p.clips.push(clip(0, 0, BEATS * PPQ, ClipSource::Audio { channel: p.channels[ch].id }));
     if let Some((from, to)) = ramp {
         let value = |bpm: f32| (bpm - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);

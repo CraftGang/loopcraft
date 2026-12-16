@@ -8,9 +8,9 @@
 use loopcraft_project::{MAX_TICK, Tick};
 use serde_json::{Value, json};
 
-use crate::arrange::clip_list;
+use crate::arrange::{clip_list, in_sight};
 use crate::bounce::sub;
-use crate::commands::{Command, PLAYLIST_GRID, cmd, missing, num, scoped, tick};
+use crate::commands::{Command, PLAYLIST_GRID, cmd, missing, scoped, tick, whole};
 use crate::{Error, Result, Session};
 
 const AT: &str = "tick, track (the cursor), clips? (indexes; the clips under the cursor when omitted), step? (ticks; a beat when omitted)";
@@ -41,8 +41,7 @@ pub const COMMANDS: &[Command] = &[
 /// Where the cursor stands: a tick and a track of the project.
 fn cursor(s: &Session, p: &Value) -> Result<(Tick, usize)> {
     let at = tick(p, "tick").ok_or_else(|| Error::BadParam("'tick' (the cursor's place in ticks) is required".into()))?;
-    let track = num(p, "track").ok_or_else(|| Error::BadParam("'track' (the cursor's track) is required".into()))?;
-    let track = if track.is_finite() && track >= 0.0 { track as usize } else { usize::MAX };
+    let track = p.get("track").and_then(whole).ok_or_else(|| Error::BadParam("'track' must be a non-negative integer".into()))?;
     if track >= s.project.tracks.len() {
         return Err(missing("track", track));
     }
@@ -51,20 +50,20 @@ fn cursor(s: &Session, p: &Value) -> Result<(Tick, usize)> {
 
 /// The clips under the cursor, with the rest of their groups. A track's frozen clips wait behind
 /// the audio that plays for them and are not at the cursor.
-fn under(s: &Session, (at, track): (Tick, usize)) -> Vec<usize> {
+fn under(s: &Session, (at, track): (Tick, usize), visible: bool) -> Vec<usize> {
     let here = s.project.clips.iter().enumerate().filter(|(_, c)| c.track == track && !c.frozen_original() && (c.start..c.end()).contains(&at));
-    crate::workspace::grouped(&s.project, here.map(|(i, _)| i).collect())
+    crate::workspace::grouped(&s.project, here.map(|(i, _)| i).collect(), visible)
 }
 
 /// Whether the command is given the clips to work on. Given, they must be clip indexes: only a
 /// command that names none works on the clips under the cursor.
 fn given(p: &Value) -> bool {
-    p.get("clips").is_some_and(|clips| !clips.is_null())
+    p.get("clips").is_some()
 }
 
 /// The clips a command works on: those it is given, else those under the cursor (maybe none).
 fn chosen(s: &Session, p: &Value, at: (Tick, usize)) -> Result<Vec<usize>> {
-    if given(p) { clip_list(s, p) } else { Ok(under(s, at)) }
+    if given(p) { clip_list(s, p) } else { Ok(under(s, at, in_sight(p))) }
 }
 
 /// A grid step in ticks: the one asked for, else a beat.
@@ -74,7 +73,7 @@ fn step(s: &Session, p: &Value) -> Tick {
 
 fn place(s: &mut Session, p: &Value) -> Result<Value> {
     let at = cursor(s, p)?;
-    let here = under(s, at);
+    let here = under(s, at, in_sight(p));
     if !here.is_empty() {
         return Ok(json!({"clips": here}));
     }
@@ -93,7 +92,7 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     if clips.is_empty() {
         return Ok(json!({"removed": 0}));
     }
-    sub(s, "playlist.removeClips", &json!({"clips": clips}))
+    sub(s, "playlist.removeClips", &json!({"clips": clips, "inSight": in_sight(p)}))
 }
 
 /// Moves the clips `steps` grid steps along and `tracks` tracks over, and the cursor with them.
@@ -102,10 +101,19 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 fn nudge(s: &mut Session, p: &Value, steps: i64, tracks: i64) -> Result<Value> {
     let (at, track) = cursor(s, p)?;
     let clips = chosen(s, p, (at, track))?;
+    let tracks = if tracks != 0 && in_sight(p) {
+        let mut next = track as i64 + tracks;
+        while (0..s.project.tracks.len() as i64).contains(&next) && s.project.group_of(next as usize).is_some_and(|g| g.folded) {
+            next += tracks;
+        }
+        if (0..s.project.tracks.len() as i64).contains(&next) { next - track as i64 } else { 0 }
+    } else {
+        tracks
+    };
     let (dstart, dtrack) = if clips.is_empty() {
         (steps * i64::from(step(s, p)), tracks)
     } else {
-        let moved = sub(s, "playlist.moveClips", &json!({"clips": clips, "dstart": steps * i64::from(step(s, p)), "dtrack": tracks}))?;
+        let moved = sub(s, "playlist.moveClips", &json!({"clips": clips, "dstart": steps * i64::from(step(s, p)), "dtrack": tracks, "inSight": in_sight(p)}))?;
         (moved["dstart"].as_i64().unwrap_or(0), moved["dtrack"].as_i64().unwrap_or(0))
     };
     let last = s.project.tracks.len().saturating_sub(1) as i64;
@@ -261,12 +269,16 @@ mod tests {
         assert_eq!(spans(&s), before);
 
         // Clips that are named must be clips: a bad list is refused, not taken for the clip under the cursor.
-        for bad in [json!("0"), json!([]), json!({"clip": 0}), json!(0), json!(["0"])] {
+        let history = s.history();
+        let project = s.project.clone();
+        assert!(s.execute("playlist.cursorDelete", &json!({"track": 0.9, "tick": 0})).is_err());
+        for bad in [Value::Null, json!("0"), json!([]), json!({"clip": 0}), json!(0), json!(["0"])] {
             for id in ["playlist.cursorDelete", "playlist.cursorLater", "playlist.cursorEndLater", "playlist.cursorStartLater"] {
                 assert!(s.execute(id, &json!({"tick": 0, "track": 0, "clips": bad})).is_err(), "{id} {bad}");
             }
         }
-        assert_eq!(spans(&s), before);
+        assert_eq!(s.project, project);
+        assert_eq!(s.history(), history);
     }
 
     #[test]

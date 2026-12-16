@@ -19,7 +19,7 @@ pub const MIN_HIT: f32 = 20.0;
 /// button named by the hint's leading words; [`access`] says more.
 pub fn hit(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, hint: &str) -> Response {
     app.register_in(ui, id, rect);
-    let resp = ui.interact(rect, egui::Id::new(id), sense);
+    let resp = ui.interact(rect, egui::Id::unique(id), sense);
     app.focus.control(ui, &resp);
     access(app, ui, resp.id, |node| focus::describe(node, id, hint, sense));
     if hint.is_empty() {
@@ -57,6 +57,22 @@ pub fn access(app: &LoopcraftApp, ui: &Ui, id: egui::Id, tell: impl FnOnce(&mut 
     }
 }
 
+/// A group of controls as assistive technology is told of one (a channel rack row, a mixer strip, a
+/// window's page): the controls registered through the `Ui` this returns are its children in the
+/// tree, so their names say only what they are within it ("Volume" in the group "Kick, channel 1").
+/// `salt` tells it from its siblings; `name` runs only while a screen reader is listening. The
+/// group lays nothing out: `ui` goes on where it was, and automation ids are the controls' own.
+pub fn group(app: &LoopcraftApp, ui: &mut Ui, salt: egui::Id, rect: Rect, name: impl FnOnce() -> String) -> Ui {
+    let group = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(rect));
+    // The tree knows a `Ui` by its unique id.
+    access(app, &group, group.unique_id(), |node| {
+        node.set_role(Role::Group);
+        node.set_label(name());
+        node.set_bounds(focus::bounds(rect));
+    });
+    group
+}
+
 /// Something costly to make that the frames after this one need again (a waveform's envelope, a
 /// pattern's miniature): kept in egui's memory under `name` and `key`, and let go once a whole
 /// frame has passed without it being asked for. A key that names its source by address keeps the
@@ -67,7 +83,7 @@ where
     V: Clone + Send + Sync + 'static,
 {
     type Kept<K, V> = std::collections::HashMap<K, (V, u64)>;
-    let (id, frame) = (egui::Id::new(name), ctx.cumulative_frame_nr());
+    let (id, frame) = (egui::Id::unique(name), ctx.cumulative_frame_nr());
     let kept = ctx.data_mut(|d| {
         let all = d.get_temp_mut_or_default::<Kept<K, V>>(id);
         all.retain(|_, (_, asked)| *asked + 1 >= frame);
@@ -162,11 +178,32 @@ pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, l
     let button = ui.add_enabled_ui(enabled, |ui| menu_row(ui, row, Sense::click())).inner;
     app.register_in(ui, &format!("{menu}.{item}"), button.rect);
     access(app, ui, button.id, |node| node.set_role(Role::MenuItem));
-    app.focus.entry(&button, label, focus::Menu::Item);
+    // In a scroll area it is read where the area starts, wherever it has been scrolled to.
+    let scrolled = ui.stack().iter().any(|above| above.kind() == Some(egui::UiKind::ScrollArea));
+    app.focus.entry_at(&button, label, focus::Menu::Item, if scrolled { ui.clip_rect().min } else { button.rect.min });
+    // The keyboard can move to an entry a scroll area has out of sight: it is brought into sight.
+    if button.gained_focus() {
+        button.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
     if button.clicked() {
         ui.close();
     }
     button.clicked()
+}
+
+/// A row `item` of a long list in an open menu that makes only the rows in sight
+/// (`ScrollArea::show_rows`): a [`menu_item`] whose keyboard the list moves itself
+/// ([`focus::Menu::Row`]). Lay it out under an id of the row's own (`Ui::push_id`), so that it
+/// keeps the keyboard as the list scrolls. Returns its response.
+pub fn list_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str) -> Response {
+    let row = menu_row(ui, MenuRow::new(label), Sense::click());
+    app.register_in(ui, &format!("{menu}.{item}"), row.rect);
+    access(app, ui, row.id, |node| node.set_role(Role::MenuItem));
+    app.focus.entry(&row, label, focus::Menu::Row);
+    if row.clicked() {
+        ui.close();
+    }
+    row
 }
 
 /// The entry `entry` of an open menu opens a submenu (it is what [`sub_menu`] gave back there):
@@ -247,8 +284,8 @@ pub fn menu_row(ui: &mut Ui, row: MenuRow<'_>, sense: Sense) -> Response {
     let enabled = ui.is_enabled();
     let text = label.text().to_string();
     resp.widget_info(|| match row.mark {
-        Mark::Tick(on) | Mark::Radio(on) => egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, &text),
-        Mark::None => egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &text),
+        Mark::Tick(on) | Mark::Radio(on) => egui::WidgetInfo::selected(egui::Role::Button, enabled, on, &text),
+        Mark::None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, &text),
     });
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -289,6 +326,37 @@ pub fn menu_row(ui: &mut Ui, row: MenuRow<'_>, sense: Sense) -> Response {
 pub fn menu_header(ui: &mut Ui, text: &str) {
     let (rect, _) = ui.allocate_at_least(vec2(MENU_LABEL_X + 60.0, 18.0), Sense::hover());
     ui.painter().text(rect.left_center() + vec2(MENU_LABEL_X, 1.0), Align2::LEFT_CENTER, text, font(12.0), t::TEXT_DIM());
+}
+
+/// The installed instruments on offer (favourites first, hidden ones left out), under a header,
+/// as entries `<menu>.installed.<n>` of a menu, `n` the plugin's place in the full list. Lay it out
+/// in [`menu_scroll`] with the entries above it, so that a long list can be reached. Returns the `plugin` that
+/// `plugin.addInstalled` takes for the one clicked: its format, path and id, which still name it
+/// if a scan replaces the list in between.
+pub fn installed_instruments(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str) -> Option<serde_json::Value> {
+    let offered: Vec<_> = loopcraft_engine::hosting::offered().into_iter().filter(|(_, f)| f.instrument).collect();
+    if offered.is_empty() {
+        return None;
+    }
+    ui.separator();
+    menu_header(ui, "Installed");
+    let mut picked = None;
+    for (n, f) in offered {
+        if menu_item(app, ui, menu, &format!("installed.{n}"), &f.name, true) {
+            picked = Some(serde_json::json!({"format": f.format, "path": f.path, "id": f.id}));
+        }
+    }
+    picked
+}
+
+/// The rest of an open menu, `body`, in a scroll area no taller than the room the window leaves
+/// it, so that every entry of a long menu can be reached at any window size and interface scale.
+/// (A menu is kept inside the window; what is taller than the window is cut off.)
+pub fn menu_scroll<R>(ui: &mut Ui, id: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
+    // The window's height, less what the menu shows above this and its frame and margins.
+    let above = ui.cursor().top() - ui.min_rect().top();
+    let room = (ui.ctx().content_rect().height() - above - 24.0).max(MENU_ROW_H * 3.0);
+    egui::ScrollArea::vertical().id_salt((id, "scroll")).max_height(room).show(ui, body).inner
 }
 
 /// A menu label as the item part of its automation id: `Rotate left` → `rotateLeft`.
@@ -624,7 +692,7 @@ pub fn brush(p: &egui::Painter, rect: Rect, color: Color32) {
 pub fn tool_cursor(ui: &Ui, pos: Pos2, tool: Tool) {
     const HALF: f32 = 12.0;
     ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("tool-cursor")));
+    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("tool-cursor")));
     let rect = Rect::from_center_size(pos - tool_tip(tool) * HALF, egui::Vec2::splat(HALF * 2.0));
     // A shadow under it, so it reads on clips of any colour.
     icon(&p, tool_icon(tool), rect.translate(vec2(1.0, 1.0)), t::TEXT_DARK());
