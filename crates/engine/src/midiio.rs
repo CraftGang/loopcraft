@@ -360,17 +360,21 @@ fn stem(path: &str) -> String {
 
 /// The file at `path`, its ticks counted as the project's.
 fn load(path: &str) -> Result<midi::Smf> {
-    let mut smf = read_midi(path, midi::read)?;
+    project_midi(path, &read_midi_bytes(path)?)
+}
+
+fn project_midi(path: &str, bytes: &[u8]) -> Result<midi::Smf> {
+    let mut smf = midi::read(bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     smf.rescale(PPQ as u16);
     Ok(smf)
 }
 
-fn read_midi(path: &str, decode: fn(&[u8]) -> std::result::Result<midi::Smf, midi::Error>) -> Result<midi::Smf> {
+fn read_midi_bytes(path: &str) -> Result<Vec<u8>> {
     let failed = |e: &dyn std::fmt::Display| Error::Io(format!("{path}: {e}"));
     if std::fs::metadata(path).map_err(|e| failed(&e))?.len() > MAX_FILE {
         return Err(failed(&format!("a MIDI file of more than {} MB is not read", MAX_FILE >> 20)));
     }
-    decode(&crate::read_file(path).map_err(|e| failed(&e))?).map_err(|e| failed(&e))
+    crate::read_file(path).map_err(|e| failed(&e))
 }
 
 /// When a tick of the file plays, in seconds from its start, by its tempo map.
@@ -395,7 +399,7 @@ fn seconds(smf: &midi::Smf) -> f64 {
 }
 
 /// The sample rate of a MIDI file's preview: enough for its plain tone.
-const PREVIEW_RATE: u32 = 22_050;
+const PREVIEW_RATE: u32 = 32_000;
 /// The most of a MIDI file a preview plays, the most notes it sounds, and the longest one note
 /// rings (the tone has died away by then), so that a huge file costs a bounded moment and memory.
 const PREVIEW_SECONDS: f64 = 300.0;
@@ -409,17 +413,17 @@ const PREVIEW_RELEASE: f64 = 0.05;
 /// no instrument, nothing in the project), and what the file holds as `file.midiInfo` says it.
 pub(crate) fn preview(path: &str) -> Result<(loopcraft_dsp::AudioBuffer, Value)> {
     // The import reader normalizes through 960 PPQ. Audition the original event ticks.
-    let mut smf = read_midi(path, midi::read_legacy)?;
-    let (audio, limits) = render_preview(&smf);
-    smf.rescale(PPQ as u16);
-    let mut result = info(&smf, path);
+    let bytes = read_midi_bytes(path)?;
+    let mut result = info(&project_midi(path, &bytes)?, path);
+    let source = midi::read_legacy(&bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    let (audio, limits) = render_preview(&source);
+    let mut warnings = source.warnings;
     if !limits.is_empty() {
-        let notice = format!("Partial preview ({})", limits.join(", "));
-        result["summary"] = json!(format!("{notice} · {}", result["summary"].as_str().unwrap_or_default()));
-        if let Some(warnings) = result["warnings"].as_array_mut() {
-            warnings.insert(0, json!(notice));
-        }
+        let notice = limits.join(", ");
+        result["summary"] = json!(format!("{notice} · Partial preview · {}", result["summary"].as_str().unwrap_or_default()));
+        warnings.insert(0, notice);
     }
+    result["warnings"] = json!(warnings);
     Ok((audio, result))
 }
 
@@ -447,13 +451,15 @@ fn render_preview(smf: &midi::Smf) -> (loopcraft_dsp::AudioBuffer, Vec<String>) 
         ring_limited |= duration > PREVIEW_RING;
         let held = duration.clamp(PREVIEW_ATTACK, PREVIEW_RING);
         time_limited |= from + held > PREVIEW_SECONDS;
-        let w = std::f64::consts::TAU * f64::from(loopcraft_dsp::note_hz(f32::from(n.key & 127)));
+        let hz = f64::from(loopcraft_dsp::note_hz(f32::from(n.key & 127)));
+        let w = std::f64::consts::TAU * hz;
+        let harmonic = if 2.0 * hz < rate / 2.0 { 0.3 } else { 0.0 };
         let gain = f64::from(n.vel.clamp(1, 127)) / 127.0 * 0.25;
         let first = (from * rate) as usize;
         for (i, x) in out.iter_mut().skip(first).take(((held + PREVIEW_RELEASE) * rate) as usize).enumerate() {
             let t = i as f64 / rate;
             let envelope = (t / PREVIEW_ATTACK).min(1.0) * ((held + PREVIEW_RELEASE - t) / PREVIEW_RELEASE).clamp(0.0, 1.0) * (-3.0 * t).exp();
-            *x += (gain * envelope * ((w * t).sin() + 0.3 * (2.0 * w * t).sin())) as f32;
+            *x += (gain * envelope * ((w * t).sin() + harmonic * (2.0 * w * t).sin())) as f32;
         }
     }
     // Many notes at once are turned down together, never clipped.
@@ -465,7 +471,7 @@ fn render_preview(smf: &midi::Smf) -> (loopcraft_dsp::AudioBuffer, Vec<String>) 
         limits.push(format!("first {PREVIEW_SECONDS} seconds"));
     }
     if ring_limited {
-        limits.push(format!("holds capped at {PREVIEW_RING} s"));
+        limits.push(format!("{PREVIEW_RING} s hold limit"));
     }
     (loopcraft_dsp::AudioBuffer { sample_rate: PREVIEW_RATE, channels: vec![out] }, limits)
 }

@@ -347,18 +347,40 @@ mod tests {
             |rig: &Rig, tail: &str| rig.app().last_widgets.iter().find(|(id, _)| id.ends_with(tail)).unwrap_or_else(|| panic!("no row '…{tail}'")).0.clone();
         rig.click(&row(&rig, &format!("browser.dir.{folder}")));
         rig.click(&row(&rig, held));
-        let notice = "Partial preview (holds capped at 1 s)";
+        let notice = "1 s hold limit";
         assert!(rig.app().hint_shown.starts_with(notice));
-        let visible = rig.h.output().shapes.iter().find_map(|shape| {
-            let egui::Shape::Text(text) = &shape.shape else { return None };
-            if text.pos.y >= t::TOOLBAR_H || !text.galley.text().contains("SMPTE time division") {
-                return None;
+        for width in [1400.0, 1260.0] {
+            rig.h.set_size(vec2(width, 900.0));
+            rig.frames(3);
+            let (well, visible) = rig
+                .h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else { return None };
+                    if text.pos.y >= t::TOOLBAR_H || !text.galley.text().contains("SMPTE time division") {
+                        return None;
+                    }
+                    let row = &text.galley.rows[0];
+                    let right = shape.clip_rect.right() - text.pos.x - row.pos.x;
+                    let visible: String = row.glyphs.iter().take_while(|g| g.max_x() <= right).map(|g| g.chr).collect();
+                    Some((shape.clip_rect, visible))
+                })
+                .expect("toolbar warning");
+            assert!(visible.starts_with(notice), "{width}: {visible}");
+            if width == 1400.0 {
+                assert!(visible.contains("SMPTE"), "{visible}");
+            } else {
+                rig.h.hover_at(well.center());
+                rig.frames(20);
+                assert!(
+                    rig.h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
+                    if text.pos.y >= well.bottom() && text.galley.text() == rig.app().status)),
+                    "full warning in tooltip"
+                );
             }
-            let row = &text.galley.rows[0];
-            let right = shape.clip_rect.right() - text.pos.x - row.pos.x;
-            Some(row.glyphs.iter().take_while(|g| g.max_x() <= right).map(|g| g.chr).collect::<String>())
-        });
-        assert!(visible.as_ref().is_some_and(|hint| hint.starts_with(notice) && hint.contains("SMPTE")), "{visible:?}");
+        }
         rig.click(&row(&rig, "tune.mid"));
         assert_eq!(rig.app().hint_shown, "tune.mid · 2 tracks · 4 notes · 0:02 · 130 BPM · 4/4");
         let session = &rig.app().session;

@@ -2447,6 +2447,9 @@ impl LoopcraftApp {
         let well = Rect::from_min_max(pos2(row.x + 7.0, y2 + 1.0), pos2(right, y2 + 33.0));
         if well.width() > 60.0 {
             self.hint_bar(&p, well);
+            if !self.status.is_empty() {
+                ui.interact(well, egui::Id::unique("hint.status"), Sense::hover()).on_hover_text(&self.status);
+            }
         }
     }
 

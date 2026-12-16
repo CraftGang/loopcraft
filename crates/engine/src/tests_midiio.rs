@@ -1392,6 +1392,46 @@ fn preview_keeps_sub_project_tick_notes_and_tempo_changes() {
 }
 
 #[test]
+fn preview_and_import_agree_on_duration_after_a_trailing_controller() {
+    let dir = folder("preview-duration");
+    let smf = Smf {
+        ppq: 480,
+        tracks: vec![Track { notes: vec![note(0, 480, 60, 100, 0)], changes: vec![set(3840, 0, What::Control(cc::VOLUME), 80)], ..Track::default() }],
+        ..Smf::default()
+    };
+    let params = json!({"path": saved(&dir, "trailing.mid", &smf)});
+    let mut session = Session::default();
+    let heard = run(&mut session, "browser.preview", params.clone());
+    let dialog = run(&mut session, "view.midiImport", params);
+    assert_eq!(heard["seconds"], 0.5);
+    assert_eq!(heard["summary"], dialog["summary"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn preview_plays_high_pitches_without_folded_harmonics() {
+    for key in 125..=127 {
+        let smf = Smf { ppq: 96, ticks: 96, tracks: vec![Track { notes: vec![note(0, 96, key, 100, 0)], ..Track::default() }], ..Smf::default() };
+        let (audio, _) = render_preview(&smf);
+        let rate = f64::from(audio.sample_rate);
+        let hz = 440.0 * 2.0_f64.powf((f64::from(key) - 69.0) / 12.0);
+        assert!(hz < rate / 2.0);
+        let strength = |frequency: f64| {
+            let mut re = 0.0;
+            let mut im = 0.0;
+            for (i, &sample) in audio.channels[0].iter().enumerate() {
+                let (sin, cos) = (std::f64::consts::TAU * frequency * i as f64 / rate).sin_cos();
+                re += f64::from(sample) * cos;
+                im += f64::from(sample) * sin;
+            }
+            re.hypot(im) / audio.frames() as f64
+        };
+        assert!(strength(hz) > 0.02, "missing fundamental at {hz} Hz");
+        assert!(strength(rate - 2.0 * hz) < 0.001, "aliased second harmonic for key {key}");
+    }
+}
+
+#[test]
 fn preview_reports_limits_that_affect_the_audition() {
     let dir = folder("preview-limits");
     let mut notes = vec![note(0, 384, 69, 100, 0)];
@@ -1399,6 +1439,6 @@ fn preview_reports_limits_that_affect_the_audition() {
     let smf = Smf { ppq: 96, tracks: vec![Track { notes, ..Track::default() }], ..Smf::default() };
     let result = run(&mut Session::default(), "browser.preview", json!({"path": saved(&dir, "limited.mid", &smf)}));
     let summary = result["summary"].as_str().unwrap();
-    assert!(summary.contains("Partial preview (first 20000 notes, first 300 seconds, holds capped at 1 s)"), "{summary}");
+    assert!(summary.starts_with("first 20000 notes, first 300 seconds, 1 s hold limit · Partial preview"), "{summary}");
     std::fs::remove_dir_all(dir).unwrap();
 }
