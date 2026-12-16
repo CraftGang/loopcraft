@@ -763,6 +763,13 @@ impl Sweep {
         }
     }
 
+    /// Whether the editor's view is to hold still this frame (its playhead turning no page): while
+    /// a press is held, and in a frame that presses or lets go a button. The pointer's events went
+    /// by the view on screen, and are hit-tested against it.
+    pub fn pins_view(&self, ui: &Ui) -> bool {
+        self.held.is_some() || ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { .. })))
+    }
+
     /// Where the pointer is, while the press held is a drag Escape has not called off and the
     /// pointer is in the window.
     pub fn at(&self) -> Option<Pos2> {

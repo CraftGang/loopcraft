@@ -562,7 +562,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let max_scroll_y = (rows_h - grid.height()).max(0.0);
     // The track header an arrow sends the keyboard to comes into sight before the headers are laid out.
     let heading = app.focus.heading(headed).and_then(|(_, track)| Some((*tops.get(track)?, *tops.get(track + 1)?)));
-    let batched = app.input_batched();
+    let pinned = app.input_batched() || app.playlist.sweep.pins_view(ui);
     {
         let view = &mut app.playlist;
         if let Some((top, foot)) = heading {
@@ -574,7 +574,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             view.px_per_tick = (grid.width() / (to.saturating_sub(from).max(1) as f32 * 1.04)).clamp(ZOOM.0, ZOOM.1);
             view.scroll = from as f32;
         }
-        if app.session.record.auto_scroll && app.session.song_mode && app.transport.playing && !batched {
+        if app.session.record.auto_scroll && app.session.song_mode && app.transport.playing && !pinned {
             crate::follow(&mut view.scroll, app.transport.tick as f32, grid.width() / view.px_per_tick, bar);
         }
     }

@@ -618,7 +618,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let lane = Rect::from_min_max(pos2(ruler.left(), rect.bottom() - VEL_H), rect.max);
     let grid = Rect::from_min_max(ruler.left_bottom(), lane.right_top());
     let keys = Rect::from_min_max(pos2(rect.left(), grid.top()), grid.left_bottom());
-    if app.session.record.auto_scroll && !app.session.song_mode && app.transport.playing && !app.input_batched() {
+    if app.session.record.auto_scroll && !app.session.song_mode && app.transport.playing && !app.input_batched() && !app.piano.sweep.pins_view(ui) {
         crate::follow(&mut app.piano.scroll, app.transport.tick as f32, grid.width() / app.piano.px_per_tick, project.bar_ticks());
     }
     let (ppt, scroll, top_key) = (app.piano.px_per_tick, app.piano.scroll, app.piano.top_key);
@@ -1596,8 +1596,7 @@ mod tests {
         // between the frames that take them. The sweep takes the note it crossed on the page it was
         // made on, not the one in that place on the next page.
         h.state_mut().session.view.piano.tool = Tool::Select;
-        let events = vec![moved(empty), left(empty, true), left(empty, false), moved(from), right(from, true), moved(to), right(to, false)];
-        batch_with(&mut h, events, |h| {
+        let next_page = |h: &mut Harness<'_, LoopcraftApp>| {
             h.state_mut().session.with_renderer(|r| {
                 for _ in 0..1000 {
                     if r.pos_ticks() >= 400.0 {
@@ -1606,9 +1605,33 @@ mod tests {
                     r.render(&mut vec![0.0; 1024]);
                 }
             });
-        });
+        };
+        let sweep = vec![moved(from), right(from, true), moved(to), right(to, false)];
+        batch_with(&mut h, [vec![moved(empty), left(empty, true), left(empty, false)], sweep.clone()].concat(), next_page);
         assert_eq!(notes(&h), [(480, 48, 60)]);
         assert!(h.state().piano.scroll >= 384.0, "the page turned once the batch was taken");
+        // The same with the sweep alone, the playhead past the page before the frame that takes
+        // it; and with the page due to turn while the sweep is held.
+        let replay = |h: &mut Harness<'_, LoopcraftApp>| {
+            h.state_mut().exec("edit.undo", json!({}));
+            h.state_mut().exec("transport.seek", json!({"tick": 370}));
+            h.state_mut().piano.scroll = 0.0;
+            h.run_steps(2);
+            assert_eq!(h.state().piano.scroll, 0.0);
+        };
+        replay(&mut h);
+        next_page(&mut h);
+        batch_with(&mut h, sweep.clone(), |_| {});
+        assert_eq!(notes(&h), [(480, 48, 60)]);
+        assert!(h.state().piano.scroll >= 384.0, "the page turned once the sweep was taken");
+        replay(&mut h);
+        batch_with(&mut h, sweep[..2].to_vec(), |_| {});
+        next_page(&mut h);
+        h.run_steps(2);
+        assert_eq!(h.state().piano.scroll, 0.0, "the page holds while the sweep does");
+        batch_with(&mut h, sweep[2..].to_vec(), |_| {});
+        assert_eq!(notes(&h), [(480, 48, 60)]);
+        assert!(h.state().piano.scroll >= 384.0, "the page turned once the sweep was let go");
         h.state_mut().exec("transport.stop", json!({}));
         h.state_mut().exec("edit.undo", json!({}));
         h.state_mut().piano.scroll = 0.0;

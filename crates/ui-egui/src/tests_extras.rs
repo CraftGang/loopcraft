@@ -244,16 +244,7 @@ fn a_batch_of_input_keeps_the_page_it_came_on_and_the_keys_each_press_was_made_w
     // the frames that take them. The sweep takes the clip it crossed on the page it was made on,
     // not the one in that place on the next page.
     rig.h.state_mut().session.view.arrange.tool = widgets::Tool::Select;
-    let events = vec![
-        moved(empty),
-        button(left, empty, true, none),
-        button(left, empty, false, none),
-        moved(from),
-        button(right, from, true, none),
-        moved(to),
-        button(right, to, false, none),
-    ];
-    batch(&mut rig, events, |rig| {
+    let next_page = |rig: &mut Rig| {
         rig.h.state_mut().session.with_renderer(|r| {
             for _ in 0..1000 {
                 if r.pos_ticks() >= 1560.0 {
@@ -262,9 +253,34 @@ fn a_batch_of_input_keeps_the_page_it_came_on_and_the_keys_each_press_was_made_w
                 r.render(&mut vec![0.0; 1024]);
             }
         });
-    });
+    };
+    let sweep = vec![moved(from), button(right, from, true, none), moved(to), button(right, to, false, none)];
+    let click = vec![moved(empty), button(left, empty, true, none), button(left, empty, false, none)];
+    batch(&mut rig, [click, sweep.clone()].concat(), next_page);
     assert_eq!(clips(&rig), [(0, 1920)], "{}", rig.app().status);
     assert!(rig.app().playlist.scroll >= 1536.0, "the page turned once the batch was taken");
+    // The same with the sweep alone, the playhead past the page before the frame that takes it;
+    // and with the page due to turn while the sweep is held.
+    let replay = |rig: &mut Rig| {
+        rig.run("edit.undo", json!({}));
+        rig.run("transport.seek", json!({"tick": 1500}));
+        rig.h.state_mut().playlist.scroll = 0.0;
+        rig.frames(2);
+        assert_eq!(rig.app().playlist.scroll, 0.0);
+    };
+    replay(&mut rig);
+    next_page(&mut rig);
+    batch(&mut rig, sweep.clone(), |_| {});
+    assert_eq!(clips(&rig), [(0, 1920)], "{}", rig.app().status);
+    assert!(rig.app().playlist.scroll >= 1536.0, "the page turned once the sweep was taken");
+    replay(&mut rig);
+    batch(&mut rig, sweep[..2].to_vec(), |_| {});
+    next_page(&mut rig);
+    rig.frames(2);
+    assert_eq!(rig.app().playlist.scroll, 0.0, "the page holds while the sweep does");
+    batch(&mut rig, sweep[2..].to_vec(), |_| {});
+    assert_eq!(clips(&rig), [(0, 1920)], "{}", rig.app().status);
+    assert!(rig.app().playlist.scroll >= 1536.0, "the page turned once the sweep was let go");
     rig.run("transport.stop", json!({}));
     rig.run("edit.undo", json!({}));
     rig.h.state_mut().playlist.scroll = 0.0;
