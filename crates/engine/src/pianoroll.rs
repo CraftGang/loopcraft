@@ -45,7 +45,14 @@ pub const COMMANDS: &[Command] = &[
         addressed!(", grid? (ticks, default 24), direction? (up|down|updown), range? (octaves the run climbs through, 1–4)"),
         arpeggiate,
     ),
-    cmd("note.strum", "Strum", "", "", addressed!(", amount (ticks between chord tones; negative strums downwards)"), strum),
+    cmd(
+        "note.strum",
+        "Strum",
+        "",
+        "",
+        addressed!(", amount (ticks between chord tones; negative strums downwards), alternate? (every other chord the other way)"),
+        strum,
+    ),
     cmd(
         "note.randomize",
         "Randomize notes",
@@ -469,11 +476,13 @@ fn arpeggiate(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn strum(s: &mut Session, p: &Value) -> Result<Value> {
     let amount = ranged(p, "amount", -MAX_GRID, MAX_GRID, None)? as i64;
+    let alternate = on_or_off(p, "alternate")?.unwrap_or(false);
     let (notes, indexes) = picked(s, p)?;
     let mut changed = 0;
-    for mut group in chords(notes, &indexes).into_values() {
+    // Lone notes are no chords: they neither move nor count towards the alternation.
+    for (nth, mut group) in chords(notes, &indexes).into_values().filter(|g| g.len() > 1).enumerate() {
         group.sort_by_key(|i| notes.get(*i).map(|n| n.key));
-        if amount < 0 {
+        if (amount < 0) != (alternate && !nth.is_multiple_of(2)) {
             group.reverse();
         }
         for (step, i) in (0i64..).zip(group) {
@@ -1114,6 +1123,22 @@ mod tests {
     }
 
     #[test]
+    fn strum_alternates_chords_past_lone_notes_and_undoes() {
+        let source = [(0, 96, 60), (0, 96, 64), (0, 96, 67), (96, 48, 72), (192, 96, 60), (192, 96, 64), (192, 96, 67), (384, 96, 62), (384, 96, 65)];
+        let mut s = session(&source);
+        assert_eq!(run(&mut s, "note.strum", json!({"amount": 6, "alternate": true}))["changed"], 5);
+        // Up, the lone note stays, down, then up again.
+        let strummed = [(0, 96, 60), (6, 90, 64), (12, 84, 67), (96, 48, 72), (204, 84, 60), (198, 90, 64), (192, 96, 67), (384, 96, 62), (390, 90, 65)];
+        assert_eq!(notes(&s), strummed);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(notes(&s), source, "the attacks are together again");
+        // A negative amount starts downwards.
+        run(&mut s, "note.strum", json!({"amount": -6, "alternate": true}));
+        assert_eq!(notes(&s)[..3], [(12, 84, 60), (6, 90, 64), (0, 96, 67)]);
+        assert_eq!(notes(&s)[4..7], [(192, 96, 60), (198, 90, 64), (204, 84, 67)]);
+    }
+
+    #[test]
     fn randomize_is_reproducible_and_bounded() {
         let source = [(96, 24, 60), (192, 24, 62), (288, 24, 64)];
         let (mut a, mut b, mut c) = (session(&source), session(&source), session(&source));
@@ -1386,6 +1411,7 @@ mod tests {
             ("note.arpeggiate", json!({"grid": 1e9})),
             ("note.strum", json!({})),
             ("note.strum", json!({"amount": 1e9})),
+            ("note.strum", json!({"amount": 6, "alternate": "yes"})),
             ("note.randomize", json!({"velocity": -1})),
             ("note.randomize", json!({"seed": 1.5})),
             ("note.flip", json!({})),
