@@ -325,6 +325,14 @@ without `--bridge`) has no window and is not affected.
   mixer the arrows go from cell to cell; on the grid of the piano roll or the playlist they move
   a cursor (it is the UI's own, not part of `engine.inspect`), `Enter` writes a note or places a
   clip there and `Delete` removes it. Record is `Shift+R`, Step edit `Ctrl+E`.
+- What the playlist grid's keys do to clips are commands of their own (`playlist.cursorPlace`,
+  `playlist.cursorDelete`, `playlist.cursorEarlier`/`Later`/`Up`/`Down`,
+  `playlist.cursorEndLater`/`EndEarlier`, `playlist.cursorStartEarlier`/`StartLater`): each takes
+  the cursor (`tick`, `track`), with tracks numbered from zero. Omit `clips` to edit the clips
+  under the cursor, or supply a nonempty list of clip indexes. A null selection is rejected.
+  Moves and trims take a grid `step` in ticks and return the new cursor position. `engine.commands` gives their `scope`,
+  `playlist.grid`: their shortcuts work only there, and `options.shortcut` takes a combination
+  only from a command of the same scope.
 - The performance monitor's read-outs are controls of their own: `performance.load`,
   `performance.peak`, `performance.voices`, `performance.output`, `performance.contended` and
   `performance.allocations`. `ui.widgets` gives their places and their values, the hint bar says
