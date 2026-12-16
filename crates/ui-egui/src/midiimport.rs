@@ -331,8 +331,10 @@ mod tests {
         rig.h.state_mut().open_file(dir.join("not.mid").to_str().unwrap(), "midi");
         assert!(rig.app().session.view.midi_import.is_none() && rig.app().status.contains("not a Standard MIDI File"), "{}", rig.app().status);
 
-        // In the browser, a click on the file says in the hint bar what it holds.
+        // In the browser, a click on the file says in the hint bar what it holds and plays it
+        // through the preview tone, changing nothing; opening it stops that and offers the import.
         let folder = dir.to_string_lossy().into_owned();
+        let before = (rig.app().session.project.channels.len(), rig.app().session.project.patterns.len(), rig.app().session.can_undo());
         rig.run("browser.addFolder", json!({"path": folder}));
         rig.h.state_mut().browser_tab = 3;
         rig.frames(3);
@@ -341,6 +343,12 @@ mod tests {
         rig.click(&row(&rig, &format!("browser.dir.{folder}")));
         rig.click(&row(&rig, "tune.mid"));
         assert_eq!(rig.app().hint_shown, "tune.mid · 2 tracks · 4 notes · 0:02 · 130 BPM · 4/4");
+        let session = &rig.app().session;
+        assert!(session.with_renderer(|r| r.preview_pos()).is_some(), "the file plays");
+        assert_eq!((session.project.channels.len(), session.project.patterns.len(), session.can_undo()), before);
+        rig.h.key_press(egui::Key::Enter);
+        rig.frames(3);
+        assert!(rig.app().session.view.midi_import.is_some() && rig.app().session.with_renderer(|r| r.preview_pos()).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

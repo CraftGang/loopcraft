@@ -369,15 +369,70 @@ fn load(path: &str) -> Result<midi::Smf> {
     Ok(smf)
 }
 
+/// When a tick of the file plays, in seconds from its start, by its tempo map.
+fn clock(smf: &midi::Smf) -> impl Fn(u32) -> f64 {
+    let per_tick = |bpm: f64| 60.0 / (bpm.max(1e-3) * f64::from(PPQ));
+    // (tick, seconds there, BPM from there on) at each tempo change.
+    let mut marks = vec![(0u32, 0.0f64, 120.0f64)];
+    for t in &smf.tempos {
+        let (at, secs, bpm) = marks.last().copied().unwrap_or((0, 0.0, 120.0));
+        let tick = t.tick.max(at);
+        marks.push((tick, secs + f64::from(tick - at) * per_tick(bpm), t.bpm));
+    }
+    move |tick| {
+        let i = marks.partition_point(|m| m.0 <= tick).saturating_sub(1);
+        marks.get(i).map_or(0.0, |&(at, secs, bpm)| secs + f64::from(tick.saturating_sub(at)) * per_tick(bpm))
+    }
+}
+
 /// How long the file plays, by its tempo map.
 fn seconds(smf: &midi::Smf) -> f64 {
-    let (mut at, mut bpm, mut secs) = (0u32, 120.0f64, 0.0);
-    let ends = std::iter::once((smf.ticks, 0.0));
-    for (tick, next) in smf.tempos.iter().map(|t| (t.tick.min(smf.ticks), t.bpm)).chain(ends) {
-        secs += f64::from(tick.saturating_sub(at)) * 60.0 / (bpm.max(1e-3) * f64::from(PPQ));
-        (at, bpm) = (at.max(tick), next);
+    clock(smf)(smf.ticks)
+}
+
+/// The sample rate of a MIDI file's preview: enough for its plain tone.
+const PREVIEW_RATE: u32 = 22_050;
+/// The most of a MIDI file a preview plays, the most notes it sounds, and the longest one note
+/// rings (the tone has died away by then), so that a huge file costs a bounded moment and memory.
+const PREVIEW_SECONDS: f64 = 300.0;
+const PREVIEW_NOTES: usize = 20_000;
+const PREVIEW_RING: f64 = 1.0;
+/// The fade in and out of each note of the preview tone.
+const PREVIEW_ATTACK: f64 = 0.005;
+const PREVIEW_RELEASE: f64 = 0.05;
+
+/// The notes of the MIDI file at `path` played at its timing by a plain, soft tone (no channel,
+/// no instrument, nothing in the project), and what the file holds as `file.midiInfo` says it.
+pub(crate) fn preview(path: &str) -> Result<(loopcraft_dsp::AudioBuffer, Value)> {
+    let smf = load(path)?;
+    let time = clock(&smf);
+    let mut notes: Vec<_> = smf.tracks.iter().flat_map(|t| &t.notes).collect();
+    notes.sort_by_key(|n| n.start);
+    notes.truncate(PREVIEW_NOTES);
+    let rate = f64::from(PREVIEW_RATE);
+    let length = seconds(&smf).min(PREVIEW_SECONDS) + PREVIEW_RELEASE;
+    let mut out = vec![0.0f32; (length * rate) as usize];
+    for n in notes {
+        let from = time(n.start);
+        if from >= PREVIEW_SECONDS {
+            break;
+        }
+        let held = (time(n.start.saturating_add(n.len)) - from).clamp(PREVIEW_ATTACK, PREVIEW_RING);
+        let w = std::f64::consts::TAU * f64::from(loopcraft_dsp::note_hz(f32::from(n.key & 127)));
+        let gain = f64::from(n.vel.clamp(1, 127)) / 127.0 * 0.25;
+        let first = (from * rate) as usize;
+        for (i, x) in out.iter_mut().skip(first).take(((held + PREVIEW_RELEASE) * rate) as usize).enumerate() {
+            let t = i as f64 / rate;
+            let envelope = (t / PREVIEW_ATTACK).min(1.0) * ((held + PREVIEW_RELEASE - t) / PREVIEW_RELEASE).clamp(0.0, 1.0) * (-3.0 * t).exp();
+            *x += (gain * envelope * ((w * t).sin() + 0.3 * (2.0 * w * t).sin())) as f32;
+        }
     }
-    secs
+    // Many notes at once are turned down together, never clipped.
+    let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    if peak > 0.9 {
+        out.iter_mut().for_each(|x| *x *= 0.9 / peak);
+    }
+    Ok((loopcraft_dsp::AudioBuffer { sample_rate: PREVIEW_RATE, channels: vec![out] }, info(&smf, path)))
 }
 
 fn signature(smf: &midi::Smf) -> (u32, u32) {

@@ -1321,3 +1321,48 @@ fn the_demo_songs_come_back_from_a_file_note_for_note_with_their_tempo_map() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_previewed_file_plays_its_notes_at_its_timing_and_changes_nothing() {
+    let dir = folder("preview");
+    // At 60 BPM a beat is a second: A4 for half a second, then A5 at one second.
+    let two = Smf {
+        ppq: 96,
+        tempos: vec![Tempo { tick: 0, bpm: 60.0 }],
+        tracks: vec![Track { notes: vec![note(0, 48, 69, 100, 0), note(96, 48, 81, 100, 0)], ..Track::default() }],
+        ..Smf::default()
+    };
+    let path = saved(&dir, "two.mid", &two);
+
+    let (audio, info) = preview(&path).unwrap();
+    assert_eq!(info["notes"], 2);
+    let rate = f64::from(audio.sample_rate);
+    let span = |from: f64, to: f64| &audio.channels[0][(from * rate) as usize..(to * rate) as usize];
+    let crossings = |x: &[f32]| x.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    // Each pitch sounds where the file has it, at its frequency (two crossings a cycle over 0.3 s).
+    assert!(crossings(span(0.05, 0.35)).abs_diff(264) <= 3, "{}", crossings(span(0.05, 0.35)));
+    assert!(crossings(span(1.05, 1.35)).abs_diff(528) <= 3, "{}", crossings(span(1.05, 1.35)));
+    assert!(peak(span(0.6, 0.95)) < 1e-6, "silent between the notes");
+    assert!(peak(&audio.channels[0]) <= 0.9);
+
+    let mut s = Session::default();
+    let before = (s.project.channels.len(), s.project.patterns.len());
+    let said = run(&mut s, "browser.preview", json!({"path": path}));
+    assert!(said["summary"].as_str().unwrap().contains("2 notes"), "{said}");
+    assert_eq!((s.project.channels.len(), s.project.patterns.len()), before, "no channel, no pattern");
+    assert!(!s.can_undo(), "no undo step");
+    let output_rate = s.with_renderer(|r| r.sample_rate());
+    let frames = |secs: f32| vec![0.0f32; 2 * (secs * output_rate) as usize];
+    let mut block = frames(0.2);
+    s.with_renderer(|r| r.render(&mut block));
+    assert!(peak(&block) > 0.05, "heard with the transport stopped");
+
+    // Another file replaces it: the first note, which still had a quarter second to go, stops.
+    let late = Smf { ppq: 96, tracks: vec![Track { notes: vec![note(192, 48, 60, 100, 0)], ..Track::default() }], ..Smf::default() };
+    run(&mut s, "browser.preview", json!({"path": saved(&dir, "late.mid", &late)}));
+    let mut block = frames(0.25);
+    s.with_renderer(|r| r.render(&mut block));
+    assert!(peak(&block) < 1e-6, "the old notes stopped");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
