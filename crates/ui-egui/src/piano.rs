@@ -774,7 +774,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     let (ppt, scroll, top_key) = (app.piano.px_per_tick, app.piano.scroll, app.piano.top_key);
     // The piano roll's own snap, or the toolbar's while it follows that.
-    let grid_step = crate::snap_cell(set.snap.unwrap_or(app.session.view.snap), STEP, project.beat_ticks(), project.bar_ticks());
+    let grid_step = set.snap.unwrap_or(app.session.view.snap).cell(STEP, project.beat_ticks(), project.bar_ticks());
     // The grid the note tools work on: the snap grid, or steps when snap is off.
     let tool_grid = match grid_step {
         1 => STEP,
