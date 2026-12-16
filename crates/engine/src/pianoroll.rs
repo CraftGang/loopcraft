@@ -31,7 +31,9 @@ pub const COMMANDS: &[Command] = &[
         "Quantize notes",
         "",
         "",
-        addressed!(", grid? (ticks, default 24), strength? (0–1, default 1), ends? (also quantize lengths)"),
+        addressed!(
+            ", grid? (ticks, default 24), strength? (0–1, default 1), lengths? (keep-length|keep-end|snap-length|snap-end: what a note's length does as its start moves; default keep-length)"
+        ),
         quantize,
     ),
     cmd("note.legato", "Legato", "", "", addressed!(""), legato),
@@ -348,20 +350,35 @@ fn new_indexes(from: usize, notes: &[Note]) -> Vec<usize> {
 fn quantize(s: &mut Session, p: &Value) -> Result<Value> {
     let grid = ranged(p, "grid", 1.0, MAX_GRID, Some(f64::from(STEP)))? as i64;
     let strength = ranged(p, "strength", 0.0, 1.0, Some(1.0))?;
-    let ends = flag(p, "ends").unwrap_or(false);
+    let lengths = choice(p, "lengths", LENGTHS, Some(Lengths::KeepLength))?;
     let snap = |v: i64| (v + grid / 2) / grid * grid;
     let pull = |v: i64, to: i64| v + ((to - v) as f64 * strength).round() as i64;
     let (notes, indexes) = picked(s, p)?;
     Ok(change(notes, &indexes, |n| {
-        let (start, stop) = (i64::from(n.start), end(n));
+        let (start, stop, len) = (i64::from(n.start), end(n), i64::from(n.len));
         let to = snap(start);
         n.start = to_tick(pull(start, to));
-        if ends {
-            // A quantized note keeps at least one grid step of length.
-            n.len = to_len(pull(stop, snap(stop).max(to + grid)) - i64::from(n.start));
-        }
+        // A snapped length or end aims at least one grid step past the snapped start.
+        n.len = to_len(match lengths {
+            Lengths::KeepLength => len,
+            Lengths::KeepEnd => stop - i64::from(n.start),
+            Lengths::SnapLength => pull(len, snap(len).max(grid)),
+            Lengths::SnapEnd => pull(stop, snap(stop).max(to + grid)) - i64::from(n.start),
+        });
     }))
 }
+
+/// What quantizing does to a note's length besides moving its start.
+#[derive(Clone, Copy)]
+enum Lengths {
+    KeepLength,
+    KeepEnd,
+    SnapLength,
+    SnapEnd,
+}
+
+const LENGTHS: &[(&str, Lengths)] =
+    &[("keep-length", Lengths::KeepLength), ("keep-end", Lengths::KeepEnd), ("snap-length", Lengths::SnapLength), ("snap-end", Lengths::SnapEnd)];
 
 fn legato(s: &mut Session, p: &Value) -> Result<Value> {
     let (notes, indexes) = picked(s, p)?;
@@ -1058,12 +1075,34 @@ mod tests {
         let mut s = session(&[(10, 20, 60), (40, 5, 62)]);
         assert_eq!(run(&mut s, "note.quantize", json!({"strength": 0.5}))["changed"], 2);
         assert_eq!(notes(&s), [(5, 20, 60), (44, 5, 62)]);
-        run(&mut s, "note.quantize", json!({"indexes": [1], "ends": true}));
+        run(&mut s, "note.quantize", json!({"indexes": [1], "lengths": "snap-end"}));
         assert_eq!(notes(&s), [(5, 20, 60), (48, 24, 62)]);
         run(&mut s, "note.quantize", json!({"grid": 96}));
         assert_eq!(notes(&s), [(0, 20, 60), (96, 24, 62)]);
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(notes(&s), [(5, 20, 60), (48, 24, 62)]);
+    }
+
+    #[test]
+    fn quantize_keeps_or_snaps_a_notes_length_or_end_and_undo_restores_it() {
+        for (lengths, len) in [("keep-length", 27), ("keep-end", 37), ("snap-length", 24), ("snap-end", 48)] {
+            let mut s = session(&[(10, 27, 60)]);
+            run(&mut s, "note.quantize", json!({"lengths": lengths}));
+            assert_eq!(notes(&s), [(0, len, 60)], "{lengths}");
+            run(&mut s, "edit.undo", json!({}));
+            assert_eq!(notes(&s), [(10, 27, 60)], "{lengths}");
+        }
+        // Half strength goes half way for the length too; a short note snaps to a whole step.
+        let mut s = session(&[(10, 27, 60), (30, 5, 62)]);
+        run(&mut s, "note.quantize", json!({"lengths": "snap-length", "strength": 0.5}));
+        assert_eq!(notes(&s), [(5, 25, 60), (27, 15, 62)]);
+        // A note whose end lies before its quantized start keeps a tick.
+        let mut s = session(&[(13, 2, 60)]);
+        run(&mut s, "note.quantize", json!({"grid": 48, "lengths": "keep-end"}));
+        assert_eq!(notes(&s), [(0, 15, 60)]);
+        let mut s = session(&[(40, 2, 60)]);
+        run(&mut s, "note.quantize", json!({"lengths": "keep-end"}));
+        assert_eq!(notes(&s), [(48, 1, 60)]);
     }
 
     #[test]
@@ -1374,6 +1413,8 @@ mod tests {
             ("note.quantize", json!({"grid": 0})),
             ("note.quantize", json!({"grid": "wide"})),
             ("note.quantize", json!({"strength": 1.5})),
+            ("note.quantize", json!({"lengths": "ends"})),
+            ("note.quantize", json!({"lengths": true})),
             ("note.quantize", json!({"indexes": [2]})),
             ("note.quantize", json!({"indexes": 0})),
             ("note.quantize", json!({"channel": 99})),
