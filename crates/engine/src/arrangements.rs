@@ -99,10 +99,15 @@ fn append(s: &mut Session, p: &Value) -> Result<Value> {
     let from = project.clips.len();
     project.clips.extend(clips);
     crate::workspace::fresh_groups(&mut project.clips, from);
+    let mut moved_ends = std::collections::BTreeSet::new();
     for marker in &mut project.markers {
         if marker.kind == MarkerKind::End && marker.tick > 0 && marker.tick < end {
+            moved_ends.insert(marker.tick);
             marker.tick = end;
         }
+    }
+    for jump in project.markers.iter_mut().filter(|m| m.kind == MarkerKind::Jump && moved_ends.contains(&m.to)) {
+        jump.to = end;
     }
     project.markers.extend(markers);
     project.markers.sort_by_key(|m| m.tick);
@@ -254,6 +259,7 @@ mod tests {
     fn append_respects_locked_tracks_and_extends_the_song_end() {
         let mut s = Session::default();
         run(&mut s, "marker.add", json!({"tick": 384, "kind": "end"}));
+        run(&mut s, "marker.add", json!({"tick": 96, "kind": "jump", "to": 384}));
         run(&mut s, "playlist.track", json!({"track": 1, "locked": true}));
         run(&mut s, "arrangement.add", json!({}));
         run(&mut s, "playlist.addClip", json!({"track": 1, "start": 96, "len": 384}));
@@ -268,6 +274,7 @@ mod tests {
         run(&mut s, "playlist.track", json!({"track": 1, "locked": false}));
         run(&mut s, "arrangement.append", json!({"arrangement": 1}));
         assert_eq!((s.project.clips[0].start, s.project.song_len()), (480, 864));
+        assert_eq!(s.project.markers[0].to, 864);
     }
 
     #[test]

@@ -1052,6 +1052,26 @@ fn the_arrangements_menu_appends_another_arrangement() {
 }
 
 #[test]
+fn append_from_reaches_the_last_source_in_a_full_arrangement_list() {
+    let mut session = bare();
+    for _ in 1..loopcraft_project::MAX_ARRANGEMENTS {
+        session.execute("arrangement.add", &json!({})).unwrap();
+    }
+    session.execute("playlist.addClip", &json!({"start": 96})).unwrap();
+    session.execute("arrangement.select", &json!({"arrangement": 0})).unwrap();
+    crate::rig::tiled(&mut session);
+    let mut rig = Rig::sized(session, PACE, egui::vec2(1280.0, 720.0), 1.0, |app| app);
+    rig.click("playlist.arrangement");
+    assert!(rig.h.ctx.content_rect().contains(rig.rect("playlist.arrangement.append").center()));
+    rig.click("playlist.arrangement.append");
+    let last = format!("playlist.arrangement.append.{}", loopcraft_project::MAX_ARRANGEMENTS - 1);
+    assert!(rig.app().out_of_sight(&last));
+    rig.click(&last);
+    let project = &rig.app().session.project;
+    assert_eq!((project.arrangement, project.clips.len(), project.clips[0].start), (0, 1, 96));
+}
+
+#[test]
 fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
     let dir = sandbox("jobs");
     std::fs::create_dir_all(&dir).unwrap();

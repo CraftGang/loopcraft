@@ -342,7 +342,7 @@ fn unfreeze(s: &mut Session, p: &Value) -> Result<Value> {
     let mut restored = 0;
     let project = s.edit();
     project.clips.retain_mut(|clip| {
-        if !ids.contains(&clip.audio.frozen) {
+        if clip.track != track || clip.audio.frozen == 0 {
             return true;
         }
         if !clip.frozen_original() {
@@ -522,15 +522,22 @@ mod tests {
         let frozen = s.project.clips.clone();
         let audio = played(&s);
         assert!(audio.iter().any(|sample| sample.abs() > 1e-5));
-        s.execute("arrangement.add", &json!({})).unwrap();
-        s.execute("arrangement.append", &json!({"arrangement": 0})).unwrap();
-        s.execute("playlist.unfreezeTrack", &json!({"track": 0})).unwrap();
-        assert_eq!(s.project.clips.len(), 1);
-        assert!(!s.project.clips[0].muted && s.project.clips[0].audio.frozen == 0);
+        s.execute("arrangement.clone", &json!({})).unwrap();
+        s.execute("playlist.moveTrack", &json!({"track": 0, "to": 1})).unwrap();
+        let source = s.project.clips.clone();
         s.execute("arrangement.select", &json!({"arrangement": 0})).unwrap();
-        assert_eq!(s.project.clips, frozen);
-        assert!(played(&s) == audio, "the source still plays its frozen audio");
+        s.execute("arrangement.append", &json!({"arrangement": 1})).unwrap();
+        assert_eq!(s.execute("playlist.unfreezeTrack", &json!({"track": 1})).unwrap()["restored"], 1);
+        assert_eq!(&s.project.clips[..2], &frozen);
+        assert_eq!(s.project.clips.len(), 3);
+        let thawed = &s.project.clips[2];
+        assert!(thawed.track == 1 && !thawed.muted && thawed.audio.frozen == 0);
+        assert!(played(&s)[..4096] == audio[..4096], "the first lane still plays its frozen audio");
         s.execute("playlist.unfreezeTrack", &json!({"track": 0})).unwrap();
+        s.execute("arrangement.select", &json!({"arrangement": 1})).unwrap();
+        assert_eq!(s.project.clips, source);
+        assert!(played(&s) == audio, "the source still plays its frozen audio");
+        s.execute("playlist.unfreezeTrack", &json!({"track": 1})).unwrap();
         assert!(!s.project.channels.iter().any(|channel| channel.id == frozen[0].audio.frozen));
         std::fs::remove_dir_all(dir).unwrap();
     }
