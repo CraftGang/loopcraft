@@ -1216,7 +1216,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // A slice drawn from `from` to `to`: where it cuts, and the notes it cuts, those of every pitch between the two.
     let sliced = |from: Pos2, to: Pos2, notes: &[Note]| {
         let (a, b) = (key_of(from.y), key_of(to.y));
-        let crossed: Vec<(usize, &Note)> = notes.iter().enumerate().filter(|(_, n)| (a.min(b)..=a.max(b)).contains(&n.key)).collect();
+        let crossed: Vec<(usize, &Note)> = notes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| {
+                let top = y_of(f32::from(n.key));
+                (a.min(b)..=a.max(b)).contains(&n.key) && top < grid.bottom() && top + key_h > grid.top()
+            })
+            .collect();
         let tick = cut_at(to.x, &crossed.iter().map(|(_, n)| *n).collect::<Vec<_>>());
         (tick, crossed.into_iter().filter(|(_, n)| cuts(tick, n)).map(|(i, _)| i).collect::<Vec<_>>())
     };
@@ -1924,6 +1931,27 @@ mod tests {
         // A click still cuts the one note it lands on.
         click_cell(&mut h, 48.0, 72, Modifiers::NONE);
         assert_eq!(notes(&h)[4..], [(0, 48, 72), (48, 144, 72)]);
+    }
+
+    #[test]
+    fn a_slice_released_in_the_lane_cuts_only_visible_pitch_rows() {
+        let mut h = harness();
+        h.state_mut().session.view.piano.tool = Tool::Slice;
+        let grid = rect_of(&h, "piano.grid");
+        let row = h.state().session.view.piano.key_height;
+        let low = (h.state().piano.top_key - grid.height() / row).floor() as u8 + 1;
+        let (mid, high, hidden) = (low + 1, low + 2, low - 1);
+        for key in [high, mid, low, hidden] {
+            h.state_mut().exec("note.add", json!({"start": 0, "key": key, "len": 192}));
+        }
+        h.run_steps(2);
+        let original = notes(&h);
+        let from = cell(&h, 96.0, high + 1);
+        let to = pos2(from.x, rect_of(&h, "piano.lane").center().y);
+        drag_through(&mut h, &[from, to], Modifiers::NONE);
+        assert_eq!(notes(&h), [(0, 96, high), (0, 96, mid), (0, 96, low), (0, 192, hidden), (96, 96, high), (96, 96, mid), (96, 96, low)]);
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), original);
     }
 
     #[test]
