@@ -1112,6 +1112,21 @@ fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
 }
 
 #[test]
+fn replace_pattern_from_the_clip_menu_with_or_without_trim() {
+    let mut rig = rig(Session::default());
+    rig.run("playlist.addClip", json!({"start": 0}));
+    rig.run("playlist.setClip", json!({"clip": 0, "offset": 96, "len": 288}));
+    rig.run("pattern.add", json!({}));
+    for (menu, index, offset, len) in [("preserve", 1, 96, 288), ("replace", 0, 0, 384)] {
+        rig.click("playlist.clip0.menu");
+        rig.click(&format!("playlist.menu.{menu}"));
+        rig.click(&format!("playlist.menu.pattern{index}"));
+        let clip = &rig.app().session.project.clips[0];
+        assert_eq!((&clip.source, clip.offset, clip.len), (&loopcraft_project::ClipSource::Pattern { index }, offset, len));
+    }
+}
+
+#[test]
 fn a_move_puts_the_pointer_over_a_control_without_pressing_it() {
     let mut rig = rig(Session::default());
     let play = rig.rect("transport.play").center();
