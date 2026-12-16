@@ -287,7 +287,8 @@ one), **Clone** (a copy of the one shown), **Move up**, **Move down**, **Delete*
 Choose **Append from** and pick another arrangement to copy its clips and markers to the end of
 the one shown. The clips keep their track positions and pattern references. The source stays available.
 If the source starts in a different time signature or changes signature later, it begins on the next available
-bar line, so its own meter and bar lines carry over.
+bar line, so its own meter and bar lines carry over. A time signature change placed after the last clip
+stays, and the copy starts after it.
 Each is one step to undo. A pattern, channel or automation clip you delete goes from every
 arrangement; a project keeps one arrangement at least, and one from before there were several
 opens as one.

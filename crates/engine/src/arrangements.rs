@@ -72,13 +72,18 @@ fn append(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"arrangement": s.project.arrangement, "start": at, "clips": 0}));
     }
     let too_long = || Error::BadParam("the arrangement would extend past the timeline".into());
+    let signatures = |markers: &[Marker]| markers.iter().filter(|m| m.kind == MarkerKind::Signature).map(|m| m.tick).collect::<BTreeSet<_>>();
+    let destination_signatures = signatures(&s.project.markers);
+    // Join after the destination's last signature change, so no later change of its own shifts the copy.
+    let at = destination_signatures.last().map_or(at, |&last| at.max(last));
     let destination = *s.project.bars().at(at);
     let source_meter = s.project.bars_for(&source.markers).base;
     let change_meter = (source_meter.beats, source_meter.unit) != (destination.beats, destination.unit);
     // A signature change starts on a bar line: joining on one keeps the copied changes and the clips
     // after them on the source's bar lines.
-    let has_signatures = source.markers.iter().any(|m| m.kind == MarkerKind::Signature);
-    let at = if change_meter || has_signatures { destination.ceil(at) } else { at };
+    let at = if change_meter || !signatures(&source.markers).is_empty() { destination.ceil(at) } else { at };
+    // The copy's own meter would replace a destination change at the join: start a bar after it instead.
+    let at = if change_meter && destination_signatures.contains(&at) { destination.ceil(at.saturating_add(1)) } else { at };
     let shift = |tick: Tick| tick.checked_add(at).filter(|&t| t <= MAX_TICK).ok_or_else(too_long);
     let mut tracks = s.project.tracks.len();
     let mut clips = source.clips.clone();
@@ -312,6 +317,26 @@ mod tests {
         let signature = opened.markers.iter().find(|m| m.kind == MarkerKind::Signature).map(|m| m.tick);
         assert_eq!(signature.map(|t| bars.locate(t)), Some((5, 0, 0)));
         assert_eq!((bars.at(join + bars.at(join).len).beats, bars.locate(opened.clips[1].start)), (3, (6, 0, 0)));
+    }
+
+    #[test]
+    fn append_follows_a_destination_signature_after_its_last_clip() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"start": 0, "len": s.project.bars().bar_tick(4)}));
+        run(&mut s, "marker.signature", json!({"bar": 6, "numerator": 3, "denominator": 4}));
+        let three_four = s.project.bars().bar_tick(5);
+        run(&mut s, "arrangement.add", json!({}));
+        run(&mut s, "marker.signature", json!({"bar": 3, "numerator": 5, "denominator": 4}));
+        run(&mut s, "playlist.addClip", json!({"start": s.project.bars().bar_tick(2)}));
+        run(&mut s, "arrangement.select", json!({"arrangement": 0}));
+        // The 3/4 bar stays, and the copy starts in its own 4/4 on the bar line after it.
+        assert_eq!(run(&mut s, "arrangement.append", json!({"arrangement": 1}))["start"], three_four + 288);
+        let mut opened: Project = serde_json::from_str(&serde_json::to_string(&*s.project).unwrap()).unwrap();
+        assert!(opened.sanitise().is_empty());
+        let signatures: Vec<_> = opened.markers.iter().filter(|m| m.kind == MarkerKind::Signature).map(|m| (m.tick, m.numerator)).collect();
+        let clip = opened.clips[1].start;
+        assert_eq!(signatures, [(three_four, 3), (three_four + 288, 4), (clip, 5)]);
+        assert_eq!(opened.bars().locate(clip), (8, 0, 0));
     }
 
     #[test]
