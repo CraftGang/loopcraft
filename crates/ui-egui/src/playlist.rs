@@ -1437,21 +1437,22 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     app.playlist.selected = with_group(vec![i]);
                 }
                 let audio = matches!(c.source, ClipSource::Audio { .. });
-                Some(match edge_at(origin.x, cr) {
+                match edge_at(origin.x, cr) {
                     // Shift on the end of an audio clip stretches what it plays, where a plain drag uncovers more of it.
-                    Some(false) if shift && audio => Drag::Stretch { clip: i },
-                    Some(left) => Drag::Resize { clip: i, left },
+                    Some(false) if shift && audio => Some(Drag::Stretch { clip: i }),
+                    Some(left) => Some(Drag::Resize { clip: i, left }),
                     // Ctrl+Alt slides what an audio clip plays under it.
-                    None if ctrl && alt && audio => Drag::Slip { clip: i, grab: tick_of(origin.x), offset: c.offset },
+                    None if ctrl && alt && audio => Some(Drag::Slip { clip: i, grab: tick_of(origin.x), offset: c.offset }),
                     None if shift => {
-                        // Shift-drag leaves the clip where it is and carries off a copy.
-                        let copy = app.clip_command("playlist.duplicateClip", json!({"clip": i})).and_then(|v| v["clip"].as_u64()).map_or(i, |n| n as usize);
-                        app.clip_command("playlist.setClip", json!({"clip": copy, "start": c.start}));
-                        app.playlist.selected = vec![copy];
-                        Drag::Move { clip: copy, grab }
+                        // The engine copies in index order, even when Shift-clicks picked them out of order.
+                        let selected = &app.playlist.selected;
+                        let clips = with_group(if selected.contains(&i) { selected.clone() } else { vec![i] });
+                        let anchor = clips.iter().filter(|&&index| index < i).count();
+                        let params = json!({"clips": clips, "copy": true, "drag": key, "inSight": true});
+                        app.clip_command("playlist.moveClips", params).and_then(|_| app.playlist.selected.get(anchor).map(|&clip| Drag::Move { clip, grab }))
                     }
-                    None => Drag::Move { clip: i, grab },
-                })
+                    None => Some(Drag::Move { clip: i, grab }),
+                }
             }
             (Tool::Select, None) => Some(Drag::Band { origin }),
             (_, None) if ctrl => Some(Drag::Band { origin }),
@@ -1470,9 +1471,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 // their tracks and only move in time.
                 let (start, lane) = (nearest(pos.x - grab * ppt), lane_of(pos.y));
                 let group = &app.playlist.selected;
-                match project.clips.get(clip) {
+                match app.session.project.clips.get(clip) {
                     // A selected clip drags the whole selection by the same amount.
-                    Some(c) if group.len() > 1 && group.contains(&clip) => {
+                    Some(c) if group.contains(&clip) => {
                         let (dstart, dtrack) = (i64::from(start) - i64::from(c.start), lane.map_or(0, |track| track as i64 - c.track as i64));
                         if dstart != 0 || dtrack != 0 {
                             let params = json!({"clips": group, "dstart": dstart, "dtrack": dtrack, "drag": key, "inSight": true});
@@ -1921,6 +1922,30 @@ mod tests {
     use super::*;
     use crate::ControlRequest;
     use loopcraft_engine::Session;
+
+    #[test]
+    fn shift_drag_copies_the_selection_across_tracks_in_one_undo_step() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.execute("playlist.addClip", &json!({"track": 0, "start": 0})).unwrap();
+        session.execute("playlist.addClip", &json!({"track": 1, "start": 192})).unwrap();
+        let originals = session.project.clips.clone();
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        rig.click("playlist.tool.select");
+        for id in ["playlist.clip1", "playlist.clip0"] {
+            rig.click("playlist.clip1");
+            rig.send("ui.click", json!({"id": "playlist.clip0", "shift": true}));
+            let from = rig.rect(id).center();
+            let by = 2.0 * 384.0 * rig.app().playlist.px_per_tick;
+            rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [from.x + by, from.y], "shift": true}));
+            let clips = &rig.app().session.project.clips;
+            assert_eq!(&clips[..2], originals);
+            assert_eq!(rig.app().playlist.selected, [2, 3]);
+            assert_eq!(clips[2..].iter().map(|c| (c.track, c.start)).collect::<Vec<_>>(), [(0, 768), (1, 960)]);
+            rig.run("edit.undo", json!({}));
+            assert_eq!(rig.app().session.project.clips, originals);
+        }
+    }
 
     #[test]
     fn keyboard_focus_scrolls_the_mixer_track_menu_before_assignment() {

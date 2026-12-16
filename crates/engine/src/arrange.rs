@@ -100,7 +100,7 @@ pub const COMMANDS: &[Command] = &[
         "Move clips",
         "",
         "",
-        "clips (indexes), dstart? (ticks), dtrack? (tracks); the group keeps its shape. inSight? (as the playlist: a folded group's tracks are out of reach)",
+        "clips (indexes), dstart? (ticks), dtrack? (tracks), copy? (move copies and return their indexes); the group keeps its shape. inSight? (skip folded tracks)",
         move_clips,
     ),
     cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes)", remove_clips),
@@ -630,7 +630,11 @@ fn in_sight_of(s: &Session, p: &Value, track: usize) -> Result<()> {
 /// Moves a group of clips in time and across tracks. The group keeps its shape: it stops as a
 /// whole at the start of the song and at the first and last track.
 fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = clip_list(s, p)?;
+    let mut list = clip_list(s, p)?;
+    let copy = flag(p, "copy").unwrap_or(false);
+    if copy {
+        list = append_copies(s, &list, 0);
+    }
     let delta = |key: &str| crate::commands::delta(p, key);
     let last = i64::try_from(s.project.tracks.len().saturating_sub(1)).unwrap_or(i64::MAX);
     let track = |c: &Clip| i64::try_from(c.track).unwrap_or(i64::MAX);
@@ -653,7 +657,11 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
             clip.track = track(clip).saturating_add(dtrack).clamp(0, last) as usize;
         }
     }
-    Ok(json!({"dstart": dstart, "dtrack": dtrack}))
+    let mut result = json!({"dstart": dstart, "dtrack": dtrack});
+    if copy {
+        result["clips"] = json!(list);
+    }
+    Ok(result)
 }
 
 fn remove_clips(s: &mut Session, p: &Value) -> Result<Value> {
@@ -669,14 +677,22 @@ fn remove_clips(s: &mut Session, p: &Value) -> Result<Value> {
 /// Copies a group of clips to just after the span it covers, so repeating it tiles the song.
 fn duplicate_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = clip_list(s, p)?;
-    let chosen: Vec<Clip> = list.iter().filter_map(|i| s.project.clips.get(*i).cloned()).collect();
-    let from = chosen.iter().map(|c| c.start).min().unwrap_or(0);
-    let span = chosen.iter().map(Clip::end).max().unwrap_or(0).saturating_sub(from);
+    let chosen = || list.iter().filter_map(|i| s.project.clips.get(*i));
+    let from = chosen().map(|c| c.start).min().unwrap_or(0);
+    let span = chosen().map(Clip::end).max().unwrap_or(0).saturating_sub(from);
+    Ok(json!({"clips": append_copies(s, &list, span)}))
+}
+
+fn append_copies(s: &mut Session, list: &[usize], span: Tick) -> Vec<usize> {
     let clips = &mut s.edit().clips;
     let first = clips.len();
-    clips.extend(chosen.into_iter().map(|c| Clip { start: c.start.saturating_add(span).min(MAX_TICK), ..c }));
+    for &i in list {
+        if let Some(c) = clips.get(i).cloned() {
+            clips.push(Clip { start: c.start.saturating_add(span).min(MAX_TICK), ..c });
+        }
+    }
     crate::workspace::fresh_groups(clips, first);
-    Ok(json!({"clips": (first..clips.len()).collect::<Vec<_>>()}))
+    (first..clips.len()).collect()
 }
 
 /// Mutes or unmutes a group of clips; with no `muted`, unmutes when all are muted, else mutes.
