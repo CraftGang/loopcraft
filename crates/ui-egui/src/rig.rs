@@ -70,7 +70,9 @@ impl Rig {
     /// in together: handed to the harness one by one, each would get a frame of its own.
     pub fn frames(&mut self, n: usize) {
         for _ in 0..n {
-            let events = self.h.state_mut().take_synthetic_input();
+            let app = self.h.state_mut();
+            let events = app.take_synthetic_input();
+            let events = app.pace_input(events);
             self.h.input_mut().events.extend(events);
             self.h.step();
         }

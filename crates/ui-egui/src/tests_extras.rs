@@ -359,22 +359,61 @@ fn a_right_button_drag_takes_the_clip_on_top_and_escape_leaves_the_release_no_cl
     frames(&mut rig, vec![vec![moved(b.center())]]);
     assert_eq!((clips(&rig), history(&rig)), (all.to_vec(), before), "{}", rig.app().status);
 
-    // A right-click on the overlap, then in the same frame a sweep across only the end of the clip
-    // on top: the click took that clip, so the one under it stays.
+    // A batch of input as a window hands it over, each click and drag in it taken in turn.
+    let batch = |rig: &mut Rig, events: Vec<egui::Event>| {
+        let mut events = rig.h.state_mut().pace_input(events);
+        loop {
+            rig.h.input_mut().events.extend(events);
+            rig.h.step();
+            if !rig.app().input_waits() {
+                break;
+            }
+            events = rig.h.state_mut().pace_input(Vec::new());
+        }
+        rig.frames(3);
+    };
+    // A right-click on the overlap, then a sweep across only the end of the clip on top, in one
+    // batch: the click took that clip, so the one under it stays.
     let y = over.center().y;
     let (overlap, from, to) =
         (pos2((over.left() + under.right()) / 2.0, y), pos2(under.right() + (over.right() - under.right()) / 4.0, y), pos2(over.right() + 10.0, y));
-    frames(&mut rig, vec![vec![moved(overlap), right(overlap, true), right(overlap, false), moved(from), right(from, true), moved(to), right(to, false)]]);
+    let sweep = vec![moved(from), right(from, true), moved(to), right(to, false)];
+    let right_click = vec![moved(overlap), right(overlap, true), right(overlap, false)];
+    batch(&mut rig, [right_click.clone(), sweep.clone()].concat());
     assert_eq!((clips(&rig), history(&rig)), (vec![(0, 0), (1, 768), (1, 1536), (1, 2304)], before + 1), "{}", rig.app().status);
     rig.run("edit.undo", json!({}));
     assert_eq!(clips(&rig), all);
 
+    // A click on another clip, the same sweep and then the right-click on the overlap, in one
+    // batch: the sweep takes the clip on top, then the right-click the one it uncovered, an undo
+    // step each.
+    rig.h.state_mut().session.view.arrange.tool = widgets::Tool::Select;
+    let left =
+        |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    batch(&mut rig, [vec![moved(c.center()), left(c.center(), true), left(c.center(), false)], sweep, right_click].concat());
+    assert_eq!((clips(&rig), history(&rig)), (vec![(1, 768), (1, 1536), (1, 2304)], before + 2), "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig), [(0, 0), (1, 768), (1, 1536), (1, 2304)]);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig), all);
+    rig.h.state_mut().playlist.selected.clear();
+
     // The window losing focus ends a sweep (its release goes elsewhere): back in focus, a move
-    // across a clip takes nothing.
+    // across a clip takes nothing, nor is the release a click.
     let focus = egui::Event::WindowFocused;
     frames(&mut rig, vec![vec![moved(next), right(next, true)], vec![focus(false)], vec![focus(true)], vec![moved(b.center())]]);
     assert_eq!((clips(&rig), history(&rig)), (all.to_vec(), before), "{}", rig.app().status);
     frames(&mut rig, vec![vec![right(b.center(), false)]]);
+    assert_eq!((clips(&rig), history(&rig)), (all.to_vec(), before), "{}", rig.app().status);
+
+    // Pressed on a clip, out of focus and back, and let go where it was pressed: the release of
+    // the press cut off is no click, and the clip stays. A fresh right-click takes it.
+    frames(&mut rig, vec![vec![moved(b.center()), right(b.center(), true)], vec![focus(false)], vec![focus(true)], vec![right(b.center(), false)]]);
+    assert_eq!((clips(&rig), history(&rig)), (all.to_vec(), before), "{}", rig.app().status);
+    frames(&mut rig, vec![vec![right(b.center(), true), right(b.center(), false)]]);
+    assert_eq!((clips(&rig), history(&rig)), (vec![(0, 0), (0, 64), (1, 768), (1, 2304)], before + 1), "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig), all);
 
     // A sweep let go and a click on a later clip's menu button in the same frame: the menu is that
     // clip's, at its place after the sweep (its Mute mutes it, not the clip after it).

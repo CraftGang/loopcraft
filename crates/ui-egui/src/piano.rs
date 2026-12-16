@@ -1852,15 +1852,55 @@ mod tests {
         h.run_steps(2);
         assert_eq!((notes(&h), h.state().session.history().0.len()), (all.to_vec(), before));
 
-        // A right-click on the overlap, then in the same frame a sweep across only the end of the
-        // note on top: the click took that note, so the one under it stays.
+        // A batch of input as a window hands it over, each click and drag in it taken in turn.
+        let batch = |h: &mut Harness<'_, LoopcraftApp>, events: Vec<egui::Event>| {
+            let mut events = h.state_mut().pace_input(events);
+            loop {
+                h.input_mut().events.extend(events);
+                h.step();
+                if !h.state().input_waits() {
+                    break;
+                }
+                events = h.state_mut().pace_input(Vec::new());
+            }
+            h.run_steps(2);
+        };
+        let history = |h: &Harness<'_, LoopcraftApp>| h.state().session.history().0.len();
+        // A right-click on the overlap, then a sweep across only the end of the note on top, in
+        // one batch: the click took that note, so the one under it stays.
         let (overlap, from, to) = (cell(&h, 150.0, 60), cell(&h, 240.0, 60), cell(&h, 330.0, 60));
-        frame(&mut h, vec![moved(overlap), right(overlap, true), right(overlap, false), moved(from), right(from, true), moved(to), right(to, false)]);
-        h.run_steps(2);
-        assert_eq!(notes(&h), [(0, 192, 60), (300, 48, 62), (500, 48, 60), (700, 48, 60)]);
-        assert_eq!(h.state().session.history().0.len(), before + 1);
+        let sweep = [moved(from), right(from, true), moved(to), right(to, false)];
+        let right_click = [moved(overlap), right(overlap, true), right(overlap, false)];
+        batch(&mut h, [right_click.to_vec(), sweep.to_vec()].concat());
+        assert_eq!((notes(&h), history(&h)), (vec![(0, 192, 60), (300, 48, 62), (500, 48, 60), (700, 48, 60)], before + 1));
         h.state_mut().exec("edit.undo", json!({}));
         assert_eq!(notes(&h), all);
+
+        // A click elsewhere, the same sweep and then the right-click on the overlap, in one batch:
+        // the sweep takes the note on top, then the right-click the one it uncovered, an undo step each.
+        h.state_mut().session.view.piano.tool = Tool::Select;
+        let elsewhere = cell(&h, 720.0, 60);
+        let left = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        batch(&mut h, [vec![moved(elsewhere), left(elsewhere, true), left(elsewhere, false)], sweep.to_vec(), right_click.to_vec()].concat());
+        assert_eq!((notes(&h), history(&h)), (vec![(300, 48, 62), (500, 48, 60), (700, 48, 60)], before + 2));
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), [(0, 192, 60), (300, 48, 62), (500, 48, 60), (700, 48, 60)]);
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), all);
+
+        // A sweep and a scroll after its release, in one batch: the sweep takes what it crossed
+        // where the notes were, before the scroll moves them.
+        let (on_d, past_d, view_top) = (cell(&h, 290.0, 62), cell(&h, 360.0, 62), h.state().piano.top_key);
+        let wheel =
+            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -200.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE };
+        batch(&mut h, vec![moved(on_d), right(on_d, true), moved(past_d), right(past_d, false), wheel]);
+        assert_eq!((notes(&h), history(&h)), (vec![(0, 192, 60), (96, 192, 60), (500, 48, 60), (700, 48, 60)], before + 1));
+        assert_ne!(h.state().piano.top_key, view_top, "the scroll came after");
+        h.state_mut().exec("edit.undo", json!({}));
+        // (Once the smooth scroll has played out.)
+        h.run_steps(30);
+        h.state_mut().piano.top_key = view_top;
+        h.run_steps(2);
 
         // The window losing focus ends a sweep (its release goes elsewhere): back in focus, a move
         // across a note takes nothing.
@@ -1870,8 +1910,22 @@ mod tests {
         frame(&mut h, vec![focus(true)]);
         frame(&mut h, vec![moved(last)]);
         h.run_steps(2);
-        assert_eq!((notes(&h), h.state().session.history().0.len()), (all.to_vec(), before));
         assert_eq!(h.state().piano.sweep.at(), None);
+        frame(&mut h, vec![right(last, false)]);
+        h.run_steps(2);
+        assert_eq!((notes(&h), history(&h)), (all.to_vec(), before));
+
+        // Nor is the release of a press cut off so a click: pressed on a note, out of focus and
+        // back, and let go where it was pressed, the note stays. A fresh right-click takes it.
+        let on = cell(&h, 720.0, 60);
+        for events in [vec![moved(on), right(on, true)], vec![focus(false)], vec![focus(true)], vec![right(on, false)]] {
+            frame(&mut h, events);
+        }
+        h.run_steps(2);
+        assert_eq!((notes(&h), history(&h)), (all.to_vec(), before));
+        frame(&mut h, vec![right(on, true), right(on, false)]);
+        h.run_steps(2);
+        assert_eq!((notes(&h), history(&h)), (vec![(0, 192, 60), (96, 192, 60), (300, 48, 62), (500, 48, 60)], before + 1));
     }
 
     #[test]

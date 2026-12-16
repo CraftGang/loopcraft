@@ -599,6 +599,8 @@ pub struct LoopcraftApp {
     synthetic: Vec<egui::Event>,
     synthetic_modifiers: Option<egui::Modifiers>,
     release_modifiers: bool,
+    /// Input that came after a pointer-button release in its batch: the next frames' (`pace_input`).
+    waiting_input: Vec<egui::Event>,
     /// Pending `ui.screenshot` requests: path and where to answer.
     shots: Vec<(String, Sender<Value>)>,
     /// Pending `ui.widgets` requests, answered after the frame that notes the controls' values.
@@ -719,6 +721,7 @@ impl LoopcraftApp {
             synthetic: Vec::new(),
             synthetic_modifiers: None,
             release_modifiers: false,
+            waiting_input: Vec::new(),
             shots: Vec::new(),
             widget_asks: Vec::new(),
             widgets: Vec::new(),
@@ -944,6 +947,24 @@ impl LoopcraftApp {
                 Err(e) => self.status = format!("Audio recording did not start: {e}. Choose an input under Options > Audio settings"),
             }
         }
+    }
+
+    /// What of `events` (after the input still waiting) a frame takes: up to and including the
+    /// first pointer-button release. The rest waits for the next frames, so that a batch of input
+    /// with several clicks and drags in it (a slow frame's) is seen one by one, in order, as egui
+    /// tells one click or drag a frame.
+    pub fn pace_input(&mut self, events: Vec<egui::Event>) -> Vec<egui::Event> {
+        let mut taken = std::mem::take(&mut self.waiting_input);
+        taken.extend(events);
+        if let Some(release) = taken.iter().position(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. })) {
+            self.waiting_input = taken.split_off(release + 1);
+        }
+        taken
+    }
+
+    /// Whether input waits for a frame to take it.
+    pub fn input_waits(&self) -> bool {
+        !self.waiting_input.is_empty()
     }
 
     /// Synthetic input queued by the control channel (the headless harness feeds it itself).
@@ -2914,9 +2935,13 @@ impl eframe::App for LoopcraftApp {
         }
     }
 
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        let events = self.take_synthetic_input();
-        raw_input.events.extend(events);
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let mut events = std::mem::take(&mut raw_input.events);
+        events.extend(self.take_synthetic_input());
+        raw_input.events = self.pace_input(events);
+        if self.input_waits() {
+            ctx.request_repaint();
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
