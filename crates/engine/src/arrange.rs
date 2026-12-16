@@ -628,7 +628,7 @@ fn in_sight_of(s: &Session, p: &Value, track: usize) -> Result<()> {
 }
 
 /// Moves a group of clips in time and across tracks. The group keeps its shape: it stops as a
-/// whole at the start of the song and at the first and last track.
+/// whole at either timeline limit and at the first and last track.
 fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let mut list = clip_list(s, p)?;
     let copy = flag(p, "copy").unwrap_or(false);
@@ -640,8 +640,10 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let track = |c: &Clip| i64::try_from(c.track).unwrap_or(i64::MAX);
     let chosen = || list.iter().filter_map(|i| s.project.clips.get(*i));
     let first_start = chosen().map(|c| i64::from(c.start)).min().unwrap_or(0);
+    let last_start = chosen().map(|c| i64::from(c.start)).max().unwrap_or(0);
     let (top, bottom) = (chosen().map(track).min().unwrap_or(0), chosen().map(track).max().unwrap_or(0));
-    let (dstart, dtrack) = (delta("dstart").max(-first_start), delta("dtrack").min(last.saturating_sub(bottom)).max(-top));
+    let dstart = delta("dstart").min(i64::from(MAX_TICK) - last_start).max(-first_start);
+    let dtrack = delta("dtrack").min(last.saturating_sub(bottom)).max(-top);
     // Nothing to do is not an edit (a drag held against the edge asks for this every frame).
     if dstart != 0 || dtrack != 0 {
         if dtrack != 0 {
@@ -1055,6 +1057,21 @@ mod tests {
 
     fn spans(s: &Session) -> Vec<(usize, u32)> {
         s.project.clips.iter().map(|c| (c.track, c.start)).collect()
+    }
+
+    #[test]
+    fn copied_clips_keep_their_spacing_at_the_timeline_limit() {
+        let mut s = Session::default();
+        for (track, start) in [(0, MAX_TICK - 288), (1, MAX_TICK - 96)] {
+            run(&mut s, "playlist.addClip", json!({"track": track, "start": start}));
+        }
+        let originals = s.project.clips.clone();
+        let moved = run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "copy": true, "dstart": 768}));
+        assert_eq!(moved["dstart"], 96);
+        assert_eq!(&s.project.clips[..2], originals);
+        assert_eq!(spans(&s)[2..], [(0, MAX_TICK - 192), (1, MAX_TICK)]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.clips, originals);
     }
 
     #[test]

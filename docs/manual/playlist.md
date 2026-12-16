@@ -50,7 +50,9 @@ Any kind of clip can go on any track.
 With any tool:
 
 - Right-click a clip to delete it.
-- <kbd>Shift</kbd>+click adds a clip to the selection; <kbd>Shift</kbd>+drag drags a copy.
+- <kbd>Shift</kbd>+click adds a clip to the selection. With Draw or Select, hold <kbd>Shift</kbd>
+  and drag the body of any selected clip to copy the whole selection. The originals stay in place
+  and the copies move together. One undo removes all the copies.
 - <kbd>Ctrl</kbd>+click slices a clip; <kbd>Ctrl</kbd>+drag on empty space selects.
 - <kbd>Alt</kbd> while dragging leaves the grid.
 - <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>C</kbd>, <kbd>V</kbd> cut, copy and paste the selected clips;
