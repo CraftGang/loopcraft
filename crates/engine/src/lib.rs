@@ -328,6 +328,8 @@ pub struct Session {
     /// Shared with the audio callback.
     pub renderer: Arc<Mutex<Renderer>>,
     bank: Arc<SampleBank>,
+    /// The displayed sample supplied for a single waveform seek.
+    browser_preview: Option<Arc<AudioBuffer>>,
     /// The stretched sampler audio waiting to be made for the renderer.
     restretch: Arc<Mutex<stretch::Restretch>>,
     /// Selected pattern, channel and mixer insert.
@@ -405,6 +407,7 @@ impl Session {
             undo: Vec::new(),
             redo: Vec::new(),
             bank,
+            browser_preview: None,
             restretch: Arc::default(),
             pattern: 0,
             channel: 0,

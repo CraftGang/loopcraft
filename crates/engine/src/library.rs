@@ -325,13 +325,25 @@ pub fn decode_preview(path: &str) -> Result<loopcraft_dsp::AudioBuffer> {
     loopcraft_audiofile::decode(bytes, ext.as_deref()).map_err(|e| Error::Io(format!("{path}: {e}")))
 }
 
+impl Session {
+    /// Seeks in the displayed waveform. The command still records its file path for macro playback.
+    pub fn preview_waveform(&mut self, path: &str, at: f32, audio: std::sync::Arc<loopcraft_dsp::AudioBuffer>) -> Result<Value> {
+        self.browser_preview = Some(audio);
+        self.execute("browser.preview", &json!({"path": path, "at": at}))
+    }
+}
+
 fn preview(s: &mut Session, p: &Value) -> Result<Value> {
+    let displayed = s.browser_preview.take();
     let path = path_of(p)?;
     let at = match p.get("at") {
         None | Some(Value::Null) => 0.0,
         Some(v) => v.as_f64().filter(|at| (0.0..=1.0).contains(at)).ok_or_else(|| Error::BadParam("'at' must be a number from 0 to 1".into()))?,
     };
-    let audio = std::sync::Arc::new(decode_preview(path)?);
+    let audio = match displayed {
+        Some(audio) => audio,
+        None => std::sync::Arc::new(decode_preview(path)?),
+    };
     let frames = audio.frames();
     let seconds = frames as f64 / f64::from(audio.sample_rate.max(1));
     // The audition starts that far across the waveform, a fraction of its length.
