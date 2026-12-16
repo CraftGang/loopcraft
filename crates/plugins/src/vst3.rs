@@ -1133,7 +1133,7 @@ fn context_of(t: &Transport, rate: f64) -> ProcessContext {
     #[allow(clippy::unnecessary_cast)]
     let playing = if t.playing { flag::kPlaying as u32 } else { 0 };
     #[allow(clippy::unnecessary_cast)]
-    let cycling = if t.cycle.is_some() { flag::kCycleActive as u32 } else { 0 };
+    let cycling = if t.cycle.is_some() { (flag::kCycleActive | flag::kCycleValid) as u32 } else { 0 };
     ProcessContext {
         state: known | playing | cycling,
         sampleRate: rate,
