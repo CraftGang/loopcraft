@@ -14,9 +14,12 @@ recording was checked against a scripted clock; what needs a device was not.
   (<kbd>Z</kbd> <kbd>S</kbd> <kbd>X</kbd> <kbd>D</kbd> <kbd>C</kbd> <kbd>V</kbd> <kbd>G</kbd>
   <kbd>B</kbd> <kbd>H</kbd> <kbd>N</kbd> <kbd>J</kbd> <kbd>M</kbd>), the top row the next
   (<kbd>Q</kbd> <kbd>2</kbd> <kbd>W</kbd> <kbd>3</kbd> <kbd>E</kbd> <kbd>R</kbd> <kbd>5</kbd>
-  <kbd>T</kbd> <kbd>6</kbd> <kbd>Y</kbd> <kbd>7</kbd> <kbd>U</kbd> <kbd>I</kbd>). Keys with
-  <kbd>Ctrl</kbd>, <kbd>Shift</kbd> or <kbd>Alt</kbd> held stay shortcuts, and typing in a text
-  field plays nothing.
+  <kbd>T</kbd> <kbd>6</kbd> <kbd>Y</kbd> <kbd>7</kbd> <kbd>U</kbd> <kbd>I</kbd>). These are
+  the keys' places on a US keyboard, not the letters printed on them: on a German (QWERTZ)
+  keyboard C5 is the bottom-left key printed <kbd>Y</kbd>, and A6 is the top-row key printed
+  <kbd>Z</kbd>. A key the piano plays is the piano's even when your layout prints a shortcut's
+  letter on it. Keys with <kbd>Ctrl</kbd>, <kbd>Shift</kbd> or <kbd>Alt</kbd> held stay
+  shortcuts, and typing in a text field plays nothing.
 - **Touch controller** (**View ▸ Touch controller**): sixteen pads and a two-octave keyboard to
   click. On the keys, lower on the key is harder.
 

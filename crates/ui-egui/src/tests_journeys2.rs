@@ -5,7 +5,7 @@ use std::f32::consts::TAU;
 
 use egui::{pos2, vec2};
 use egui_kittest::kittest::Queryable;
-use loopcraft_project::{ClipSource, PluginKind, Project, drum_pads as dp};
+use loopcraft_project::{ClipSource, PluginKind, Project, STEP, drum_pads as dp};
 use serde_json::json;
 
 use super::tests_journeys::*;
@@ -1376,10 +1376,181 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     let clip = project.clips.iter().position(|c| c.source == ClipSource::Pattern { index: lead }).unwrap();
     assert!(!view(&rig).piano_roll);
     rig.send("ui.click", json!({"id": format!("playlist.clip{clip}"), "double": true}));
-    let channel = project.channels.iter().position(|ch| project.patterns[lead].notes.get(&ch.id).is_some_and(|n| !n.is_empty())).unwrap();
+    // The first channel with notes in a pattern; with `melodic`, the first with notes the channel rack cannot edit as steps.
+    let first = |pat: usize, melodic: bool| {
+        project.channels.iter().position(|ch| {
+            project.patterns[pat].notes.get(&ch.id).is_some_and(|n| !n.is_empty() && (!melodic || !crate::rack::fits(crate::rack::steps_of(&project, pat), n)))
+        })
+    };
     let app = rig.app();
     assert!(app.session.view.piano_roll && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
-    assert_eq!((app.session.pattern, app.session.channel), (lead, channel));
+    assert_eq!((app.session.pattern, Some(app.session.channel)), (lead, first(lead, true)));
     assert!(rig.has("piano.grid"));
+
+    // So does a double-click on a pattern's row in the picker beside the playlist, for a pattern
+    // with melodic notes. One that is only steps opens in the channel rack instead.
+    rig.click("panel.pianoRoll.close");
+    assert!(!view(&rig).piano_roll);
+    let tune = (0..project.patterns.len()).find(|&i| i != lead && first(i, true).is_some()).unwrap();
+    let beat = (0..project.patterns.len()).find(|&i| first(i, false).is_some() && first(i, true).is_none()).unwrap();
+    let open = |rig: &mut Rig, pat: usize| {
+        assert!(rig.has(&format!("playlist.pattern{pat}")));
+        rig.send("ui.click", json!({"id": format!("playlist.pattern{pat}"), "double": true}));
+    };
+    open(&mut rig, tune);
+    let app = rig.app();
+    assert!(app.session.view.piano_roll && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
+    assert_eq!((app.session.pattern, Some(app.session.channel)), (tune, first(tune, true)));
+    rig.click("panel.pianoRoll.close");
+    open(&mut rig, beat);
+    let app = rig.app();
+    assert!(app.session.view.channel_rack && !app.session.view.piano_roll && front(&rig) == Some(Panel::Rack), "{}", app.status);
+    assert_eq!((app.session.pattern, Some(app.session.channel)), (beat, first(beat, false)));
+    rig.click("panel.channelRack.close");
+
+    // With the piano roll always wanted (Settings ▸ General), steps open there too.
+    rig.run("options.set", json!({"always_piano_roll": true}));
+    open(&mut rig, beat);
+    let app = rig.app();
+    assert!(app.session.view.piano_roll && !app.session.view.channel_rack && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
+    assert_eq!((app.session.pattern, Some(app.session.channel)), (beat, first(beat, false)));
+    rig.run("options.set", json!({"always_piano_roll": false}));
+    rig.click("panel.pianoRoll.close");
+
+    // The hints of a row and of its open key lead with the gesture that opens the pattern and name
+    // the editor it opens in, as the preference has it.
+    let hint = |rig: &mut Rig, id: String| {
+        rig.send("ui.move", json!({"id": id}));
+        rig.frames(2);
+        rig.app().hint.clone()
+    };
+    for piano in [false, true] {
+        rig.run("options.set", json!({"always_piano_roll": piano}));
+        let (row, key) = (hint(&mut rig, format!("playlist.pattern{beat}")), hint(&mut rig, format!("playlist.pattern{beat}.open")));
+        assert!(row.starts_with("Pattern: double-click (or Enter) to open"), "{row}");
+        assert_eq!(row.contains("piano roll"), piano, "{row}");
+        assert_eq!(key.contains("channel rack"), !piano, "{key}");
+        assert!(key.contains("piano roll"), "{key}");
+    }
+    rig.run("options.set", json!({"always_piano_roll": false}));
+
+    // An empty pattern has a row's worth of steps and opens in the channel rack, on the channel
+    // that was selected.
+    let empty = rig.run("pattern.add", json!({}))["pattern"].as_u64().unwrap() as usize;
+    let selected = rig.app().session.channel;
+    open(&mut rig, empty);
+    let app = rig.app();
+    assert!(app.session.view.channel_rack && !app.session.view.piano_roll && front(&rig) == Some(Panel::Rack), "{}", app.status);
+    assert_eq!((app.session.pattern, app.session.channel), (empty, selected));
+    rig.click("panel.channelRack.close");
+
+    // A rack whose group filter hides every channel with notes in the pattern shows them all; one
+    // that shows such a channel is left as it is.
+    let quiet = (0..project.channels.len()).find(|&c| project.patterns[beat].notes.get(&project.channels[c].id).is_none_or(|n| n.is_empty())).unwrap();
+    rig.run("channel.group", json!({"channel": quiet, "group": "Elsewhere"}));
+    rig.run("channel.filter", json!({"group": "Elsewhere"}));
+    open(&mut rig, beat);
+    assert_eq!(view(&rig).rack.filter, None);
+    rig.click("panel.channelRack.close");
+    let group = rig.app().session.project.channels[first(beat, false).unwrap()].group.clone();
+    rig.run("channel.filter", json!({"group": group.clone()}));
+    open(&mut rig, beat);
+    assert_eq!(view(&rig).rack.filter, Some(group));
+    rig.click("panel.channelRack.close");
+    rig.run("channel.filter", json!({}));
+
+    // Steps past the last button a rack row has cannot be edited there: such a pattern opens in the
+    // piano roll, from the list and from its clip.
+    let long = rig.run("pattern.add", json!({}))["pattern"].as_u64().unwrap() as usize;
+    let channel = first(beat, false).unwrap();
+    for step in [0, 64] {
+        rig.run("note.add", json!({"channel": channel, "pattern": long, "start": step * STEP, "key": 60, "len": STEP}));
+    }
+    open(&mut rig, long);
+    let app = rig.app();
+    assert!(app.session.view.piano_roll && !app.session.view.channel_rack && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
+    assert_eq!((app.session.pattern, app.session.channel), (long, channel));
+    rig.click("panel.pianoRoll.close");
+    rig.run("playlist.addClip", json!({"track": 5, "start": 0, "pattern": long}));
+    let clip = rig.app().session.project.clips.iter().position(|c| c.source == ClipSource::Pattern { index: long }).unwrap();
+    rig.send("ui.click", json!({"id": format!("playlist.clip{clip}"), "double": true}));
+    let app = rig.app();
+    assert!(app.session.view.piano_roll && !app.session.view.channel_rack && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
+    assert_eq!((app.session.pattern, app.session.channel), (long, channel));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn journey_20_a_clip_placed_moved_and_trimmed_with_the_keyboard_alone() {
+    let (mut rig, dir) = start("journey20", |_| {});
+    let clip = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start, c.len, c.offset)).collect::<Vec<_>>();
+    // Ctrl+F6 to the playlist, Tab to its grid: the cursor stands on the first track at the song's start.
+    walk(&mut rig, "ctrl", "F6", "panel.playlist");
+    walk(&mut rig, "", "Tab", "playlist.grid");
+    // Two beats on, Enter places the selected pattern there; Enter on it selects it.
+    rig.key("ArrowRight");
+    rig.key("ArrowRight");
+    rig.key("Enter");
+    assert_eq!(clip(&rig), [(0, 192, 384, 0)], "{}", rig.app().status);
+    // Nothing is selected: Alt+− shortens the start of the clip under the cursor, which follows it
+    // there, so the next Alt+− (and Alt++) finds the same clip.
+    chord(&mut rig, "alt", "Minus");
+    chord(&mut rig, "alt", "Minus");
+    assert_eq!((clip(&rig), rig.app().playlist.cursor), (vec![(0, 384, 192, 192)], (384, 0)));
+    chord(&mut rig, "alt", "Plus");
+    chord(&mut rig, "alt", "Plus");
+    assert_eq!(clip(&rig), [(0, 192, 384, 0)]);
+    rig.key("Enter");
+    assert_eq!(rig.app().playlist.selected, [0]);
+
+    // Alt and the arrows move it a beat and a track, with Ctrl a bar; the cursor goes along.
+    chord(&mut rig, "alt", "ArrowRight");
+    chord(&mut rig, "alt", "ArrowDown");
+    chord(&mut rig, "ctrl+alt", "ArrowRight");
+    assert_eq!((clip(&rig), rig.app().playlist.cursor), (vec![(1, 672, 384, 0)], (864, 1)));
+    // − and + move its end, Alt with − and + its start (what it plays stays where it is).
+    rig.key("Minus");
+    chord(&mut rig, "alt", "Minus");
+    assert_eq!(clip(&rig), [(1, 768, 192, 96)]);
+    chord(&mut rig, "alt", "Plus");
+    rig.key("Plus");
+    assert_eq!(clip(&rig), [(1, 672, 384, 0)]);
+    // Nothing of it was a shortcut of somewhere else: no marker, no channel moved.
+    assert!(project(&rig).markers.is_empty() && rig.app().session.channel == 0);
+
+    // Options > Keyboard shortcuts, the command found and given Q; Escape closes the window.
+    rig.key("Escape");
+    rig.key("F10");
+    walk(&mut rig, "", "ArrowRight", "menu.options");
+    rig.key("ArrowDown");
+    walk(&mut rig, "", "K", "menu.options.keyboard");
+    rig.key("Enter");
+    assert!(on(&rig).starts_with("settings."), "the window takes the keyboard: {}", on(&rig));
+    walk(&mut rig, "", "Tab", "settings.keyboard.search");
+    rig.text("shorten clips at the start");
+    walk(&mut rig, "", "Tab", "settings.keyboard.playlist.cursorStartLater");
+    rig.key("Enter");
+    rig.key("Q");
+    assert_eq!(loopcraft_engine::prefs::shortcut_of("playlist.cursorStartLater"), "Q");
+    rig.key("Escape");
+    rig.key("Escape");
+    assert!(rig.app().session.view.settings.is_none(), "{}", on(&rig));
+
+    // Back on the grid, where the cursor was: Q now shortens the start, Alt+− does nothing, and
+    // Q plays no note there.
+    walk(&mut rig, "ctrl", "F6", "panel.playlist");
+    walk(&mut rig, "", "Tab", "playlist.grid");
+    rig.key("Q");
+    chord(&mut rig, "alt", "Minus");
+    assert_eq!(clip(&rig), [(1, 768, 288, 96)]);
+    assert!(rig.app().held.is_empty());
+    // Each key was one step to undo; Delete takes the clip away.
+    chord(&mut rig, "ctrl", "Z");
+    assert_eq!(clip(&rig), [(1, 672, 384, 0)]);
+    rig.key("Delete");
+    assert!(clip(&rig).is_empty());
+    assert_eq!(undo_all(&mut rig), 13);
+    assert!(clip(&rig).is_empty());
+    rig.run("options.resetShortcuts", json!({}));
     let _ = std::fs::remove_dir_all(dir);
 }

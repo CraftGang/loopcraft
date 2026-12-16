@@ -80,19 +80,10 @@ fn serve_connection(stream: TcpStream, requests: Sender<ControlRequest>, ctx: eg
         }
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(message) => {
-                let (tx, rx) = mpsc::channel();
-                let request = ControlRequest {
-                    method: message["method"].as_str().unwrap_or_default().to_string(),
-                    params: message.get("params").cloned().unwrap_or(json!({})),
-                    reply: tx,
-                };
-                let answered = requests.send(request).is_ok();
-                ctx.request_repaint();
-                let mut reply = if answered {
-                    rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap_or_else(|_| json!({"ok": false, "error": "the app did not answer within 30 s"}))
-                } else {
-                    json!({"ok": false, "error": "the app is shutting down"})
-                };
+                let method = message["method"].as_str().unwrap_or_default();
+                let params = message.get("params").cloned().unwrap_or(json!({}));
+                // Fails fast, with the reason, while the window isn't being drawn.
+                let mut reply = loopcraft_ui_egui::ask(&requests, method, params, || ctx.request_repaint());
                 reply["id"] = message.get("id").cloned().unwrap_or(Value::Null);
                 reply
             }
@@ -154,10 +145,21 @@ fn main() -> eframe::Result {
         }
         std::process::exit(i32::from(failed));
     }
+    let interactive = launch_profile::is_interactive(&argv);
     let launch = match launch_profile::prepare_launch(build_flavor::COMPILED, argv) {
         Ok(launch) => launch,
         Err(error) => {
             eprintln!("LoopCraft launch profile: {error}");
+            // The release build has no console on Windows: without a message box it would just vanish.
+            // A plugin scan started by the app itself must not wait on a box nobody asked for.
+            if interactive {
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("LoopCraft cannot start")
+                    .set_description(launch_profile::failure_message(&error))
+                    .set_buttons(rfd::MessageButtons::Ok)
+                    .show();
+            }
             std::process::exit(1);
         }
     };

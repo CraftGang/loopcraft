@@ -27,7 +27,7 @@ pub(super) fn voice_of(plugin: Plugin, key: u8, vel: f32, frames: usize) -> Vec<
 /// One bar of `notes` on a channel of `plugin` at 120 BPM and full volume, with nothing after it.
 fn bar(plugin: Plugin, notes: Vec<Note>) -> AudioBuffer {
     let mut p = Project { tempo: 120.0, ..Project::default() };
-    let ch = p.add_channel(Channel { plugin, volume: 1.0, ..Channel::default() });
+    let ch = p.add_channel(Channel { plugin, volume: 1.0, ..Channel::default() }).unwrap();
     p.patterns[0].notes = [(p.channels[ch].id, notes)].into();
     render_offline(Arc::new(p), Arc::new(SampleBank::new()), 44100, PlayMode::Pattern(0), 0.0)
 }
@@ -155,7 +155,7 @@ fn drum_machine_sounds_a_piece_per_key_and_a_closed_hat_chokes_the_open_hat() {
     assert!(span(&later, 0.0, 0.12) == span(&ringing, 0.0, 0.12) && energy(span(&later, 0.3, 0.4)) == 0.0);
     let mut two = Project { tempo: 120.0, ..Project::default() };
     for note in [open, closed] {
-        let ch = two.add_channel(Channel { plugin: Plugin::new(PluginKind::DrumMachine), volume: 1.0, ..Channel::default() });
+        let ch = two.add_channel(Channel { plugin: Plugin::new(PluginKind::DrumMachine), volume: 1.0, ..Channel::default() }).unwrap();
         let id = two.channels[ch].id;
         two.patterns[0].notes.insert(id, vec![note]);
     }
@@ -638,7 +638,7 @@ fn spectrum_analyser_passes_the_audio_untouched_and_reports_the_peak_of_a_sine()
     // The renderer hands the measurement of a slot to whoever asks, by mixer track and slot.
     let mut p = Project::default();
     // FM with no modulation: a sine.
-    let ch = p.add_channel(Channel { plugin: plugin_with(PluginKind::Fm, &[(1, 0.0)]), insert: 2, ..Channel::default() });
+    let ch = p.add_channel(Channel { plugin: plugin_with(PluginKind::Fm, &[(1, 0.0)]), insert: 2, ..Channel::default() }).unwrap();
     p.mixer[2].effects = vec![EffectSlot::default(), EffectSlot { plugin: Plugin::new(PluginKind::Analyser), ..EffectSlot::default() }];
     let mut r = Renderer::new(Arc::new(p), Arc::new(SampleBank::new()), 44100.0);
     assert!(r.spectrum(2, 1).is_some_and(|levels| levels.iter().all(|level| *level == 0.0)), "silence is all there is before the first block");

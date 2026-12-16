@@ -29,6 +29,12 @@
 //! A `ui.click` by id on a control that a scroll area has out of sight (a row far down a menu or
 //! a list; `ui.widgets` lists those too) scrolls it into sight first, then clicks it and replies.
 //!
+//! Requests are answered in the app's frames. A request no frame takes on within two seconds
+//! (`UNDRAWN_AFTER`) is given up on, and never carried out: the window isn't being drawn, which
+//! is the case on some systems while it is minimised or hidden or the screen is off or locked (a
+//! Wayland compositor sends no frames to a window nobody can see). The reply says so at once
+//! rather than after the 30 s (`ANSWER_WITHIN`) a request that was taken on may take.
+//!
 //! `ui.widgets` is answered after the frame that follows the request: that frame notes the value
 //! each control tells, which no other frame spends anything on (without a screen reader nothing is
 //! told at all), and the list is of the controls as that frame laid them out.
@@ -183,7 +189,7 @@ impl LoopcraftApp {
                 let values: std::collections::HashMap<egui::Id, &str> = self.focus.values.iter().map(|(id, value)| (*id, value.as_str())).collect();
                 let listed = self.last_widgets.iter().enumerate().filter(|(_, (id, _))| id.starts_with(prefix)).map(|(n, (id, r))| {
                     let mut widget = json!({"id": id, "x": r.left(), "y": r.top(), "w": r.width(), "h": r.height()});
-                    if let Some(value) = values.get(&egui::Id::new(id.as_str())) {
+                    if let Some(value) = values.get(&egui::Id::unique(id.as_str())) {
                         widget["value"] = json!(value);
                     }
                     // Listed in the order they were painted, so this is a search in a sorted list.
@@ -229,6 +235,7 @@ impl LoopcraftApp {
                     delta: egui::vec2(d("dx"), d("dy")),
                     phase: egui::TouchPhase::Move,
                     modifiers: modifiers(p),
+                    source: egui::MouseWheelSource::Unknown,
                 });
                 Ok(Value::Null)
             }
@@ -280,6 +287,10 @@ impl LoopcraftApp {
         }
         let requests: Vec<_> = self.control.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
         for req in requests {
+            // Its requester gave up waiting for a frame (see `ask`): it is not carried out late.
+            if !req.take() {
+                continue;
+            }
             if req.method == "ui.widgets" {
                 // Answered next frame: this one notes what each control tells (only now, as it costs).
                 self.focus.reading = true;
@@ -295,8 +306,16 @@ impl LoopcraftApp {
             }
             if req.method == "ui.screenshot" {
                 // Answered when the frame capture arrives (see `collect_screenshots`).
-                self.shots.push((req.params.get("path").and_then(Value::as_str).unwrap_or("loopcraft.png").to_string(), req.reply));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                // Each with a capture of its own, which its callback brings.
+                let (capture, waker) = (crate::Capture::default(), ctx.clone());
+                let path = req.params.get("path").and_then(Value::as_str).unwrap_or("loopcraft.png").to_string();
+                self.shots.push((path, req.reply, capture.clone()));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
+                    if let Ok(mut slot) = capture.lock() {
+                        *slot = Some(image);
+                    }
+                    waker.request_repaint();
+                })));
                 continue;
             }
             self.answer(&req.reply, &req.method, &req.params);
@@ -308,16 +327,126 @@ impl LoopcraftApp {
         if self.shots.is_empty() {
             return;
         }
-        let Some(image) = ctx.input(|i| i.events.iter().find_map(|e| if let Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None })) else {
-            ctx.request_repaint();
-            return;
-        };
-        for (path, reply) in self.shots.drain(..) {
+        let mut waiting = Vec::new();
+        for (path, reply, capture) in std::mem::take(&mut self.shots) {
+            let Some(image) = capture.lock().ok().and_then(|mut slot| slot.take()) else {
+                waiting.push((path, reply, capture));
+                continue;
+            };
             let saved = image::save_buffer(&path, image.as_raw(), image.width() as u32, image.height() as u32, image::ColorType::Rgba8);
             let _ = reply.send(match saved {
                 Ok(()) => json!({"ok": true, "result": {"path": path, "width": image.width(), "height": image.height()}}),
                 Err(e) => json!({"ok": false, "error": format!("{path}: {e}")}),
             });
         }
+        if !waiting.is_empty() {
+            ctx.request_repaint();
+        }
+        self.shots = waiting;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    use loopcraft_engine::Session;
+    use serde_json::{Value, json};
+
+    use crate::rig::{Rig, scratch_data};
+    use crate::{UNDRAWN, ask_within};
+
+    fn rig() -> Rig {
+        scratch_data();
+        Rig::with(Session::default(), 0.25)
+    }
+
+    fn tempo(rig: &Rig) -> f32 {
+        rig.app().session.project.tempo
+    }
+
+    fn set_tempo() -> Value {
+        json!({"command": "transport.tempo", "params": {"bpm": 133}})
+    }
+
+    /// Each `ui.screenshot` is answered with the capture of a frame after it came, its own: one
+    /// that comes while another waits for its capture does not take that one's, nor does a later
+    /// one find an earlier one's left over.
+    #[test]
+    fn each_screenshot_is_answered_with_its_own_capture() {
+        let mut rig = rig();
+        let dir = crate::rig::sandbox("shots");
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = |rig: &Rig, name: &str| rig.post("ui.screenshot", json!({"path": dir.join(name).to_str().unwrap()}));
+        let first = shot(&rig, "first.png");
+        rig.frames(1);
+        let second = shot(&rig, "second.png");
+        rig.frames(1);
+        assert!(first.try_recv().is_ok_and(|reply| reply["ok"] == true), "the first has its capture");
+        assert!(second.try_recv().is_err(), "the second waits for a capture of its own");
+        rig.frames(1);
+        assert!(second.try_recv().is_ok_and(|reply| reply["ok"] == true), "the second has its capture");
+        let third = shot(&rig, "third.png");
+        rig.frames(1);
+        assert!(third.try_recv().is_err(), "the third takes nothing left over");
+        rig.frames(1);
+        assert!(third.try_recv().is_ok_and(|reply| reply["ok"] == true), "the third has its capture");
+    }
+
+    #[test]
+    fn a_request_no_frame_takes_on_fails_fast_with_the_reason_and_is_never_carried_out() {
+        let mut rig = rig();
+        let before = tempo(&rig);
+        let requests = rig.requests();
+        let started = Instant::now();
+        // No frame runs while it waits, as for a window that isn't being drawn.
+        let asker =
+            std::thread::spawn(move || ask_within(&requests, "engine.execute", set_tempo(), || {}, Duration::from_millis(100), Duration::from_secs(30)));
+        let reply = asker.join().unwrap();
+        assert_eq!(reply, json!({"ok": false, "error": UNDRAWN}));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+
+        // The window is drawn again: what was given up on does not happen late.
+        rig.frames(3);
+        assert_eq!(tempo(&rig), before);
+        // And the next request is answered as ever.
+        rig.run("transport.tempo", json!({"bpm": 133}));
+        assert_eq!(tempo(&rig), 133.0);
+    }
+
+    #[test]
+    fn a_request_is_answered_by_the_frame_it_wakes() {
+        let mut rig = rig();
+        let requests = rig.requests();
+        let (woke, wakes) = channel();
+        let asker = std::thread::spawn(move || {
+            let wake = move || woke.send(()).unwrap();
+            ask_within(&requests, "engine.execute", set_tempo(), wake, Duration::from_secs(20), Duration::from_secs(30))
+        });
+        wakes.recv().unwrap();
+        rig.frames(1);
+        let reply = asker.join().unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(tempo(&rig), 133.0);
+    }
+
+    #[test]
+    fn a_request_a_frame_took_on_is_waited_for_past_the_limit_for_an_undrawn_window() {
+        let mut rig = rig();
+        let requests = rig.requests();
+        let (woke, wakes) = channel();
+        // `ui.widgets` is taken on by one frame and answered by the next.
+        let asker = std::thread::spawn(move || {
+            let wake = move || woke.send(()).unwrap();
+            ask_within(&requests, "ui.widgets", json!({"prefix": "rack."}), wake, Duration::from_millis(200), Duration::from_secs(30))
+        });
+        wakes.recv().unwrap();
+        rig.frames(1);
+        std::thread::sleep(Duration::from_millis(500));
+        rig.frames(1);
+        let reply = asker.join().unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply["result"].as_array().is_some_and(|widgets| !widgets.is_empty()), "{reply}");
     }
 }

@@ -5,7 +5,8 @@
 //! under the project licence, and stay in key and on the grid.
 
 use loopcraft_project::{
-    AutoPoint, AutomationClip, Channel, Clip, ClipSource, CurveMode, EffectSlot, Lfo, LfoShape, Note, Pattern, PluginKind, Project, Rgb, Send, Target,
+    AudioProps, AutoPoint, AutomationClip, Channel, Clip, ClipSource, CurveMode, EffectSlot, Lfo, LfoShape, Note, Pattern, PluginKind, Project, Rgb, Send,
+    Target,
 };
 use serde_json::{Value, json};
 
@@ -111,7 +112,8 @@ fn faders(p: &mut Project, volumes: &[f32]) {
 
 fn place(p: &mut Project, track: usize, source: ClipSource, bar: u32, bars: u32) {
     let ticks = p.bar_ticks();
-    p.clips.push(Clip { track, start: bar * ticks, len: bars * ticks, offset: 0, source, muted: false, group: 0, audio: Default::default() });
+    let audio = AudioProps { automation_trimmed: matches!(source, ClipSource::Automation { .. }).then_some(false), ..Default::default() };
+    p.clips.push(Clip { track, start: bar * ticks, len: bars * ticks, offset: 0, source, muted: false, group: 0, audio });
 }
 
 /// Places pattern `index` on `track` at each of `bars`, `len` bars long.
@@ -730,6 +732,7 @@ mod tests {
         let placed = |source: ClipSource| built.clips.iter().any(|clip| clip.source == source);
         assert!((0..built.patterns.len()).all(|index| placed(ClipSource::Pattern { index })));
         assert!((0..built.automation.len()).all(|index| placed(ClipSource::Automation { index })));
+        assert!(built.clips.iter().filter(|c| matches!(c.source, ClipSource::Automation { .. })).all(|c| c.audio.automation_trimmed == Some(false)));
         let layered: Vec<u32> = built.channels.iter().flat_map(|c| c.settings.layer.clone()).collect();
         for c in &built.channels {
             assert!(
@@ -791,6 +794,29 @@ mod tests {
     #[test]
     fn tide_pools_is_sound_in_key_and_renders_music() {
         check("tide-pools", 24, [0, 2, 4, 6, 7, 9, 11], 8..22);
+    }
+
+    /// A song just opened stands still and is silent: nothing (the Rainy Window's vinyl crackle
+    /// included) sounds until it plays, and it falls silent again once stopped.
+    #[test]
+    fn a_demo_song_is_silent_until_it_plays_and_once_it_stops() {
+        for demo in DEMOS {
+            let mut r = loopcraft_audio::Renderer::new(Arc::new((demo.build)()), Arc::new(SampleBank::new()), RATE as f32);
+            let mut block = vec![0.0f32; 1024];
+            let mut peak = |r: &mut loopcraft_audio::Renderer, secs: u32| {
+                (0..secs * RATE / 512).fold(0.0f32, |peak, _| {
+                    r.render(&mut block);
+                    block.iter().fold(peak, |peak, x| peak.max(x.abs()))
+                })
+            };
+            assert_eq!(peak(&mut r, 2), 0.0, "{} sounds while it stands still", demo.title);
+            r.play();
+            assert!(peak(&mut r, 4) > 0.01, "{} plays", demo.title);
+            r.stop();
+            // The tails of the reverbs and delays die away; nothing goes on after them.
+            peak(&mut r, 8);
+            assert!(peak(&mut r, 1) < 1e-4, "{} sounds on once stopped", demo.title);
+        }
     }
 
     #[test]
