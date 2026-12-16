@@ -297,7 +297,12 @@ impl View {
             picked.retain(keep);
             self.selected.iter().copied().filter(keep).collect()
         } else {
-            if !was_selected {
+            if !picked.contains(&i) {
+                if was_selected {
+                    // An implicitly selected member takes over as the direct pick for its group.
+                    let members = grouped(notes, vec![i]);
+                    picked.retain(|j| members.binary_search(j).is_err());
+                }
                 picked.push(i);
             }
             grouped(notes, picked.clone())
@@ -2180,6 +2185,7 @@ mod tests {
         let mut h = harness();
         h.state_mut().session.project = std::sync::Arc::new(serde_json::from_slice(&saved).unwrap());
         h.run_steps(2);
+        click_cell(&mut h, 20.0, 60, Modifiers::NONE);
         let (from, to) = (cell(&h, 20.0, 64), cell(&h, 116.0, 64));
         drag(&mut h, from, to);
         assert_eq!(notes(&h), [(96, 48, 60), (96, 48, 64), (96, 48, 67), (240, 48, 72)]);
@@ -2233,9 +2239,13 @@ mod tests {
         assert_eq!(notes(&h), [(96, 48, 60), (192, 48, 64), (96, 48, 67), (240, 48, 72)]);
         click_cell(&mut h, 260.0, 72, Modifiers::SHIFT);
         assert_eq!(h.state().piano.selected, [0, 1, 2, 3]);
+        let (from, to) = (cell(&h, 116.0, 60), cell(&h, 140.0, 60));
+        drag(&mut h, from, to);
         h.state_mut().exec("options.groups", json!({"on": false}));
         h.run_steps(2);
-        assert_eq!(h.state().piano.selected, [1, 3], "both directly picked notes stay selected");
+        let mut selected = h.state().piano.selected.clone();
+        selected.sort_unstable();
+        assert_eq!(selected, [0, 3], "the latest chord member and the separately picked note stay selected");
     }
 
     #[test]
