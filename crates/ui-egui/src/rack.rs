@@ -584,6 +584,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 ("Clone", "channel.clone", json!({"channels": targets(i)})),
                 ("Delete", "channel.remove", json!({"channels": targets(i)})),
                 ("", "", json!(null)),
+                ("Sort by name", "channel.sort", json!({"by": "name"})),
+                ("Sort by mixer track", "channel.sort", json!({"by": "insert"})),
+                ("", "", json!(null)),
                 ("Save state…", "channel.saveState", json!({"channel": i})),
                 ("Load state…", "channel.loadState", json!({"channel": i})),
             ] {
