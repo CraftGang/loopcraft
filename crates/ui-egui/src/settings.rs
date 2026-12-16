@@ -40,6 +40,8 @@ pub(crate) struct State {
     unasked: bool,
     /// The output is known not to play: the status line said so, and says when it is back.
     down: bool,
+    /// Times the host said it opened the output: each may be at another rate than the last.
+    pub outputs: u64,
     /// The failure the status line last said.
     said: Option<String>,
     midi: Option<Box<dyn MidiInputHost>>,
@@ -90,6 +92,7 @@ impl State {
             opening: false,
             unasked: false,
             down: false,
+            outputs: 0,
             said: None,
             midi: None,
             midi_applied: None,
@@ -444,6 +447,8 @@ fn sync(app: &mut LoopcraftApp, ctx: &egui::Context) {
     }
     while let Some(opened) = app.settings.host.as_mut().and_then(|host| host.poll()) {
         delivered(app, opened);
+        // What follows the output (input monitoring) comes before this in a frame.
+        ctx.request_repaint();
     }
     apply_sight(app, ctx, false);
     let revision = prefs::revision();
@@ -504,6 +509,7 @@ fn delivered(app: &mut LoopcraftApp, opened: Result<String, String>) {
                 app.status = format!("Audio output back: {}", name.lines().next().unwrap_or_default());
             }
             (app.settings.said, app.settings.down) = (None, false);
+            app.settings.outputs += 1;
         }
     }
     app.settings.opening = false;

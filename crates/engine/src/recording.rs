@@ -25,6 +25,10 @@
 //! it is kept (`loopcraft_dsp::resample`: a windowed sinc), so every file of a project plays
 //! without being interpolated on the way.
 //!
+//! Outages. While the output is gone the song stands still and the input runs on: what it captured
+//! meanwhile is left out as the take is read back ([`TakeFile::leave_out`]), so what follows is
+//! where it was played. Kept for want of disk, the unfinished file still holds it.
+//!
 //! Disk. A take is written to a file in the recordings folder as it is captured ([`TakeFile`],
 //! `Unfinished take <n>.wav`, 32-bit float, every channel of the device), so a long one costs no
 //! memory while it runs; it is read back once when it is kept, cut and corrected as above, written
@@ -134,6 +138,8 @@ pub struct TakeFile {
     /// What went wrong writing it, or that it reached its longest: what came before is kept.
     trouble: Option<String>,
     kept: bool,
+    /// Frames [`TakeFile::read`] leaves out, in order.
+    left_out: Vec<std::ops::Range<u64>>,
 }
 
 /// The 44 bytes that head a WAV file of 32-bit float samples, `bytes` of them.
@@ -160,7 +166,7 @@ impl TakeFile {
     /// A take to be written to `path` once its input runs; the longest it is kept is `longest`
     /// seconds at the output's rate.
     pub fn new(path: PathBuf, longest: f64) -> TakeFile {
-        TakeFile { path, out: None, channels: 0, rate: 0, samples: 0, limit: 0, longest, trouble: None, kept: false }
+        TakeFile { path, out: None, channels: 0, rate: 0, samples: 0, limit: 0, longest, trouble: None, kept: false, left_out: Vec::new() }
     }
 
     pub fn path(&self) -> &Path {
@@ -210,6 +216,12 @@ impl TakeFile {
         }
     }
 
+    /// The song stood still while `frames` were captured (the output was gone): the take is read
+    /// back without them, so what comes after is where it was played. Told in order.
+    pub fn leave_out(&mut self, frames: std::ops::Range<u64>) {
+        self.left_out.push(frames);
+    }
+
     /// Why the take is shorter than it was played, if it is.
     pub fn trouble(&self) -> Option<&str> {
         self.trouble.as_deref()
@@ -249,6 +261,14 @@ impl TakeFile {
                 n += 1;
             }
             left -= part.len();
+        }
+        // (From the last on: the places of those before stay what they were.)
+        for gap in self.left_out.iter().rev() {
+            for channel in &mut audio.channels {
+                let at = |frame: u64| usize::try_from(frame).unwrap_or(usize::MAX).min(channel.len());
+                let (from, to) = (at(gap.start), at(gap.end));
+                channel.drain(from..to.max(from));
+            }
         }
         Ok(audio)
     }
@@ -585,6 +605,12 @@ mod tests {
         full.write(&[0.25; 30]);
         assert!(full.frames() == 10 && full.trouble().unwrap().contains("longest"));
         assert_eq!(full.read().unwrap().channels, [vec![0.25; 10]]);
+        // What was captured while the song stood still is not read back, nor past the end.
+        let mut cut = TakeFile::new(dir.join("cut.wav"), 1.0);
+        cut.begin(2, 48000);
+        cut.write(&(0..20).map(|n| (n / 2) as f32).collect::<Vec<_>>());
+        [2..4, 7..8, 9..99].into_iter().for_each(|gap| cut.leave_out(gap));
+        assert_eq!(cut.read().unwrap().channels, vec![vec![0.0, 1.0, 4.0, 5.0, 6.0, 8.0]; 2]);
         let kept = full.keep();
         assert!(Path::new(&kept).exists());
         // A file that cannot be made (its folder is a file): no crash, nothing written, and why.

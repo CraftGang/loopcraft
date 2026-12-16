@@ -64,9 +64,10 @@ pub(crate) struct State {
     /// What the host says of the input, asked when the settings change and after a take.
     pub input: Option<InputInfo>,
     /// What the host was last asked to monitor, and what that was decided from: the switch, the
-    /// preferences' revision and whether the settings window shows.
+    /// preferences' revision, whether the settings window shows and the times the output opened
+    /// (it may have come back at another rate).
     monitoring: Option<Value>,
-    pub seen: Option<(bool, u64, bool)>,
+    pub seen: Option<(bool, u64, bool, u64)>,
     /// The take in progress: when it began, and the loop the song was in.
     pub started: f64,
     pub lap: Option<(u32, u32)>,
@@ -140,7 +141,7 @@ impl LoopcraftApp {
                     format!("The take reached {} minutes, the longest LoopCraft records: it was kept, and recording stopped", (longest / 60.0) as u64);
             }
         }
-        let key = (self.session.monitor_input, prefs::revision(), self.session.view.settings.is_some());
+        let key = (self.session.monitor_input, prefs::revision(), self.session.view.settings.is_some(), self.settings.outputs);
         // The input is not reopened under a take.
         if self.rec.seen == Some(key) || self.take.is_some() || self.rec.measuring.is_some() {
             return;
@@ -155,6 +156,7 @@ impl LoopcraftApp {
                 let _ = recorder.monitor(None);
             }
             if wanted.is_some() {
+                rate.1.set_rate(rate.0);
                 let to = Monitored { ring: rate.1, channel: saved.input_channel as usize, stereo: saved.input_stereo, rate: rate.0 };
                 match recorder.monitor(Some(to)) {
                     Ok(()) => self.rec.monitoring = wanted,
@@ -267,6 +269,8 @@ mod tests {
         /// What it was asked to monitor: channel, stereo and rate; and the ring it was handed.
         monitored: Vec<Option<(usize, bool, u32)>>,
         ring: Option<Arc<MonitorRing>>,
+        /// The output came back by itself, and has not said so yet.
+        back: bool,
     }
 
     #[derive(Clone, Default)]
@@ -314,7 +318,7 @@ mod tests {
     }
 
     /// An output that says how late it is.
-    struct Output;
+    struct Output(Input);
 
     impl AudioSettingsHost for Output {
         fn outputs(&self) -> Vec<String> {
@@ -327,6 +331,10 @@ mod tests {
 
         fn apply(&mut self, _: &prefs::Prefs) -> Result<String, String> {
             Ok("Speakers\n48000 Hz, 2 ch".into())
+        }
+
+        fn poll(&mut self) -> Option<Result<String, String>> {
+            std::mem::take(&mut self.0.0.borrow_mut().back).then(|| Ok("Speakers".into()))
         }
 
         fn latency(&self) -> Option<Latency> {
@@ -342,8 +350,8 @@ mod tests {
         session.path = Some(dir.join("song.loopproj").to_string_lossy().into_owned());
         let input = Input::default();
         input.0.borrow_mut().heard.sample_rate = RATE;
-        let host = input.clone();
-        let mut rig = Rig::hosted(session, 0.01, move |app| app.with_audio_recorder(Box::new(host)).with_audio_settings(Box::new(Output)));
+        let (host, output) = (input.clone(), Output(input.clone()));
+        let mut rig = Rig::hosted(session, 0.01, move |app| app.with_audio_recorder(Box::new(host)).with_audio_settings(Box::new(output)));
         rig.run("transport.tempo", json!({"bpm": 120}));
         rig.run("transport.mode", json!({"mode": "song"}));
         (rig, input, dir)
@@ -509,6 +517,20 @@ mod tests {
         (0..4096).for_each(|_| ring.push(0.25, 0.25));
         rig.app().session.with_renderer(|r| r.render(&mut out));
         assert!(out.iter().all(|s| *s == 0.0), "nothing leaks");
+
+        // The output comes back by itself at another rate: the input is not played at the wrong
+        // pitch, even before a frame is drawn, and then monitoring says why it ended.
+        rig.run("options.monitorInput", json!({"on": true}));
+        rig.frames(2);
+        rig.app().session.with_renderer(|r| r.set_sample_rate(44100.0));
+        (0..4096).for_each(|_| ring.push(0.25, 0.25));
+        rig.app().session.with_renderer(|r| r.render(&mut out));
+        assert!(out.iter().all(|s| *s == 0.0), "played at another rate than it was captured at");
+        input.0.borrow_mut().back = true;
+        rig.frames(3);
+        assert!(!rig.app().session.monitor_input && rig.app().status.contains("another rate"), "{}", rig.app().status);
+        assert_eq!(input.0.borrow().monitored.last(), Some(&None), "the input is let go of");
+        rig.h.state_mut().status.clear();
 
         // An input that cannot be monitored says why, and the switch goes back off.
         rig.app().session.with_renderer(|r| r.set_sample_rate(44100.0));

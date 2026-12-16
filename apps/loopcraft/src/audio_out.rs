@@ -27,6 +27,8 @@ use loopcraft_audio::{Callback, Renderer};
 use loopcraft_engine::prefs::Prefs;
 use loopcraft_ui_egui::{AudioSettingsHost, Latency};
 
+use crate::song_clock::SongClock;
+
 type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// What to open: the device by name (empty: the system default), and the buffer in frames and
@@ -75,11 +77,13 @@ fn stream<T: SizedSample + FromSample<f32>>(
     config: &cpal::StreamConfig,
     renderer: Arc<Mutex<Renderer>>,
     signals: Arc<Signals>,
+    clock: Arc<SongClock>,
 ) -> Result<cpal::Stream, String> {
     let (channels, rate) = (usize::from(config.channels).max(1), f64::from(config.sample_rate));
     // Room for any usual buffer, so the callback does not have to make it.
     let mut stereo: Vec<f32> = Vec::with_capacity(2 * 8192);
     let mut callback = Callback::default();
+    let mut first = true;
     let failed = signals.clone();
     device
         .build_output_stream(
@@ -92,6 +96,7 @@ fn stream<T: SizedSample + FromSample<f32>>(
                 }
                 stereo.resize(out.len() / channels * 2, 0.0);
                 if signals.live.load(Ordering::Acquire) {
+                    clock.render(clock.now(), (out.len() / channels) as f64 / rate.max(1.0), std::mem::take(&mut first));
                     // Never waits: while the interface holds the renderer, the block is a fade to silence.
                     let started = std::time::Instant::now();
                     callback.fill(&renderer, &mut stereo, || started.elapsed().as_secs_f64());
@@ -216,6 +221,7 @@ fn build(
     buffer: u32,
     renderer: &Arc<Mutex<Renderer>>,
     signals: &Arc<Signals>,
+    clock: &Arc<SongClock>,
 ) -> Result<(cpal::Stream, cpal::StreamConfig), String> {
     let mut config = supported.config();
     if buffer != 0 {
@@ -225,14 +231,14 @@ fn build(
             cpal::SupportedBufferSize::Unknown => buffer,
         });
     }
-    let (r, s) = (renderer.clone(), signals.clone());
+    let (r, s, c) = (renderer.clone(), signals.clone(), clock.clone());
     let stream = match supported.sample_format() {
-        cpal::SampleFormat::F32 => stream::<f32>(device, &config, r, s),
-        cpal::SampleFormat::I16 => stream::<i16>(device, &config, r, s),
-        cpal::SampleFormat::U16 => stream::<u16>(device, &config, r, s),
-        cpal::SampleFormat::I32 => stream::<i32>(device, &config, r, s),
-        cpal::SampleFormat::I24 => stream::<cpal::I24>(device, &config, r, s),
-        cpal::SampleFormat::F64 => stream::<f64>(device, &config, r, s),
+        cpal::SampleFormat::F32 => stream::<f32>(device, &config, r, s, c),
+        cpal::SampleFormat::I16 => stream::<i16>(device, &config, r, s, c),
+        cpal::SampleFormat::U16 => stream::<u16>(device, &config, r, s, c),
+        cpal::SampleFormat::I32 => stream::<i32>(device, &config, r, s, c),
+        cpal::SampleFormat::I24 => stream::<cpal::I24>(device, &config, r, s, c),
+        cpal::SampleFormat::F64 => stream::<f64>(device, &config, r, s, c),
         other => Err(format!("unsupported sample format {other:?}")),
     }?;
     Ok((stream, config))
@@ -335,7 +341,7 @@ struct Trial {
 
 /// Opens one of the choices and holds its stream until it is let go of. It says how it went
 /// before it closes the stream, as that may hang.
-fn attempt(req: &Request, renderer: &Arc<Mutex<Renderer>>, interface: &Interface, trial: &Trial) {
+fn attempt(req: &Request, renderer: &Arc<Mutex<Renderer>>, interface: &Interface, clock: &Arc<SongClock>, trial: &Trial) {
     let Trial { signals, cancelled, .. } = trial;
     let tell = |told| drop(trial.told.send(told));
     if cancelled.load(Ordering::Relaxed) {
@@ -346,7 +352,7 @@ fn attempt(req: &Request, renderer: &Arc<Mutex<Renderer>>, interface: &Interface
         Some(Err(e)) => return tell(Told::Failed(e)),
         None => return tell(Told::NoMore),
     };
-    let (stream, config) = match config_for(&device, rate).and_then(|supported| build(&device, &supported, buffer, renderer, signals)) {
+    let (stream, config) = match config_for(&device, rate).and_then(|supported| build(&device, &supported, buffer, renderer, signals, clock)) {
         Ok(built) => built,
         Err(e) => return tell(Told::Failed(e)),
     };
@@ -441,6 +447,11 @@ impl Report<'_> {
     }
 }
 
+/// The most [`choices`] there are: two devices, each as asked and with its own settings, and one
+/// that is not connected. No more attempts than that are made without a wait, whatever they say: one
+/// whose backend panics says nothing.
+const CHOICES: usize = 5;
+
 /// How many streams may hang as they close before no more are opened until one is done.
 const STALLED: usize = 8;
 
@@ -495,7 +506,9 @@ fn run(attempt: &Arc<Attempt>, cancelled: &Arc<AtomicBool>, ready: &Sender<Outco
             }
             continue;
         }
-        let told = Open::new(choice, cancelled, attempt).map(|open| {
+        let tried = if choice < CHOICES { Open::new(choice, cancelled, attempt).map(Some) } else { Ok(None) };
+        let told = tried.map(|open| {
+            let open = open?;
             let told = loop {
                 match open.told.recv_timeout(WATCH) {
                     Ok(told) => break Some(told),
@@ -504,17 +517,19 @@ fn run(attempt: &Arc<Attempt>, cancelled: &Arc<AtomicBool>, ready: &Sender<Outco
                     Err(RecvTimeoutError::Timeout) => {}
                 }
             };
-            (open, told)
+            Some((open, told))
         });
         let (open, name, config) = match told {
-            Ok((open, Some(Told::Playing(name, config)))) => (open, name, config),
-            Ok((open, None)) => {
+            Ok(Some((open, Some(Told::Playing(name, config))))) => (open, name, config),
+            Ok(Some((open, None))) => {
                 open.close();
                 return;
             }
-            Ok((open, Some(Told::Failed(e)))) => {
+            Ok(Some((open, Some(Told::Failed(e))))) => {
                 stalled.extend(open.close());
-                notes.push(e);
+                if notes.last() != Some(&e) {
+                    notes.push(e);
+                }
                 choice += 1;
                 if cancelled.load(Ordering::Relaxed) {
                     return;
@@ -587,12 +602,19 @@ pub struct AudioHost {
     /// The chosen input device's name, read by `audio_in` when a take starts.
     input: Arc<Mutex<String>>,
     interface: Interface,
+    clock: Arc<SongClock>,
     worker: Option<Worker>,
 }
 
 impl AudioHost {
     pub fn new(renderer: Arc<Mutex<Renderer>>, input: Arc<Mutex<String>>) -> Self {
-        AudioHost { renderer, input, interface: Interface::default(), worker: None }
+        AudioHost { renderer, input, interface: Interface::default(), clock: Arc::default(), worker: None }
+    }
+
+    /// Notes how far the song is in `clock`, shared with `audio_in`.
+    pub fn with_clock(mut self, clock: Arc<SongClock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Wakes the UI thread when the output opens, fails or comes back, so Settings and status update.
@@ -646,8 +668,8 @@ impl AudioSettingsHost for AudioHost {
         let (ready_tx, ready_rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let (req, renderer, stop_flag) = (request.clone(), self.renderer.clone(), cancelled.clone());
-        let (interface, waker) = (self.interface.clone(), self.interface.waker.clone());
-        let open: Arc<Attempt> = Arc::new(move |trial: &Trial| attempt(&req, &renderer, &interface, trial));
+        let (interface, waker, clock) = (self.interface.clone(), self.interface.waker.clone(), self.clock.clone());
+        let open: Arc<Attempt> = Arc::new(move |trial: &Trial| attempt(&req, &renderer, &interface, &clock, trial));
         let thread = match std::thread::Builder::new().name("lc-audio-out".into()).spawn(move || {
             // Even when superseded meanwhile: the output after this one waits only for this.
             if previous.is_some_and(|thread| !ended(&thread, HANDOVER)) {
@@ -1020,6 +1042,20 @@ mod tests {
     }
 
     #[test]
+    fn attempts_that_say_nothing_are_reported_and_wait_like_any_other() {
+        // As one whose backend panics while it lists the devices.
+        let tries = Arc::new(AtomicUsize::new(0));
+        let count = tries.clone();
+        let (outcomes, stop, thread) = running(move |_| _ = count.fetch_add(1, Ordering::Relaxed));
+        let said = outcomes.recv_timeout(Duration::from_secs(10)).ok().and_then(Result::err);
+        assert!(said.is_some_and(|why| why.matches("could not be opened").count() == 1));
+        std::thread::sleep(REOPEN / 4);
+        assert_eq!(tries.load(Ordering::Relaxed), CHOICES, "no more attempts before the wait is over");
+        drop(stop);
+        assert!(thread.join().is_ok());
+    }
+
+    #[test]
     fn a_stream_that_hangs_as_it_closes_is_reported_and_replaced() {
         let opens = AtomicUsize::new(0);
         let (release, hang) = mpsc::channel::<()>();
@@ -1099,7 +1135,7 @@ mod tests {
         // An open that is already called off ends without opening a stream.
         let ((told, tells), (_stop, stop_rx)) = (mpsc::channel(), mpsc::channel());
         let trial = Trial { choice: 0, signals: Arc::new(Signals::default()), cancelled: Arc::new(AtomicBool::new(true)), told, stop: stop_rx };
-        attempt(&Request::default(), &renderer, &Interface::default(), &trial);
+        attempt(&Request::default(), &renderer, &Interface::default(), &Arc::default(), &trial);
         assert!(matches!(tells.try_recv(), Ok(Told::Failed(_))));
     }
 

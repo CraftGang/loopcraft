@@ -16,7 +16,8 @@
 //! - **Overflow.** When the output falls behind (two devices whose clocks drift apart, a stalled
 //!   output), the input writes over the oldest sound, which is skipped (a click): the monitor
 //!   never falls further behind than the ring is long ([`RING_FRAMES`]).
-//! - **Rate.** Frames are passed on as they come: the input must run at the output's rate.
+//! - **Rate.** Frames are passed on as they come: the input must run at the output's rate. An
+//!   output that comes back at another rate plays none of them ([`MonitorRing::set_rate`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -31,12 +32,19 @@ pub struct MonitorRing {
     /// Samples ever written (the input's) and ever read (the output's).
     written: AtomicUsize,
     read: AtomicUsize,
+    /// The rate of the input's frames in Hz (0: not said).
+    rate: AtomicU32,
 }
 
 impl MonitorRing {
     pub fn new(frames: usize) -> Self {
         let slots = frames.max(1).next_power_of_two() * 2;
-        MonitorRing { slots: (0..slots).map(|_| AtomicU32::new(0)).collect(), written: AtomicUsize::new(0), read: AtomicUsize::new(0) }
+        MonitorRing { slots: (0..slots).map(|_| AtomicU32::new(0)).collect(), written: AtomicUsize::new(0), read: AtomicUsize::new(0), rate: AtomicU32::new(0) }
+    }
+
+    /// The input's frames are at `rate` Hz: an output at another rate does not play them.
+    pub fn set_rate(&self, rate: u32) {
+        self.rate.store(rate, Ordering::Relaxed);
     }
 
     fn slot(&self, sample: usize) -> Option<&AtomicU32> {
@@ -114,8 +122,15 @@ impl Monitor {
         self.track = track;
     }
 
-    /// Adds the next block of the input to a track's block. Allocates nothing, waits for nothing.
-    pub fn mix(&mut self, [left, right]: &mut [Vec<f32>; 2]) {
+    /// Adds the next block of the input to a track's block, played at `rate`. Allocates nothing,
+    /// waits for nothing.
+    pub fn mix(&mut self, [left, right]: &mut [Vec<f32>; 2], rate: f32) {
+        let input = self.ring.rate.load(Ordering::Relaxed);
+        if input != 0 && input != rate as u32 {
+            self.ring.clear();
+            self.primed = false;
+            return;
+        }
         if !self.primed {
             if self.ring.len() < (left.len() * 2).min(self.ring.slots.len() / 2) {
                 return;
