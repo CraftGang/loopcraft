@@ -72,8 +72,15 @@ Click the small triangle at a clip's top right corner, or <kbd>Alt</kbd>+right-c
 | Group, Ungroup | With two or more clips selected: they then move, mute and delete as one while **Options ▸ Enable groups** is on |
 | Consolidate selected clips to audio… | Bounces the clip, or the selected clips, in place: see below |
 | Select all of this source | Selects every clip of the same pattern or sound |
-| Select stacked clips | Selects every clip that lies exactly on top of another on its track (same start and length), leaving the lowest of each stack: delete them to clear doubled clips |
+| Select stacked clips | Selects every clip that lies exactly on top of another on its track (same start and length), leaving the lowest of each stack unselected |
 | Select overlapping clips | Selects every clip that overlaps a lower clip on its track, however much, leaving the lowest. Clips that only touch end to start do not overlap |
+
+To remove just the selected layers when clips are grouped, turn off **Options ▸ Enable groups**,
+press <kbd>Delete</kbd> over the Playlist, then turn groups back on. With groups enabled, Delete
+also removes other clips in the same groups.
+
+Automation can get the selected clip indices from the `clips` result of `playlist.selectStacked`
+or `playlist.selectOverlapping`. Both commands skip the hidden originals on frozen tracks.
 
 ### Consolidating clips to audio
 

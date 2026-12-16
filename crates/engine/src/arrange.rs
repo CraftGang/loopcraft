@@ -130,6 +130,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("playlist.loopSelection", "Loop the time selection", "", "", TIME, |s, p| {
         time_range(s, p).and_then(|(start, end)| set_loop(s, &json!({"start": start, "end": end})))
     }),
+    cmd("playlist.selectStacked", "Select stacked clips", "", "", "", |s, _| Ok(select_excess(s, true))),
+    cmd("playlist.selectOverlapping", "Select overlapping clips", "", "", "", |s, _| Ok(select_excess(s, false))),
     cmd("playlist.selectClipsInTime", "Select clips in the time selection", "", "", TIME, select_clips_in_time),
     cmd("playlist.copyClips", "Copy clips", "", "", "clips (indexes)", |s, p| copy_clips(s, p, false)),
     cmd("playlist.cutClips", "Cut clips", "", "", "clips (indexes)", |s, p| copy_clips(s, p, true)),
@@ -416,8 +418,25 @@ fn select_clips_in_time(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = time_range(s, p)?;
     let inside = s.project.clips.iter().enumerate().filter(|(_, c)| c.start < to && c.end() > from).map(|(i, _)| i).collect();
     let clips = crate::workspace::grouped(&s.project, inside, in_sight(p));
+    Ok(select_clips(s, clips))
+}
+
+/// Later clips are drawn above earlier clips on their track. Hidden freeze originals occupy no layer.
+fn select_excess(s: &mut Session, exact: bool) -> Value {
+    let clips = &s.project.clips;
+    let mut selected = Vec::new();
+    for (i, clip) in clips.iter().enumerate().filter(|(_, clip)| !clip.frozen_original()) {
+        let mut lower = clips[..i].iter().filter(|lower| lower.track == clip.track && !lower.frozen_original());
+        if lower.any(|lower| if exact { (lower.start, lower.len) == (clip.start, clip.len) } else { lower.start < clip.end() && clip.start < lower.end() }) {
+            selected.push(i);
+        }
+    }
+    select_clips(s, selected)
+}
+
+fn select_clips(s: &mut Session, clips: Vec<usize>) -> Value {
     s.view.composer.select = Some(clips.clone());
-    Ok(json!({"clips": clips}))
+    json!({"clips": clips})
 }
 
 fn copy_clips(s: &mut Session, p: &Value, cut: bool) -> Result<Value> {
@@ -999,6 +1018,18 @@ mod tests {
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
         s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+    }
+
+    #[test]
+    fn excess_clip_commands_report_the_upper_layers_on_each_track() {
+        let mut s = Session::default();
+        for (track, start) in [(0, 0), (0, 0), (1, 0), (1, 192), (2, 0), (2, 384)] {
+            run(&mut s, "playlist.addClip", json!({"track": track, "start": start, "len": 384}));
+        }
+        for (id, expected) in [("playlist.selectOverlapping", vec![1, 3]), ("playlist.selectStacked", vec![1])] {
+            assert_eq!(run(&mut s, id, json!({}))["clips"], json!(expected));
+            assert_eq!(s.view.composer.select.take(), Some(expected));
+        }
     }
 
     #[test]
