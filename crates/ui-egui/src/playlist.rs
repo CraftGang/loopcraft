@@ -1312,6 +1312,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             ("Delete", "playlist.deleteTime"),
             ("", ""),
             ("Insert silence", "playlist.insertSilence"),
+            ("Insert time", "playlist.insertTime"),
             ("Loop", "playlist.loopSelection"),
             ("Select clips", "playlist.selectClipsInTime"),
             ("Zoom", "playlist.zoomSelection"),
@@ -2035,6 +2036,25 @@ mod tests {
         app.exec("playlist.addClip", json!({"start": 1536}));
         h.step();
         assert!(h.state().session.project.clips.len() == 2 && h.state().playlist.selected.is_empty());
+    }
+
+    #[test]
+    fn the_time_menu_inserts_time_whole_or_cut() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        // A sustained four-bar clip, a fill from bar 3 on and one bar selected there.
+        session.execute("playlist.addClip", &json!({"track": 0, "start": 0, "len": 1536})).unwrap();
+        session.execute("playlist.addClip", &json!({"track": 1, "start": 768, "len": 384})).unwrap();
+        session.execute("playlist.selectTime", &json!({"start": 768, "end": 1152})).unwrap();
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let (grid, ruler, ppt) = (rig.rect("playlist.grid"), rig.rect("playlist.ruler"), rig.app().playlist.px_per_tick);
+        let on_time = pos2(grid.left() + 900.0 * ppt, ruler.center().y);
+        let spans = |rig: &crate::rig::Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start, c.len)).collect::<Vec<_>>();
+        rig.pick(on_time, "playlist.ruler.menu", "insertTime");
+        assert_eq!(spans(&rig), [(0, 0, 1536), (1, 1152, 384)], "the fill a bar later, the sustained clip whole");
+        rig.run("edit.undo", json!({}));
+        rig.pick(on_time, "playlist.ruler.menu", "insertSilence");
+        assert_eq!(spans(&rig), [(0, 0, 768), (1, 1152, 384), (0, 1152, 768)], "the sustained clip in two");
     }
 
     #[test]
