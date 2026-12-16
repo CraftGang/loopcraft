@@ -1136,10 +1136,16 @@ impl Renderer {
         if self.performing() {
             return (0.0, None);
         }
-        match self.loop_range.filter(|_| self.looping && self.mode == PlayMode::Song) {
+        match self.loop_region() {
             Some((start, end)) => (start, Some(end)),
             None => (0.0, self.end_tick()),
         }
+    }
+
+    /// The loop region playback goes round at [`Renderer::wrap`], in ticks: set, looping, in song
+    /// mode and not performing. None where playback goes on to the end of the pattern or song.
+    fn loop_region(&self) -> Option<(f64, f64)> {
+        self.loop_range.filter(|_| self.looping && self.mode == PlayMode::Song && !self.performing())
     }
 
     /// What cuts song playback short next: a jump waiting for its line, or the first marker after
@@ -1946,7 +1952,14 @@ impl Renderer {
         } else {
             (secs * f64::from(loaded)).round() as i64
         };
-        let transport = host_transport(pos, &self.metre(pos), self.block_tempo, tps > 0.0, (secs, samples));
+        let mut transport = host_transport(pos, &self.metre(pos), self.block_tempo, tps > 0.0, (secs, samples));
+        let quarters = |tick: f64| tick / f64::from(PPQ);
+        transport.cycle = self.loop_region().map(|(start, end)| hosted::Cycle {
+            start: quarters(start),
+            end: quarters(end),
+            start_seconds: self.tempos.secs(&self.project, start),
+            end_seconds: self.tempos.secs(&self.project, end),
+        });
         self.transports.push((at, transport));
     }
 
@@ -2752,6 +2765,7 @@ fn host_transport(pos: f64, metre: &Section, tempo: f32, playing: bool, (secs, s
         bar: metre.bar.saturating_add(bars as u32),
         seconds: if secs.is_finite() { secs.max(0.0) } else { 0.0 },
         samples: samples.max(0),
+        cycle: None,
     }
 }
 
