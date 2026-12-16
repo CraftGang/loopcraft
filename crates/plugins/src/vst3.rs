@@ -767,11 +767,19 @@ impl IPlugFrameTrait for Frame {
         ) else {
             return kInvalidArgument;
         };
-        crate::editor::resize_handle(self.window, (rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32);
+        let Some((width, height)) = extent(rect) else { return kInvalidArgument };
+        crate::editor::resize_handle(self.window, width, height);
         // SAFETY: the view the editor named, told the size it now has.
         unsafe { view.onSize(rect) };
         kResultTrue
     }
+}
+
+/// The width and height of a view's rectangle, unless it is empty or out of range: the plugin
+/// fills it in.
+fn extent(rect: &ViewRect) -> Option<(u32, u32)> {
+    let side = |from: i32, to: i32| to.checked_sub(from).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
+    Some((side(rect.left, rect.right)?, side(rect.top, rect.bottom)?))
 }
 
 /// An editor showing: its view, the frame it talks to and the window it is in.
@@ -1135,7 +1143,7 @@ impl Instance {
         if !supported {
             return Err(format!("{} cannot show its editor in a window of ours", self.name));
         }
-        let (width, height) = (((rect.right - rect.left).clamp(16, 8192)) as u32, ((rect.bottom - rect.top).clamp(16, 8192)) as u32);
+        let (width, height) = (rect.right.saturating_sub(rect.left).clamp(16, 8192) as u32, rect.bottom.saturating_sub(rect.top).clamp(16, 8192) as u32);
         let window = crate::editor::Window::open(title, width, height, resizable)?;
         let frame = ComWrapper::new(Frame::new(window.handle()));
         let frame_ptr = frame.as_com_ref::<IPlugFrame>().map_or(ptr::null_mut(), |f| f.as_ptr());
@@ -1198,23 +1206,23 @@ impl Instance {
             }
         }
         // A window the user resized: its editor is told the size, as far as it takes it, and the
-        // window is made the size it took.
+        // window is made the size it took, or the one it still has when it refuses.
         let resized = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|e| e.window.user_size().map(|size| (e.view.clone(), size)));
         if let Some((view, (width, height))) = resized {
             let side = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
             // SAFETY: the editor's view, asked on the main thread to fit the size, then given it.
-            let took = self.call(|| unsafe {
+            let has = self.call(|| unsafe {
                 let mut rect = ViewRect { left: 0, top: 0, right: side(width), bottom: side(height) };
                 view.checkSizeConstraint(&mut rect);
-                view.onSize(&mut rect);
-                rect
+                let has = view.onSize(&mut rect) == kResultOk || view.getSize(&mut rect) == kResultOk;
+                has.then_some(rect)
             });
-            if let Ok(rect) = took {
-                let took = ((rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32);
-                if took != (width, height)
-                    && let Some(editor) = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
-                {
-                    editor.window.resize(took.0, took.1);
+            if let Ok(has) = has
+                && let Some(editor) = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
+            {
+                match has.as_ref().and_then(extent) {
+                    Some((width, height)) => editor.window.resize(width, height),
+                    None => editor.window.revert(),
                 }
             }
         }
@@ -1562,6 +1570,15 @@ pub(crate) fn remember(module: &Arc<Module>) {
 #[cfg(test)]
 mod run_loop_tests {
     use super::*;
+
+    #[test]
+    fn a_size_no_window_can_have_is_not_taken_for_one() {
+        let rect = |left, right| ViewRect { left, top: 0, right, bottom: 100 };
+        assert_eq!(extent(&rect(20, 320)), Some((300, 100)));
+        assert_eq!(extent(&rect(0, 0)), None);
+        assert_eq!(extent(&rect(10, -10)), None);
+        assert_eq!(extent(&rect(i32::MIN, i32::MAX)), None, "out of range, not an overflow");
+    }
 
     /// An editor's handler that does nothing with what it is told.
     struct Quiet;

@@ -238,8 +238,10 @@ mod x11 {
     //!
     //! The thread is also the XEmbed embedder: a window an editor makes in ours (or moves into
     //! it) is told it is embedded (`XEMBED_EMBEDDED_NOTIFY`, which VSTGUI waits for before it
-    //! shows itself) and mapped while its `_XEMBED_INFO` asks for it. A window the user resizes
-    //! is noted ([`Window::user_size`]) for the main thread to tell the editor.
+    //! shows itself) and mapped while its `_XEMBED_INFO` asks for it, for as long as it stays in
+    //! ours. It is told when our window gains and loses the keyboard, is given the focus it asks
+    //! for (`XEMBED_REQUEST_FOCUS`), and is then sent the keys our window gets. A window the user
+    //! resizes is noted ([`Window::user_size`]) for the main thread to tell the editor.
 
     use std::error::Error;
     use std::ffi::{c_int, c_void};
@@ -250,8 +252,8 @@ mod x11 {
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
     use x11rb::protocol::xproto::{
-        AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property,
-        StackMode, WindowClass,
+        AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, KeyPressEvent,
+        NotifyDetail, NotifyMode, PropMode, Property, StackMode, WindowClass,
     };
     use x11rb::rust_connection::RustConnection;
     use x11rb::wrapper::ConnectionExt as _;
@@ -289,7 +291,9 @@ mod x11 {
 
     /// An editor window open: its id, whether its size is fixed, the size the editor in it has,
     /// the size the window has, the size the user resized it to while the editor is yet to be
-    /// told, and when the window was last asked to be the editor's size, and how many times.
+    /// told, and when the window was last asked to be the editor's size, and how many times. Then
+    /// the windows embedded in it, the one of them that has the focus (asked for it last), and
+    /// whether the window has the keyboard.
     struct Open {
         id: u32,
         fixed: bool,
@@ -297,11 +301,14 @@ mod x11 {
         actual: (u32, u32),
         resized: Option<(u32, u32)>,
         asked: Option<(Instant, u32)>,
+        children: Vec<u32>,
+        focused: Option<u32>,
+        active: bool,
     }
 
     impl Open {
         fn new(id: u32, fixed: bool, size: (u32, u32)) -> Open {
-            Open { id, fixed, size, actual: size, resized: None, asked: None }
+            Open { id, fixed, size, actual: size, resized: None, asked: None, children: Vec::new(), focused: None, active: false }
         }
     }
 
@@ -329,31 +336,69 @@ mod x11 {
         }
 
         /// The window `id` is now `size`: whether that is news for its editor (the user resized
-        /// it to a size the editor does not have).
+        /// it to a size the editor does not have). A window manager that refuses a size reports
+        /// the one the window already had: no news, and the window stays asked for.
         fn configured(&mut self, id: u32, size: (u32, u32)) -> bool {
             let Some(open) = self.get(id) else { return false };
+            let changed = open.actual != size;
             open.actual = size;
             if open.actual == open.size {
+                open.resized = None;
                 open.asked = None;
                 return false;
             }
-            if open.fixed {
+            if open.fixed || !changed {
                 return false;
             }
-            open.size = size;
             open.resized = Some(size);
             open.asked = None;
             true
         }
 
-        /// The editor in the window `id` is now `size`, which the window is asked to be.
-        fn sized(&mut self, id: u32, size: (u32, u32), now: Instant) -> bool {
-            let Some(open) = self.get(id) else { return false };
+        /// The editor in the window `id` is now `size`: whether the window is to be asked to be
+        /// that size, and if so whether it is a fixed one. One the user can resize is not asked when it has that size
+        /// already, nor when the user has resized it again since: the editor is told that first.
+        fn sized(&mut self, id: u32, size: (u32, u32), now: Instant) -> Option<bool> {
+            let open = self.get(id)?;
             open.size = size;
-            // The window's report of the editor's own size is no news.
-            open.resized = None;
+            if !open.fixed && (open.resized.is_some() || (open.actual == size && open.asked.is_none())) {
+                return None;
+            }
             open.asked = Some((now, 0));
-            open.fixed
+            Some(open.fixed)
+        }
+
+        /// The window `child` is now in ours, `id`: whether ours has the keyboard.
+        fn embedded(&mut self, id: u32, child: u32) -> bool {
+            let Some(open) = self.get(id) else { return false };
+            if !open.children.contains(&child) {
+                open.children.push(child);
+            }
+            open.active
+        }
+
+        /// The window `child` is no longer in ours, `id`.
+        fn left(&mut self, id: u32, child: u32) {
+            let Some(open) = self.get(id) else { return };
+            open.children.retain(|c| *c != child);
+            open.focused = open.focused.filter(|c| *c != child);
+        }
+
+        /// Whether the window `child` is in one of ours.
+        fn embeds(&self, child: u32) -> bool {
+            self.open.iter().any(|o| o.children.contains(&child))
+        }
+
+        /// The window `id` has the keyboard or no longer has: the windows in it to tell, none
+        /// when that is no news.
+        fn activated(&mut self, id: u32, active: bool) -> Vec<u32> {
+            match self.get(id) {
+                Some(open) if open.active != active => {
+                    open.active = active;
+                    open.children.clone()
+                }
+                _ => Vec::new(),
+            }
         }
 
         /// The windows that are still not the size of their editor, long enough after they were
@@ -373,9 +418,28 @@ mod x11 {
         }
     }
 
-    /// `XEMBED_EMBEDDED_NOTIFY`, the XEmbed message's opcode; `XEMBED_MAPPED`, the flag in
+    /// Whether a focus event of our window says that it, with the windows in it, gained or lost
+    /// the keyboard: not one for a grab (a menu, the window manager's keys), not a move between
+    /// our window and one in it, and not one that only follows the pointer.
+    fn moves_keyboard(mode: NotifyMode, detail: NotifyDetail) -> bool {
+        let grab = mode == NotifyMode::GRAB || mode == NotifyMode::UNGRAB;
+        !grab && [NotifyDetail::ANCESTOR, NotifyDetail::VIRTUAL, NotifyDetail::NONLINEAR, NotifyDetail::NONLINEAR_VIRTUAL].contains(&detail)
+    }
+
+    /// The XEmbed messages' opcodes, the details of `XEMBED_FOCUS_IN` (the focus stays where the
+    /// client had it, or goes to its first or last control), and `XEMBED_MAPPED`, the flag in
     /// `_XEMBED_INFO` that asks to be shown.
     const EMBEDDED_NOTIFY: u32 = 0;
+    const WINDOW_ACTIVATE: u32 = 1;
+    const WINDOW_DEACTIVATE: u32 = 2;
+    const REQUEST_FOCUS: u32 = 3;
+    const FOCUS_IN: u32 = 4;
+    const FOCUS_OUT: u32 = 5;
+    const FOCUS_NEXT: u32 = 6;
+    const FOCUS_PREV: u32 = 7;
+    const FOCUS_CURRENT: u32 = 0;
+    const FOCUS_FIRST: u32 = 1;
+    const FOCUS_LAST: u32 = 2;
     const XEMBED_MAPPED: u32 = 1;
 
     static WINDOWS: Mutex<Windows> = Mutex::new(Windows { open: Vec::new(), closed: Vec::new() });
@@ -411,35 +475,81 @@ mod x11 {
         Ok(Display { conn, root, black, protocols, delete, name, utf8, xembed, xembed_info })
     }
 
+    /// Sends the embedded window `child` an XEmbed message.
+    fn tell(display: &Display, child: u32, time: u32, opcode: u32, detail: u32, data: u32) {
+        let message = ClientMessageEvent::new(32, child, display.xembed, [time, opcode, detail, data, 0]);
+        let _ = display.conn.send_event(false, child, EventMask::NO_EVENT, message);
+    }
+
     /// The editor made the window `child` in ours, `parent`, or moved it there: it is told it is
     /// embedded, its `_XEMBED_INFO` is watched, and it is shown if that asks for it.
     fn embed(display: &Display, parent: u32, child: u32) {
-        let conn = &display.conn;
-        let _ = conn.change_window_attributes(child, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE));
-        // Time, opcode, detail, the embedder, the protocol version.
-        let notify = ClientMessageEvent::new(32, child, display.xembed, [x11rb::CURRENT_TIME, EMBEDDED_NOTIFY, 0, parent, 0]);
-        let _ = conn.send_event(false, child, EventMask::NO_EVENT, notify);
+        let active = windows().embedded(parent, child);
+        let _ = display.conn.change_window_attributes(child, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE));
+        tell(display, child, x11rb::CURRENT_TIME, EMBEDDED_NOTIFY, 0, parent);
+        if active {
+            tell(display, child, x11rb::CURRENT_TIME, WINDOW_ACTIVATE, 0, 0);
+        }
         map_as_asked(display, child);
+    }
+
+    /// The flags in the embedded window `child`'s `_XEMBED_INFO`, if it has one.
+    fn xembed_flags(display: &Display, child: u32) -> Option<u32> {
+        let reply = display.conn.get_property(false, child, display.xembed_info, display.xembed_info, 0, 2).ok()?.reply().ok()?;
+        reply.value32()?.nth(1)
     }
 
     /// Shows or hides the embedded window `child` as its `_XEMBED_INFO` asks; a window without
     /// one shows itself, and is left alone.
     fn map_as_asked(display: &Display, child: u32) {
-        let conn = &display.conn;
-        let flags = conn
-            .get_property(false, child, display.xembed_info, display.xembed_info, 0, 2)
-            .ok()
-            .and_then(|cookie| cookie.reply().ok())
-            .and_then(|reply| reply.value32().and_then(|mut v| v.nth(1)));
-        match flags {
+        match xembed_flags(display, child) {
             Some(flags) if flags & XEMBED_MAPPED != 0 => {
-                let _ = conn.map_window(child);
+                let _ = display.conn.map_window(child);
             }
             Some(_) => {
-                let _ = conn.unmap_window(child);
+                let _ = display.conn.unmap_window(child);
             }
             None => {}
         }
+    }
+
+    /// An XEmbed message (its time and opcode) from a window embedded in ours, `id`. One that
+    /// asks for the focus is given it. One whose Tab went past its last or first control gets
+    /// the focus back at the other end: there is nothing else in our window to go to.
+    fn asked(display: &Display, id: u32, time: u32, opcode: u32) {
+        match opcode {
+            REQUEST_FOCUS => {
+                // The message does not say who sent it: the last window made that speaks XEmbed.
+                let children = windows().get(id).map(|o| o.children.clone()).unwrap_or_default();
+                let Some(child) = children.into_iter().rev().find(|c| xembed_flags(display, *c).is_some()) else { return };
+                let before = windows().get(id).and_then(|o| o.focused.replace(child));
+                if let Some(before) = before.filter(|b| *b != child) {
+                    tell(display, before, time, FOCUS_OUT, 0, 0);
+                }
+                tell(display, child, time, FOCUS_IN, FOCUS_CURRENT, 0);
+            }
+            FOCUS_NEXT | FOCUS_PREV => {
+                if let Some(child) = focused(id) {
+                    tell(display, child, time, FOCUS_IN, if opcode == FOCUS_NEXT { FOCUS_FIRST } else { FOCUS_LAST }, 0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Our window `id` has the keyboard, or no longer has: the windows in it are told. Whether
+    /// there was one to tell.
+    fn activate(display: &Display, id: u32, active: bool) -> bool {
+        let told = windows().activated(id, active);
+        for child in &told {
+            tell(display, *child, x11rb::CURRENT_TIME, if active { WINDOW_ACTIVATE } else { WINDOW_DEACTIVATE }, 0, 0);
+        }
+        !told.is_empty()
+    }
+
+    /// The window embedded in ours, `id`, that has the focus.
+    fn focused(id: u32) -> Option<u32> {
+        windows().get(id).and_then(|o| o.focused)
     }
 
     /// The thread that reads the display (see the module's docs).
@@ -460,6 +570,24 @@ mod x11 {
                         windows().closed.push(event.window);
                         closed = true;
                     }
+                    Ok(Some(Event::ClientMessage(event))) if event.type_ == display.xembed && event.format == 32 => {
+                        let [time, opcode, ..] = event.data.as_data32();
+                        asked(display, event.window, time, opcode);
+                        sent = true;
+                    }
+                    Ok(Some(Event::FocusIn(event))) if moves_keyboard(event.mode, event.detail) => {
+                        sent |= activate(display, event.event, true);
+                    }
+                    Ok(Some(Event::FocusOut(event))) if moves_keyboard(event.mode, event.detail) => {
+                        sent |= activate(display, event.event, false);
+                    }
+                    // Our window has the keyboard, not the one in it that has the focus.
+                    Ok(Some(Event::KeyPress(event) | Event::KeyRelease(event))) => {
+                        if let Some(child) = focused(event.event) {
+                            let _ = display.conn.send_event(false, child, EventMask::NO_EVENT, KeyPressEvent { event: child, ..event });
+                            sent = true;
+                        }
+                    }
                     Ok(Some(Event::CreateNotify(event))) if windows().ours(event.parent) => {
                         embed(display, event.parent, event.window);
                         sent = true;
@@ -468,10 +596,21 @@ mod x11 {
                         embed(display, event.parent, event.window);
                         sent = true;
                     }
+                    // Out of ours: what it does with its `_XEMBED_INFO` is no longer our business.
+                    Ok(Some(Event::ReparentNotify(event))) if event.event != event.window => {
+                        windows().left(event.event, event.window);
+                        if !windows().ours(event.parent) {
+                            let _ = display.conn.change_window_attributes(event.window, &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT));
+                            sent = true;
+                        }
+                    }
+                    Ok(Some(Event::DestroyNotify(event))) => windows().left(event.event, event.window),
                     Ok(Some(Event::ConfigureNotify(event))) if event.event == event.window => {
                         resized |= windows().configured(event.window, (u32::from(event.width), u32::from(event.height)));
                     }
-                    Ok(Some(Event::PropertyNotify(event))) if event.atom == display.xembed_info && event.state == Property::NEW_VALUE => {
+                    Ok(Some(Event::PropertyNotify(event)))
+                        if event.atom == display.xembed_info && event.state == Property::NEW_VALUE && windows().embeds(event.window) =>
+                    {
                         map_as_asked(display, event.window);
                         sent = true;
                     }
@@ -582,8 +721,11 @@ mod x11 {
             let made = || -> Result<u32, Box<dyn Error>> {
                 let conn = &display.conn;
                 let id = conn.generate_id()?;
-                // Its own size and the windows editors make in it (or move into it) are reported.
-                let aux = CreateWindowAux::new().background_pixel(display.black).event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_NOTIFY);
+                // Its own size, the windows editors make in it (or move into it), and the keyboard
+                // are reported.
+                let events =
+                    EventMask::STRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_NOTIFY | EventMask::FOCUS_CHANGE | EventMask::KEY_PRESS | EventMask::KEY_RELEASE;
+                let aux = CreateWindowAux::new().background_pixel(display.black).event_mask(events);
                 conn.create_window(
                     x11rb::COPY_DEPTH_FROM_PARENT,
                     id,
@@ -643,8 +785,13 @@ mod x11 {
             windows().closed.contains(&self.id)
         }
 
-        /// Nothing to put back: only a CLAP editor refuses a size, and those are not embedded here.
-        pub fn revert(&mut self) {}
+        /// Puts the window back to the size the editor in it has.
+        pub fn revert(&mut self) {
+            let size = windows().get(self.id).map(|o| o.size);
+            if let Some((width, height)) = size {
+                self.resize(width, height);
+            }
+        }
 
         /// The size the user resized it to since last asked, for the editor in it.
         pub fn user_size(&self) -> Option<(u32, u32)> {
@@ -670,7 +817,8 @@ mod x11 {
         let Some(display) = DISPLAY.get().and_then(Option::as_ref) else { return };
         let Ok(id) = u32::try_from(handle as usize) else { return };
         let size = (u32::from(side(width)), u32::from(side(height)));
-        let fixed = windows().sized(id, size, Instant::now());
+        let asked = windows().sized(id, size, Instant::now());
+        let Some(fixed) = asked else { return };
         if fixed {
             let _ = fix_size(display, id, width, height);
         }
@@ -765,7 +913,8 @@ mod x11 {
             let start = Instant::now();
             // The user drags it wider; the editor keeps its shape, and the window is asked to fit.
             assert!(windows.configured(1, (450, 200)));
-            assert!(!windows.sized(1, (300, 200), start));
+            assert_eq!(windows.get(1).and_then(|o| o.resized.take()), Some((450, 200)));
+            assert_eq!(windows.sized(1, (300, 200), start), Some(false));
             assert!(windows.ask_again(start).is_empty(), "the window manager is given time");
             // It let that go (the drag went on): asked again, and again, a few times at most.
             assert_eq!(windows.ask_again(start + ASK_AGAIN), vec![(1, (300, 200))]);
@@ -774,6 +923,8 @@ mod x11 {
             let mut asks = 1;
             loop {
                 at += ASK_AGAIN;
+                // A window manager that refuses says so with the size the window already has.
+                assert!(!windows.configured(1, (450, 200)), "a refusal is not the user's resize");
                 if windows.ask_again(at).is_empty() {
                     break;
                 }
@@ -781,9 +932,47 @@ mod x11 {
             }
             assert_eq!(asks, ASKS, "a window manager that never gives in is not asked for ever");
             // Once it fits, it is left alone.
-            assert!(!windows.sized(1, (300, 200), at));
+            assert_eq!(windows.sized(1, (300, 200), at), Some(false));
             assert!(!windows.configured(1, (300, 200)), "its own size is no news");
             assert!(windows.ask_again(at + ASK_AGAIN * 4).is_empty());
+        }
+
+        #[test]
+        fn a_size_the_user_dragged_to_since_is_told_before_the_window_is_asked_anything() {
+            let mut windows = Windows { open: vec![Open::new(1, false, (300, 200))], closed: Vec::new() };
+            let now = Instant::now();
+            assert!(windows.configured(1, (400, 200)));
+            assert_eq!(windows.get(1).and_then(|o| o.resized.take()), Some((400, 200)));
+            // The drag goes on while the editor takes the first size.
+            assert!(windows.configured(1, (500, 200)));
+            assert_eq!(windows.sized(1, (400, 200), now), None, "the window is not pulled back under the drag");
+            assert_eq!(windows.get(1).and_then(|o| o.resized.take()), Some((500, 200)));
+            assert_eq!(windows.sized(1, (500, 200), now), None, "it has that size");
+        }
+
+        #[test]
+        fn a_window_that_left_is_neither_told_nor_followed() {
+            let mut windows = Windows { open: vec![Open::new(1, false, (300, 200))], closed: Vec::new() };
+            assert!(!windows.embedded(1, 10));
+            assert_eq!(windows.activated(1, true), vec![10]);
+            assert!(windows.activated(1, true).is_empty(), "told once");
+            assert!(windows.embedded(1, 11), "one embedded later is told the window is active");
+            if let Some(open) = windows.get(1) {
+                open.focused = Some(10);
+            }
+            windows.left(1, 10);
+            assert!(!windows.embeds(10) && windows.embeds(11));
+            assert_eq!(windows.get(1).and_then(|o| o.focused), None);
+            assert_eq!(windows.activated(1, false), vec![11]);
+        }
+
+        #[test]
+        fn the_keyboard_going_to_the_editor_in_a_window_does_not_leave_the_window() {
+            assert!(moves_keyboard(NotifyMode::NORMAL, NotifyDetail::NONLINEAR));
+            assert!(moves_keyboard(NotifyMode::NORMAL, NotifyDetail::NONLINEAR_VIRTUAL), "from the editor to another window");
+            assert!(!moves_keyboard(NotifyMode::NORMAL, NotifyDetail::INFERIOR));
+            assert!(!moves_keyboard(NotifyMode::GRAB, NotifyDetail::NONLINEAR));
+            assert!(!moves_keyboard(NotifyMode::NORMAL, NotifyDetail::POINTER));
         }
 
         #[test]
