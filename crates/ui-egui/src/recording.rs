@@ -14,7 +14,7 @@ use std::sync::Arc;
 use loopcraft_audio::MonitorRing;
 use loopcraft_dsp::AudioBuffer;
 use loopcraft_engine::prefs;
-use loopcraft_engine::recording::{Take, longest_take_secs};
+use loopcraft_engine::recording::Take;
 use serde_json::{Value, json};
 
 use crate::LoopcraftApp;
@@ -70,6 +70,9 @@ pub(crate) struct State {
     pub seen: Option<(bool, u64, bool, u64)>,
     /// The take in progress: when it began, and the loop the song was in.
     pub started: f64,
+    /// How long it may be (seconds), as its file was told when it began: an output that comes back
+    /// at another rate does not change it.
+    pub longest: f64,
     pub lap: Option<(u32, u32)>,
     /// The measurement in progress listens until then, then looks for its sweep in what was heard
     /// on a thread of its own (a cross-correlation of a second of sound is a hitch where it is
@@ -132,13 +135,11 @@ impl LoopcraftApp {
             self.rec.input = info;
         }
         self.end_measurement();
-        // (The renderer is asked for its rate only while a take runs.)
-        let longest = self.take.map(|_| longest_take_secs(self.session.with_renderer(|r| r.sample_rate())));
-        if let Some(longest) = longest.filter(|longest| self.now - self.rec.started >= *longest) {
+        if self.take.is_some() && self.now - self.rec.started >= self.rec.longest {
             self.end_take();
             if self.status.is_empty() {
-                self.status =
-                    format!("The take reached {} minutes, the longest LoopCraft records: it was kept, and recording stopped", (longest / 60.0) as u64);
+                let minutes = (self.rec.longest / 60.0) as u64;
+                self.status = format!("The take reached {minutes} minutes, the longest LoopCraft records: it was kept, and recording stopped");
             }
         }
         let key = (self.session.monitor_input, prefs::revision(), self.session.view.settings.is_some(), self.settings.outputs);
@@ -181,6 +182,7 @@ impl LoopcraftApp {
     /// Starts capturing a take into a new file of the recordings folder (see `AudioRecorder`).
     pub(crate) fn start_capture(&mut self) -> Result<(), String> {
         let file = self.session.take_file().map_err(|e| e.to_string())?;
+        self.rec.longest = file.longest();
         self.recorder.as_mut().ok_or("this version of LoopCraft has no audio input")?.start(file)
     }
 
@@ -246,6 +248,7 @@ mod tests {
     use std::rc::Rc;
 
     use loopcraft_engine::Session;
+    use loopcraft_engine::recording::longest_take_secs;
 
     use super::*;
     use crate::rig::{Rig, sandbox};
@@ -650,6 +653,23 @@ mod tests {
         assert!(rig.app().take.is_some() && unfinished.exists());
         rig.run("transport.cancelRecording", json!({}));
         assert!(rig.app().take.is_none() && !unfinished.exists() && rig.app().session.project.clips.len() == clips);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_output_back_at_a_higher_rate_does_not_end_a_long_take() {
+        let (mut rig, input, dir) = rig("raised");
+        const HIGH: u32 = 192000;
+        input.0.borrow_mut().heard = click(RATE, 48000, 30000, 0, 1);
+        rig.run("tools.recordAudio", json!({}));
+        rig.frames(2);
+        // Longer by now than a take begun at the new rate could be.
+        rig.h.state_mut().rec.started -= longest_take_secs(HIGH as f32) + 60.0;
+        rig.app().session.with_renderer(|r| r.set_sample_rate(HIGH as f32));
+        rig.frames(2);
+        assert!(rig.app().take.is_some(), "{}", rig.app().status);
+        rig.run("transport.stop", json!({}));
+        assert_eq!((rig.app().session.project.clips.len(), landed(&rig).1), (1, HIGH), "{}", rig.app().status);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

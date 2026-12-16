@@ -16,6 +16,8 @@
 //! - **Overflow.** When the output falls behind (two devices whose clocks drift apart, a stalled
 //!   output), the input writes over the oldest sound, which is skipped (a click): the monitor
 //!   never falls further behind than the ring is long ([`RING_FRAMES`]).
+//! - **Outage.** What the input handed over while there was no output is let go when one opens
+//!   again ([`Monitor::restart`]), or all that came after would be late by it.
 //! - **Rate.** Frames are passed on as they come: the input must run at the output's rate. An
 //!   output that comes back at another rate plays none of them ([`MonitorRing::set_rate`]).
 
@@ -116,10 +118,15 @@ impl Monitor {
     /// Switches monitoring on (into `track`) or off. What waited from before is not played.
     pub fn set(&mut self, track: Option<usize>) {
         if track.is_some() != self.track.is_some() {
-            self.ring.clear();
-            self.primed = false;
+            self.restart();
         }
         self.track = track;
+    }
+
+    /// Lets go of what waits in the ring: playing begins with what comes from now on.
+    pub fn restart(&mut self) {
+        self.ring.clear();
+        self.primed = false;
     }
 
     /// Adds the next block of the input to a track's block, played at `rate`. Allocates nothing,
@@ -127,8 +134,7 @@ impl Monitor {
     pub fn mix(&mut self, [left, right]: &mut [Vec<f32>; 2], rate: f32) {
         let input = self.ring.rate.load(Ordering::Relaxed);
         if input != 0 && input != rate as u32 {
-            self.ring.clear();
-            self.primed = false;
+            self.restart();
             return;
         }
         if !self.primed {

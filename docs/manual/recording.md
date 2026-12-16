@@ -162,7 +162,8 @@ A take is written to disk as it is recorded (`Unfinished take 1.wav` in the reco
 a long one costs no memory while it runs. When you stop it becomes a file of its own and the
 unfinished one goes; a cancelled take leaves nothing behind. A take is as long as LoopCraft reads
 back of a file at the output's rate, some 93 minutes at 48 kHz: there it stops, the hint bar says
-so and the take is kept. If the disk fills while a take is recorded, what came before is kept and
+so and the take is kept. If the output comes back from an outage at a higher rate, a take that would
+be too long at it is kept at half that rate (or half again). If the disk fills while a take is recorded, what came before is kept and
 the hint bar says why. If there is no room to keep it as its own file, the unfinished one stays
 where it is and the hint bar says where.
 

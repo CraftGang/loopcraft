@@ -495,6 +495,8 @@ impl Renderer {
             self.handoffs.clear();
             // What the Envelope Controllers heard of those notes ends with them.
             self.gates.clear();
+            // An output opened: the live input goes on from now, not from when the last one went.
+            self.monitor.restart();
         }
         // Where each Envelope Controller stands, read before the chains change under it.
         let (moved, envelopes) = &mut staged.envelopes;

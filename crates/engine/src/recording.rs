@@ -23,7 +23,9 @@
 //!
 //! Rate. A take from an input at another rate than the output is resampled to the output's when
 //! it is kept (`loopcraft_dsp::resample`: a windowed sinc), so every file of a project plays
-//! without being interpolated on the way.
+//! without being interpolated on the way. An output that came back at a higher rate during a long
+//! take may ask for more frames than a file is read back with: the take is kept at half that rate,
+//! or half again ([`kept_rate`]).
 //!
 //! Outages. While the output is gone the song stands still and the input runs on: what it captured
 //! meanwhile is left out as the take is read back ([`TakeFile::leave_out`]), so what follows is
@@ -117,6 +119,17 @@ pub struct Take {
 /// whole is once it has been brought to that rate.
 pub fn longest_take_secs(rate: f32) -> f64 {
     loopcraft_audiofile::MAX_FRAMES as f64 / f64::from(rate.max(1.0))
+}
+
+/// The rate `frames` at `from` Hz are kept at when `wanted` is asked for (0: their own): halved
+/// until LoopCraft reads the file back ([`loopcraft_audiofile::MAX_FRAMES`]).
+fn kept_rate(frames: usize, from: u32, wanted: u32) -> u32 {
+    let mut rate = if wanted == 0 { from } else { wanted };
+    let at = |rate: u32| (frames as u64).saturating_mul(u64::from(rate)) / u64::from(from.max(1));
+    while rate > 1 && at(rate) > loopcraft_audiofile::MAX_FRAMES as u64 {
+        rate /= 2;
+    }
+    rate
 }
 
 /// A take on its way to disk as it is captured: a WAV file of 32-bit float frames, every channel
@@ -220,6 +233,11 @@ impl TakeFile {
     /// back without them, so what comes after is where it was played. Told in order.
     pub fn leave_out(&mut self, frames: std::ops::Range<u64>) {
         self.left_out.push(frames);
+    }
+
+    /// The longest the take is kept, in seconds.
+    pub fn longest(&self) -> f64 {
+        self.longest
     }
 
     /// Why the take is shorter than it was played, if it is.
@@ -502,7 +520,8 @@ impl Session {
                 audio.channels.iter().map(|channel| channel.get(pass.frames.clone()).unwrap_or_default().to_vec()).collect()
             };
             let piece = AudioBuffer { sample_rate: audio.sample_rate, channels: piece };
-            let kept = if take.rate == 0 || take.rate == piece.sample_rate { piece } else { loopcraft_dsp::resample(&piece, take.rate) };
+            let rate = kept_rate(piece.frames(), piece.sample_rate, take.rate);
+            let kept = if rate == piece.sample_rate { piece } else { loopcraft_dsp::resample(&piece, rate) };
             let path = self.keep_wav(&kept, |n| name.as_ref().map_or_else(|| format!("Take {n}.wav"), |name| format!("{name} take {n}.wav")))?;
             // Saves decoding it again, and replaces audio the bank may still hold under a reused name.
             self.add_sample(&path, kept);
@@ -619,6 +638,20 @@ mod tests {
         nowhere.write(&[0.5; 10]);
         assert!(nowhere.frames() == 0 && nowhere.trouble().is_some() && nowhere.read().unwrap().frames() == 0);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_take_is_never_kept_longer_than_a_file_is_read_back() {
+        let minutes = |minutes: usize, rate: u32| minutes * 60 * rate as usize;
+        assert_eq!(kept_rate(minutes(1, 44100), 44100, 96000), 96000, "what fits is kept at the output's rate");
+        assert_eq!(kept_rate(minutes(1, 44100), 44100, 0), 44100);
+        // The output went from 48 kHz to a higher rate during the take, its input at any rate.
+        for (from, wanted) in [(48000, 96000), (44100, 96000), (96000, 96000), (48000, 192000), (192000, 192000)] {
+            let frames = (longest_take_secs(48000.0) * f64::from(from)) as usize;
+            let rate = kept_rate(frames, from, wanted);
+            let kept = frames as u64 * u64::from(rate) / u64::from(from);
+            assert!(rate >= 48000 && kept <= loopcraft_audiofile::MAX_FRAMES as u64, "{from} Hz for {wanted}: {rate}");
+        }
     }
 
     #[test]

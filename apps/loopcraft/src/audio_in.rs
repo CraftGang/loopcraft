@@ -133,7 +133,7 @@ where
                 if shared.taking.load(Ordering::Relaxed) {
                     // The receiver is gone once the input has closed: nothing left to do with the block.
                     let _ = tx.send(Msg::Data(data.iter().map(|s| f32::from_sample(*s)).collect()));
-                    shared.clock.capture(data.len() / channels);
+                    shared.clock.capture(shared.clock.now(), data.len() / channels, rate);
                 }
             },
             |e| log::error!("audio input: {e}"),
