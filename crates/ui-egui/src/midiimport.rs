@@ -335,9 +335,9 @@ mod tests {
         // through the preview tone, changing nothing; opening it stops that and offers the import.
         std::fs::write(dir.join("keys.sf2"), b"RIFF").unwrap();
         std::fs::write(dir.join("broken.wav"), b"broken").unwrap();
-        let mut held = Session::default();
-        held.execute("note.add", &json!({"channel": 0, "start": 0, "key": 69, "len": 384})).unwrap();
-        held.execute("file.exportMidi", &json!({"what": "pattern", "path": dir.join("held.mid")})).unwrap();
+        // SMPTE at 25 frames/s and 40 ticks/frame, with A4 held for 2,000 ticks.
+        let held = "A long filename that would push a playback warning out of the Browser hint bar.mid";
+        std::fs::write(dir.join(held), b"MThd\0\0\0\x06\0\0\0\x01\xe7\x28MTrk\0\0\0\x0d\0\x90\x45\x64\x8f\x50\x80\x45\0\0\xff\x2f\0").unwrap();
         let folder = dir.to_string_lossy().into_owned();
         let before = (rig.app().session.project.channels.len(), rig.app().session.project.patterns.len(), rig.app().session.can_undo());
         rig.run("browser.addFolder", json!({"path": folder}));
@@ -346,8 +346,19 @@ mod tests {
         let row =
             |rig: &Rig, tail: &str| rig.app().last_widgets.iter().find(|(id, _)| id.ends_with(tail)).unwrap_or_else(|| panic!("no row '…{tail}'")).0.clone();
         rig.click(&row(&rig, &format!("browser.dir.{folder}")));
-        rig.click(&row(&rig, "held.mid"));
-        assert!(rig.app().hint_shown.contains("Partial preview (holds capped at 1 s)"), "{}", rig.app().hint_shown);
+        rig.click(&row(&rig, held));
+        let notice = "Partial preview (holds capped at 1 s)";
+        assert!(rig.app().hint_shown.starts_with(notice));
+        let visible = rig.h.output().shapes.iter().find_map(|shape| {
+            let egui::Shape::Text(text) = &shape.shape else { return None };
+            if text.pos.y >= t::TOOLBAR_H || !text.galley.text().contains("SMPTE time division") {
+                return None;
+            }
+            let row = &text.galley.rows[0];
+            let right = shape.clip_rect.right() - text.pos.x - row.pos.x;
+            Some(row.glyphs.iter().take_while(|g| g.max_x() <= right).map(|g| g.chr).collect::<String>())
+        });
+        assert!(visible.as_ref().is_some_and(|hint| hint.starts_with(notice) && hint.contains("SMPTE")), "{visible:?}");
         rig.click(&row(&rig, "tune.mid"));
         assert_eq!(rig.app().hint_shown, "tune.mid · 2 tracks · 4 notes · 0:02 · 130 BPM · 4/4");
         let session = &rig.app().session;

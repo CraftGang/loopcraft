@@ -360,17 +360,17 @@ fn stem(path: &str) -> String {
 
 /// The file at `path`, its ticks counted as the project's.
 fn load(path: &str) -> Result<midi::Smf> {
-    let mut smf = read_midi(path)?;
+    let mut smf = read_midi(path, midi::read)?;
     smf.rescale(PPQ as u16);
     Ok(smf)
 }
 
-fn read_midi(path: &str) -> Result<midi::Smf> {
+fn read_midi(path: &str, decode: fn(&[u8]) -> std::result::Result<midi::Smf, midi::Error>) -> Result<midi::Smf> {
     let failed = |e: &dyn std::fmt::Display| Error::Io(format!("{path}: {e}"));
     if std::fs::metadata(path).map_err(|e| failed(&e))?.len() > MAX_FILE {
         return Err(failed(&format!("a MIDI file of more than {} MB is not read", MAX_FILE >> 20)));
     }
-    midi::read(&crate::read_file(path).map_err(|e| failed(&e))?).map_err(|e| failed(&e))
+    decode(&crate::read_file(path).map_err(|e| failed(&e))?).map_err(|e| failed(&e))
 }
 
 /// When a tick of the file plays, in seconds from its start, by its tempo map.
@@ -408,12 +408,17 @@ const PREVIEW_RELEASE: f64 = 0.05;
 /// The notes of the MIDI file at `path` played at its timing by a plain, soft tone (no channel,
 /// no instrument, nothing in the project), and what the file holds as `file.midiInfo` says it.
 pub(crate) fn preview(path: &str) -> Result<(loopcraft_dsp::AudioBuffer, Value)> {
-    let mut smf = read_midi(path)?;
+    // The import reader normalizes through 960 PPQ. Audition the original event ticks.
+    let mut smf = read_midi(path, midi::read_legacy)?;
     let (audio, limits) = render_preview(&smf);
     smf.rescale(PPQ as u16);
     let mut result = info(&smf, path);
     if !limits.is_empty() {
-        result["summary"] = json!(format!("{} · Partial preview ({})", result["summary"].as_str().unwrap_or_default(), limits.join(", ")));
+        let notice = format!("Partial preview ({})", limits.join(", "));
+        result["summary"] = json!(format!("{notice} · {}", result["summary"].as_str().unwrap_or_default()));
+        if let Some(warnings) = result["warnings"].as_array_mut() {
+            warnings.insert(0, json!(notice));
+        }
     }
     Ok((audio, result))
 }

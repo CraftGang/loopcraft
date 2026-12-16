@@ -1373,19 +1373,21 @@ fn a_previewed_file_plays_its_notes_at_its_timing_and_changes_nothing() {
 #[test]
 fn preview_keeps_sub_project_tick_notes_and_tempo_changes() {
     let dir = folder("preview-ppq");
-    let mut smf = Smf {
-        ppq: 960,
-        tempos: vec![Tempo { tick: 2, bpm: 60.0 }],
-        tracks: vec![Track { notes: vec![note(0, 120, 69, 100, 0)], ..Track::default() }],
-        ..Smf::default()
-    };
-    let (first, _) = preview(&saved(&dir, "first.mid", &smf)).unwrap();
-    smf.tracks[0].notes.push(note(4, 120, 81, 100, 0));
-    let (both, _) = preview(&saved(&dir, "both.mid", &smf)).unwrap();
-    // Two ticks at 120 BPM and two at 60. The second tone starts with a zero sample.
-    let onset = (3.0 / 960.0 * f64::from(PREVIEW_RATE)) as usize;
-    assert_eq!(&first.channels[0][..=onset], &both.channels[0][..=onset]);
-    assert_ne!(first.channels[0][onset + 1], both.channels[0][onset + 1]);
+    for (ppq, change, second) in [(960, 2, 4), (3840, 1, 1)] {
+        let mut smf = Smf {
+            ppq,
+            tempos: vec![Tempo { tick: change, bpm: 60.0 }],
+            tracks: vec![Track { notes: vec![note(0, 120, 69, 100, 0)], ..Track::default() }],
+            ..Smf::default()
+        };
+        let (first, _) = preview(&saved(&dir, "first.mid", &smf)).unwrap();
+        smf.tracks[0].notes.push(note(second, 120, 81, 100, 0));
+        let (both, _) = preview(&saved(&dir, "both.mid", &smf)).unwrap();
+        // 120 BPM up to the change, then 60. The second tone starts with a zero sample.
+        let onset = ((0.5 * f64::from(change) + f64::from(second - change)) / f64::from(ppq) * f64::from(PREVIEW_RATE)) as usize;
+        assert_eq!(&first.channels[0][..=onset], &both.channels[0][..=onset]);
+        assert_ne!(first.channels[0][onset + 1], both.channels[0][onset + 1]);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
