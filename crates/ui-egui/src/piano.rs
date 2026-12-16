@@ -162,6 +162,8 @@ struct EdgePress {
 enum Pick {
     /// A command to run on the notes the tools act on.
     Run(&'static str, Value),
+    /// A command acting on the ruler selection, independently of the picked notes.
+    Time(&'static str, Value),
     /// A tool of [`pianotools::TOOLS`] whose dialog to open.
     Dialog(&'static str),
     Props,
@@ -542,6 +544,17 @@ fn dialog_item(item: &mut impl FnMut(&mut Ui, &str, &str) -> bool, ui: &mut Ui, 
 fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
     let mut pick = None;
     let can_export = app.picker.is_some();
+    let has_range = app.session.view.piano.range.is_some();
+    for (id, label, command, params) in [
+        ("insertSpace", "Insert space", "pianoRoll.insertSpace", json!({})),
+        ("sliceAndInsertSpace", "Slice and insert space", "pianoRoll.insertSpace", json!({"slice": true})),
+        ("deleteSpace", "Delete space", "pianoRoll.deleteSpace", json!({})),
+    ] {
+        if widgets::menu_item(app, ui, "piano.menu", id, label, has_range) {
+            pick = Some(Pick::Time(command, params));
+        }
+    }
+    ui.separator();
     let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.menu", id, label, true);
     if can_export {
         if item(ui, "exportMidi", "Export score as MIDI…") {
@@ -1669,6 +1682,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     match pick {
         Some(Pick::Run(command, params)) => drop(app.note_tool(command, params)),
+        Some(Pick::Time(command, params)) => drop(app.exec(command, params)),
         // A dialog opens on the grid in use and on the level the lane shows, where its tool has those.
         Some(Pick::Dialog(id)) => pianotools::open(app, id, &json!({"grid": tool_grid, "len": tool_grid, "field": name})),
         Some(Pick::ExportMidi) => crate::export::piano_score(app),
@@ -1921,6 +1935,34 @@ mod tests {
         h.state_mut().exec("note.add", json!({"start": 960, "key": 72}));
         h.run_steps(1);
         assert!(notes(&h).len() == 3 && h.state().piano.selected.is_empty());
+    }
+
+    #[test]
+    fn tools_insert_and_remove_the_beat_selected_on_the_ruler() {
+        let mut h = harness();
+        for (start, len, key) in [(0, 192, 60), (192, 24, 64)] {
+            h.state_mut().exec("note.add", json!({"start": start, "len": len, "key": key}));
+        }
+        let before = notes(&h);
+        let ruler = rect_of(&h, "piano.ruler");
+        let at = |tick| pos2(ruler.left() + tick, ruler.center().y);
+        drag(&mut h, at(96.0), at(192.0));
+        assert_eq!(h.state().session.view.piano.range, Some((96, 192)));
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.sliceAndInsertSpace");
+        let inserted = notes(&h);
+        assert_eq!(inserted, [(0, 96, 60), (288, 24, 64), (192, 96, 60)]);
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.deleteSpace");
+        assert_eq!(notes(&h), [(0, 96, 60), (192, 24, 64), (96, 96, 60)]);
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), inserted);
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), before);
+        drag(&mut h, at(96.0), at(192.0));
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.insertSpace");
+        assert_eq!(notes(&h), [(0, 192, 60), (288, 24, 64)]);
     }
 
     #[test]

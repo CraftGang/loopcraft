@@ -1275,8 +1275,13 @@ mod tests {
             p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             p
         };
-        // The stamp is the one that takes no notes: it only adds.
-        for c in COMMANDS.iter().filter(|c| c.id != "note.stamp") {
+        for id in ["pianoRoll.insertSpace", "pianoRoll.deleteSpace"] {
+            let mut empty = Session::default();
+            run(&mut empty, id, json!({"start": 96, "end": 192}));
+            assert!(notes(&empty).is_empty(), "{id}");
+        }
+        // Note tools work on indexes, except the stamp, which only adds.
+        for c in COMMANDS.iter().filter(|c| c.id.starts_with("note.") && c.id != "note.stamp") {
             let mut empty = Session::default();
             run(&mut empty, c.id, params(json!({})));
             assert!(notes(&empty).is_empty(), "{}", c.id);
@@ -1627,6 +1632,22 @@ mod tests {
         // Without slicing, a note across the start stays as it is.
         run(&mut s, "pianoRoll.insertSpace", json!({"start": 96, "end": 120}));
         assert_eq!(notes(&s), [(0, 192, 60), (216, 24, 64), (48, 24, 67)]);
+    }
+
+    #[test]
+    fn malformed_time_edits_preserve_the_selected_beat_and_history() {
+        let mut s = session(&[(96, 24, 60)]);
+        s.view.piano.range = Some((96, 192));
+        let before = s.project.clone();
+        let history = s.history();
+        for id in ["pianoRoll.insertSpace", "pianoRoll.deleteSpace"] {
+            for params in [json!({"start": "288", "end": "384"}), json!({"start": null}), json!({"end": false})] {
+                assert!(matches!(s.execute(id, &params), Err(Error::BadParam(_))), "{id} {params}");
+                assert_eq!(s.project, before);
+                assert_eq!(s.view.piano.range, Some((96, 192)));
+                assert_eq!(s.history(), history);
+            }
+        }
     }
 
     #[test]
