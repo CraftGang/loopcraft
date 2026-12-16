@@ -208,6 +208,7 @@ struct State {
     found: Option<Found>,
     /// The file last auditioned and what its decode said about it, for the hint bar.
     info: Option<(String, String)>,
+    waveform: Option<Waveform>,
     /// The tree as last built, and what it was built from.
     tree: Option<(Basis, Arc<Vec<Node>>)>,
     /// The rows selected before this one, the last last (Back).
@@ -216,6 +217,13 @@ struct State {
     filter: Vec<String>,
     /// The file the panel over the footer is about: its path, then its date and size.
     about: Option<(String, String, String)>,
+}
+
+#[derive(Clone)]
+struct Waveform {
+    path: String,
+    audio: Option<Arc<loopcraft_dsp::AudioBuffer>>,
+    at: f32,
 }
 
 impl State {
@@ -918,8 +926,8 @@ fn list(app: &mut LoopcraftApp, path: &str) {
 }
 
 /// Auditions an audio file and keeps what its decode said about it for the hint bar.
-fn preview(app: &mut LoopcraftApp, st: &mut State, path: &str) {
-    st.info = app.exec("browser.preview", json!({"path": path})).map(|info| {
+fn preview(app: &mut LoopcraftApp, st: &mut State, path: &str, at: f32) {
+    st.info = app.exec("browser.preview", json!({"path": path, "at": at})).map(|info| {
         let channels = match info["channels"].as_u64() {
             Some(1) => "mono".to_string(),
             Some(2) => "stereo".to_string(),
@@ -927,6 +935,8 @@ fn preview(app: &mut LoopcraftApp, st: &mut State, path: &str) {
         };
         (path.to_string(), format!("{} · {:.2} s · {} Hz · {channels}", file_name(path), info["seconds"].as_f64().unwrap_or(0.0), info["sample_rate"]))
     });
+    let audio = st.info.as_ref().and_then(|_| app.session.with_renderer(|r| r.preview_audio()));
+    st.waveform = Some(Waveform { path: path.to_owned(), audio, at });
 }
 
 fn file(app: &mut LoopcraftApp, st: &mut State, path: &str, kind: &str, act: Act) {
@@ -945,7 +955,7 @@ fn file(app: &mut LoopcraftApp, st: &mut State, path: &str, kind: &str, act: Act
                 app.status = format!("{REVEAL}: {e}");
             }
         }
-        Act::Arrive | Act::Click | Act::Menu(_) if kind == "audio" => preview(app, st, path),
+        Act::Arrive | Act::Click | Act::Menu(_) if kind == "audio" => preview(app, st, path, 0.0),
         // A MIDI file says what it holds: tracks, notes, length, tempo.
         Act::Arrive | Act::Click | Act::Menu(_) if kind == "midi" => {
             st.info = app.exec("file.midiInfo", json!({"path": path})).map(|info| (path.to_string(), info["summary"].as_str().unwrap_or_default().to_string()));
@@ -1124,6 +1134,34 @@ pub(crate) fn size(bytes: u64) -> String {
         0..1024 => format!("{bytes} bytes"),
         1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.0),
         _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
+}
+
+/// Audition controls for the selected audio, including selections restored by Back.
+fn audition(app: &mut LoopcraftApp, ui: &Ui, strip: Rect, st: &mut State, path: &str) {
+    if st.waveform.as_ref().is_none_or(|wave| wave.path != path) {
+        st.waveform = Some(Waveform { path: path.to_owned(), audio: library::decode_preview(path).ok().map(Arc::new), at: 0.0 });
+    }
+    let stop = Rect::from_min_max(pos2(strip.right() - 26.0, strip.top()), strip.max);
+    let plot = Rect::from_min_max(strip.min, pos2(stop.left() - 2.0, strip.bottom()));
+    if let Some(Waveform { audio: Some(audio), at, .. }) = &st.waveform {
+        ui.painter().rect_filled(plot, 0.0, t::INSET());
+        crate::plugin::waveform(ui.painter(), plot, audio);
+        let x = egui::lerp(plot.x_range(), *at);
+        ui.painter().line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], line(t::TEXT()));
+        let resp = widgets::hit(app, ui, "browser.waveform", plot, Sense::click(), "Preview waveform: click to listen from here, or use Left and Right");
+        widgets::access(app, ui, resp.id, |node| crate::focus::slider(node, *at, Some(format!("{:.0}%", at * 100.0))));
+        let start = if resp.clicked() {
+            Some(resp.interact_pointer_pos().map_or(*at, |p| ((p.x - plot.left()) / plot.width()).clamp(0.0, 1.0)))
+        } else {
+            app.focus.nudge(ui, &resp).map(|step| step.of(*at, 0.0))
+        };
+        if let Some(start) = start {
+            preview(app, st, path, start);
+        }
+    }
+    if widgets::bare_button(app, ui, "browser.stopPreview", stop, widgets::Icon::Stop, false, t::TEXT(), "Stop preview").clicked() {
+        app.exec("browser.stopPreview", json!({}));
     }
 }
 
@@ -1321,8 +1359,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
     }
     // A file on disk selected: the panel about it over the footer.
     let mut foot = bar.top();
-    if let Some(Kind::File(path, _)) = selected.map(|node| &node.kind) {
-        let panel = Rect::from_min_max(pos2(rect.left(), bar.top() - ABOUT), pos2(rect.right() - 1.0, bar.top()));
+    if let Some(Kind::File(path, kind)) = selected.map(|node| &node.kind) {
+        if kind == "audio" {
+            let strip = Rect::from_min_max(pos2(rect.left() + 3.0, foot - 34.0), pos2(rect.right() - 3.0, foot - 2.0));
+            audition(app, ui, strip, &mut st, path);
+            foot = strip.top();
+        }
+        let panel = Rect::from_min_max(pos2(rect.left(), foot - ABOUT), pos2(rect.right() - 1.0, foot));
         about(app, ui, panel, &mut st, path);
         foot = panel.top();
     }
@@ -1383,6 +1426,38 @@ pub(crate) fn selected(ctx: &egui::Context) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_clicks_replace_the_browser_audition() {
+        use crate::tests_journeys::{brightness, listen, write_wav};
+
+        let dir = crate::rig::sandbox("browser-waveform");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two tones.wav");
+        write_wav(&path, 48_000, |i| {
+            let hz = if i < 24_000 { 100.0 } else { 2000.0 };
+            (i as f32 * std::f32::consts::TAU * hz / 48_000.0).sin() * 0.5
+        });
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("transport.seek", json!({"tick": 384}));
+        let before = rig.app().session.with_renderer(|r| r.pos_ticks());
+        let project = rig.app().session.project.clone();
+        rig.run("browser.addFolder", json!({"path": dir}));
+        rig.click("browser.tab.files");
+        rig.click(&format!("browser.dir.{}", dir.display()));
+        rig.click(&format!("browser.file.{}", path.display()));
+        let wave = rig.rect("browser.waveform");
+        rig.click_at(wave.lerp_inside(vec2(0.75, 0.5)), json!({}));
+        let high = brightness(&listen(&mut rig, 0.025), 0.0, 0.025);
+        rig.click_at(wave.lerp_inside(vec2(0.25, 0.5)), json!({}));
+        let low = brightness(&listen(&mut rig, 0.025), 0.0, 0.025);
+        assert!(high > 4.0 * low && low > 0.0, "{high} then {low}");
+        rig.click("browser.stopPreview");
+        assert!(listen(&mut rig, 0.025).0.iter().all(|x| *x == 0.0));
+        assert_eq!(rig.app().session.with_renderer(|r| (r.pos_ticks(), r.playing)), (before, false));
+        assert!(Arc::ptr_eq(&project, &rig.app().session.project));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn the_tree_that_is_kept_follows_what_it_shows() {

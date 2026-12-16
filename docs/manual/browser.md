@@ -31,7 +31,9 @@ folders and removes them. The browser shows audio files, SoundFonts and MIDI fil
 
 ![The Files tab with one folder open and the right-click menu of a sound](images/browser-files.png)
 
-- Click a sound to hear it.
+- Click a sound to hear it. Click across its waveform above the footer to restart the preview
+  at that point. With the waveform focused, Left and Right adjust the start position. The square
+  **Stop preview** button ends the audition and leaves the song position alone.
 - Right-click it for **Preview**, **Load into selected channel**, **Add as new channel**,
   **Add to favourites** and **Show in file manager**.
 - Right-click a folder to **Rescan** it, or to **Process…** its audio files: trim, mix to mono,

@@ -533,8 +533,8 @@ pub struct Renderer {
     /// The lead-in in progress: the ticks of the count bar still to come, infinite while waiting
     /// for [`Renderer::go`].
     lead: Option<f64>,
-    /// A file being auditioned from the browser, and how far into it we are (in its frames).
-    preview: Option<(Arc<AudioBuffer>, f64)>,
+    /// The auditioned file, elapsed source frames (negative during latency compensation), and start frame.
+    preview: Option<(Arc<AudioBuffer>, f64, usize)>,
     /// How busy the audio thread is, as the host reports it (see [`Renderer::took`]).
     pub load: Load,
     /// The live audio input on its way to a mixer track ([`monitor`]).
@@ -1017,14 +1017,27 @@ impl Renderer {
     /// Like the metronome it starts as late as the mix is ([`Renderer::latency`]), so that what
     /// is auditioned along with the song is heard along with it.
     pub fn preview(&mut self, audio: Option<Arc<AudioBuffer>>) -> Option<Arc<AudioBuffer>> {
+        self.preview_at(audio, 0)
+    }
+
+    /// As [`Renderer::preview`], starting at a source frame after the normal latency delay.
+    pub fn preview_at(&mut self, audio: Option<Arc<AudioBuffer>>, from: usize) -> Option<Arc<AudioBuffer>> {
         let late = self.latency() as f64 / f64::from(self.sample_rate);
-        let waiting = |a: Arc<AudioBuffer>| (0.0 - late * f64::from(a.sample_rate), a);
-        std::mem::replace(&mut self.preview, audio.map(waiting).map(|(at, a)| (a, at))).map(|(old, _)| old)
+        let next = audio.map(|a| {
+            let wait = late * f64::from(a.sample_rate);
+            (a, -wait, from)
+        });
+        std::mem::replace(&mut self.preview, next).map(|(old, ..)| old)
+    }
+
+    /// The decoded sample used by the audition, for drawing its waveform.
+    pub fn preview_audio(&self) -> Option<Arc<AudioBuffer>> {
+        self.preview.as_ref().map(|(audio, ..)| audio.clone())
     }
 
     /// How far into the auditioned audio playback is, in its frames; `None` when nothing is auditioned.
     pub fn preview_pos(&self) -> Option<f64> {
-        self.preview.as_ref().filter(|preview| unplayed(preview)).map(|(_, at)| at.max(0.0))
+        self.preview.as_ref().filter(|preview| unplayed(preview)).map(|(_, at, from)| *from as f64 + at.max(0.0))
     }
 
     /// Starts a held note (keyboard, piano-roll preview); ends with [`Renderer::note_off`].
@@ -2656,11 +2669,11 @@ impl Renderer {
         });
         // So does a browser preview.
         let step = 1.0 / f64::from(self.sample_rate);
-        if let Some((audio, at)) = self.preview.as_mut().filter(|preview| unplayed(preview)) {
+        if let Some((audio, at, from)) = self.preview.as_mut().filter(|preview| unplayed(preview)) {
             let step = f64::from(audio.sample_rate) * step;
             for (l, r) in l.iter_mut().zip(r.iter_mut()) {
                 if *at >= 0.0 {
-                    let (a, b) = audio.frame_at(*at);
+                    let (a, b) = audio.frame_at(*from as f64 + *at);
                     *l += a * 0.8;
                     *r += b * 0.8;
                 }
@@ -2782,8 +2795,8 @@ pub(crate) fn sane_tempo(tempo: f32) -> f32 {
 
 /// Whether auditioned audio has frames left to play. Played out, it is kept until the next
 /// [`Renderer::preview`], so that the callback never frees it.
-fn unplayed((audio, at): &(Arc<AudioBuffer>, f64)) -> bool {
-    *at < audio.frames() as f64
+fn unplayed((audio, at, from): &(Arc<AudioBuffer>, f64, usize)) -> bool {
+    at.max(0.0) < audio.frames().saturating_sub(*from) as f64
 }
 
 /// A sample rate in the range the engine is made for.
