@@ -1605,7 +1605,7 @@ mod tests {
 
     #[test]
     fn sorting_the_rack_reorders_rows_and_nothing_else() {
-        use loopcraft_audio::{PlayMode, render_offline};
+        use loopcraft_audio::{Offline, PlayMode};
         let mut s = Session::default();
         for (i, (name, insert)) in [("Kick", 3), ("hats", 1), ("Bass", 2), ("Kick", 1)].into_iter().enumerate() {
             run(&mut s, "channel.set", json!({"channel": i, "name": name, "insert": insert}));
@@ -1613,18 +1613,28 @@ mod tests {
         }
         run(&mut s, "channel.select", json!({"channel": 0}));
         let ids = channel_ids(&s);
-        let render = |s: &Session| render_offline(s.project.clone(), s.bank(), 22050, PlayMode::Pattern(0), 0.2).channels;
-        let (sound, project) = (render(&s), s.project.clone());
+        let project = s.project.clone();
+        let render = |s: &Session, insert| Offline::span_output(s.project.clone(), s.bank(), 22050, PlayMode::Pattern(0), None, 0.2, insert).run().0;
+        let stems = [1, 2, 3].map(|insert| (insert, render(&s, insert)));
+        let check_stems = |s: &Session| {
+            for (insert, expected) in &stems {
+                assert!(expected.peak() > 0.01, "insert {insert} must carry a note");
+                let actual = render(s, *insert);
+                assert!(actual.channels == expected.channels, "audio changed on insert {insert}");
+            }
+        };
         let rows = |s: &Session| s.project.channels.iter().map(|c| (c.name.clone(), c.insert)).collect::<Vec<_>>();
         let row = |name: &str, insert| (name.to_string(), insert);
 
         let undo = s.undo.len();
         assert_eq!(run(&mut s, "channel.sort", json!({"by": "name"}))["channel"], 3, "the focused channel stays focused");
         assert_eq!(rows(&s), [row("Bass", 2), row("hats", 1), row("Kick", 1), row("Kick", 3)], "alphabetical, then by mixer track");
+        check_stems(&s);
         assert_eq!(s.undo.len(), undo + 1, "one step");
         let named = channel_ids(&s);
         run(&mut s, "channel.sort", json!({"by": "insert"}));
         assert_eq!(rows(&s), [row("hats", 1), row("Kick", 1), row("Bass", 2), row("Kick", 3)], "a tie keeps its order");
+        check_stems(&s);
         assert_eq!(s.channel, 3);
 
         // Each channel keeps its instrument, notes and mixer track, so the pattern sounds the same.
@@ -1632,11 +1642,6 @@ mod tests {
             let (was, now) = (project.channels.iter().find(|c| c.id == id), s.project.channels.iter().find(|c| c.id == id));
             assert_eq!(was, now);
             assert_eq!(project.patterns[0].notes.get(&id), s.project.patterns[0].notes.get(&id));
-        }
-        let sorted = render(&s);
-        assert!(sound.iter().flatten().any(|x| x.abs() > 0.01) && sound.concat().len() == sorted.concat().len());
-        for (a, b) in sound.iter().flatten().zip(sorted.iter().flatten()) {
-            assert!((a - b).abs() < 1e-4, "{a} vs {b}");
         }
 
         run(&mut s, "edit.undo", json!({}));
