@@ -901,8 +901,16 @@ mod tests {
         assert_eq!(s.project.clips[0].len, 768);
         let saved = serde_json::to_value(&*s.project).unwrap();
         let mut reopened = Session::new(serde_json::from_value(saved).unwrap());
-        run(&mut reopened, "automation.point", json!({"automation": 0, "index": 1, "tick": 480, "value": 0.5, "slide": true}));
+        let before = reopened.project.clone();
+        let history = reopened.history();
+        let slide = |s: &mut Session, tick: u32| {
+            run(s, "automation.point", json!({"automation": 0, "index": 1, "tick": tick, "value": 0.5, "slide": true, "drag": "point"}))
+        };
+        slide(&mut reopened, 480);
         assert_eq!((reopened.project.automation[0].end(), reopened.project.clips[0].len, reopened.project.clips[1].len), (960, 960, 512));
+        slide(&mut reopened, 384);
+        assert_eq!(reopened.project, before);
+        assert_eq!(reopened.history(), history);
     }
 
     #[test]

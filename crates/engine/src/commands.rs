@@ -852,6 +852,17 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clips.len() - 1}))
 }
 
+/// The undo snapshot shared by updates to this drag, or the current project on its first update.
+fn drag_start<'a>(s: &'a Session, command: &str, p: &Value) -> &'a std::sync::Arc<Project> {
+    if let Some(key) = text(p, "drag")
+        && s.last_drag.as_deref().and_then(|d| d.split_once(':')) == Some((command, key))
+        && let Some((start, _)) = s.undo.last()
+    {
+        return start;
+    }
+    &s.project
+}
+
 fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "clip")? as usize;
     let tracks = s.project.tracks.len();
@@ -865,10 +876,7 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     // Compare a resize with the bounds it started from, including when it returns to that edge.
-    let original = text(p, "drag")
-        .filter(|key| s.last_drag.as_deref().and_then(|d| d.strip_prefix("playlist.setClip:")) == Some(*key))
-        .and_then(|_| s.undo.last()?.0.clips.get(i))
-        .map(|c| (c.len, c.offset, c.audio.automation_trimmed));
+    let original = drag_start(s, "playlist.setClip", p).clips.get(i).map(|c| (c.len, c.offset, c.audio.automation_trimmed));
     let clip = s.edit().clips.get_mut(i).ok_or_else(|| missing("clip", i))?;
     let (original_len, original_offset, trimmed) = original.unwrap_or((clip.len, clip.offset, clip.audio.automation_trimmed));
     if let Some(t) = to {
@@ -1440,7 +1448,7 @@ pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     let slide = flag(p, "slide").unwrap_or(s.view.automation.slide);
     let automation = need(p, "automation")? as usize;
     let moving = p.get("index").filter(|v| !v.is_null());
-    let before = s.project.clone();
+    let start = drag_start(s, "automation.point", p).clone();
     let project = s.edit();
     let auto = project.automation.get_mut(automation).ok_or_else(|| missing("automation clip", automation))?;
     let old_end = auto.end();
@@ -1473,11 +1481,14 @@ pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     let end = auto.end();
     if slide && moving.is_some() && end != old_end {
         let source = ClipSource::Automation { index: automation };
-        let markers = std::iter::once(&before.markers).chain(before.arrangements.iter().map(|a| &a.markers));
-        for (markers, clips) in markers.zip(project.clip_lists()) {
-            let bars = before.bars_for(markers);
-            for clip in clips.iter_mut().filter(|c| c.source == source && c.offset == 0 && c.audio.automation_trimmed == Some(false)) {
-                clip.len = end.max(bars.at(clip.start).len);
+        let at_start = start.automation.get(automation).is_some_and(|curve| curve.end() == end);
+        let playlists = std::iter::once((&start.markers, &start.clips)).chain(start.arrangements.iter().map(|a| (&a.markers, &a.clips)));
+        for ((markers, original), clips) in playlists.zip(project.clip_lists()) {
+            let bars = start.bars_for(markers);
+            for (was, clip) in original.iter().zip(clips) {
+                if clip.source == source && clip.offset == 0 && clip.audio.automation_trimmed == Some(false) {
+                    clip.len = if at_start { was.len } else { end.max(bars.at(clip.start).len) };
+                }
             }
         }
     }
