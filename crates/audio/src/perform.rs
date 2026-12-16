@@ -169,6 +169,10 @@ impl Renderer {
             (g.off, g.lane) = (g.off.min(cut), 0);
             g.on < cut
         });
+        // What its notes became that waits for its frame ([`crate::Waiting`]: echoes, arpeggio
+        // steps) and comes at or after the cut never starts either.
+        let at = self.elapsed + frame as u64;
+        self.waiting.retain(|w| w.lane != lane || w.frame < at);
     }
 
     /// Brings the lanes to song tick `at`, block frame `frame`: a clip that plays once and has

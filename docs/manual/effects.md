@@ -101,6 +101,12 @@ linked, it sets that control: moving the control by hand changes the stored valu
 again when the controller is switched off or unlinked. The link follows the controller and its
 target when effects or mixer tracks are moved, and is cleared when the target is deleted.
 
+A copy of the track (**Copy state to**) and a saved track state (`.loopmix`) keep the link: the
+copy, or the state wherever you load it, drives the same control, named by its mixer track and slot
+or its channel. A link that drove one of the effects a copy or a state replaces goes with that effect.
+When a state is loaded into a project that has no such control (another project with fewer tracks
+or channels), the controller loads unlinked and the hint bar says so.
+
 ### Envelope Controller
 
 The Envelope Controller changes nothing about the sound of its track either. Each note that
@@ -235,6 +241,15 @@ you change it.
 
 ![The Tuner window reading D3, in tune](images/effect-tuner.png)
 
+## Installed effects
+
+CLAP and VST3 effects installed on your computer load into mixer slots like the built-in ones. Each
+is told the song's tempo, time signature and position and whether it is playing, so a synced delay,
+an LFO or a volume ducker keeps time with the song: change the tempo, or let a tempo automation clip
+change it, and its beat follows. While the transport is stopped or counting in, it is told the song
+stands still. While song playback loops over a loop region, it is told the region too, so a looper,
+a sequencer or an arpeggiator can go round with it.
+
 ## Known limits
 
 - A Peak or Envelope Controller drives one control, and not the tempo. Its target follows the level
@@ -245,12 +260,14 @@ you change it.
   An Envelope Controller that is switched off still follows its notes, so switched back on it
   drives its target from where its envelope has got to in the meantime.
 - An Envelope Controller is not triggered by audio clips.
-- A saved mixer track state (`.loopmix`) and a copy of a track to another do not keep a Peak or
-  Envelope Controller's link.
+- A Peak or Envelope Controller's link in a saved track state names its target as the project it
+  was saved from knows it (a mixer track and slot, or a channel), so loaded into another project it
+  drives whatever that names there.
 - Automating a Maximizer's look-ahead or its on/off switch moves its track out of time with the
   others while the automation plays. A Maximizer with look-ahead placed before a sidechained
   Compressor on the same track makes the compressor react early by the look-ahead.
-- No third-party effects.
+- Applied to a selection in the audio editor, an installed effect is told the song stands still at
+  the start, with no loop region.
 - An impulse response file is cut at the Decay setting, so the reverb plays at most its first
   4 seconds.
 - The Stutter was given its automation clip for this manual but not played under it, and the

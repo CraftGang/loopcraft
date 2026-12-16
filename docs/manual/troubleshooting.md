@@ -18,8 +18,13 @@ Work down the list.
 5. **Is a sample missing?** A Sampler whose file has moved shows "not found — click to replace" on
    its waveform bar and is silent.
 6. **Is the output open?** **Options ▸ Audio settings** says which device is open, or "No audio" and
-   why. Pick another output device, press **Rescan devices** after plugging one in, and try
-   **Test tone**: it plays a short note on the selected channel.
+   why. While the output is not playing (the sound server was not up when LoopCraft started, or
+   the device was unplugged), LoopCraft tries to open it again every 2 seconds, on the system
+   default device if the chosen one is gone, and the status line says "Audio output back" when it
+   is. If it comes back at another sample rate, installed plugins are loaded again, which may wait
+   until the window is shown. To use a device you have just plugged in, pick it as the output device; press
+   **Rescan devices** if it is not listed. **Test tone** plays a short note on the selected
+   channel.
 7. **Crackle?** Raise the buffer size on the same tab. Smaller is more immediate, larger is safer.
 8. The scope and the voice count in the toolbar's top row show whether the engine is producing
    sound at all. If they move and you hear nothing, the problem is after LoopCraft: the device or
@@ -58,6 +63,18 @@ project: save it.
 
 Each save also keeps the version it replaced as a backup. **Options ▸ File settings** lists them,
 newest first; click one to open it.
+
+## A plugin with a big library loses sounds or crashes
+
+On Linux, FreeBSD and macOS a process may have only so many files open at once, and plugins share
+LoopCraft's allowance (a bridged plugin's helper processes inherit it). LoopCraft raises its own
+allowance to the most the system grants it as it starts. If a big sample library still runs out:
+
+- Start LoopCraft from a terminal. A line `loopcraft: open-files limit not raised as asked` means the
+  raise failed, or could not be confirmed.
+- `ulimit -Hn` in that terminal shows the hard limit LoopCraft started with; it cannot go past it.
+  Raise it in the system's settings (`/etc/security/limits.conf` or the systemd `DefaultLimitNOFILE`
+  on Linux, `kern.maxfilesperproc` on FreeBSD and macOS) and start LoopCraft again.
 
 ## Names show as boxes
 

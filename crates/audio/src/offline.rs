@@ -47,12 +47,13 @@ impl FxRender {
         if let Some(insert) = project.mixer.first_mut() {
             insert.effects = slots.clone();
         }
-        let late: usize = slots.iter().map(|slot| latency(slot, sr)).sum();
+        let hosts = Hosts::build(&project, sr, &Hosts::default());
+        let late: usize = slots.iter().map(|slot| latency(slot, sr, &hosts)).sum();
         let tail = (tail_secs.clamp(0.0, 60.0) * sr) as usize;
         FxRender {
             chain: FxChain::new(&slots, sr),
             impulses: Impulses::build(&project, bank, sr, &Impulses::default()),
-            hosts: Hosts::build(&project, sr, &Hosts::default()),
+            hosts,
             total: input.frames().saturating_add(late).saturating_add(tail).min(MAX_RENDER_FRAMES),
             slots,
             input,
@@ -87,7 +88,7 @@ impl FxRender {
             }
             let (l, r) = (&mut l[..n], &mut r[..n]);
             // The song's clock stands still, but nothing is stopped: a Lo-Fi's tape runs ([`Song::stopped`]).
-            self.chain.process_at(&self.slots, l, r, &key, &self.impulses, &self.hosts, sr, self.tempo, Song::default());
+            self.chain.process_at(&self.slots, l, r, &key, &self.impulses, &self.hosts, &crate::hosted::Sent::NONE, &[], sr, self.tempo, Song::default());
             let cut = self.late.min(n);
             self.late -= cut;
             for (side, block) in self.out.iter_mut().zip([&*l, &*r]) {
@@ -182,6 +183,22 @@ impl Offline {
         o
     }
 
+    /// Renders the selected mixer's post-fader output over the same range as [`Self::span`].
+    pub fn span_output(
+        project: Arc<Project>,
+        bank: Arc<SampleBank>,
+        sample_rate: u32,
+        mode: PlayMode,
+        span: Option<(Tick, Tick)>,
+        max_tail_secs: f32,
+        insert: usize,
+    ) -> Self {
+        let mut o = Self::span(project, bank, sample_rate, mode, span, max_tail_secs);
+        o.r.output_insert = Some(insert);
+        o.late = o.r.latency();
+        o
+    }
+
     /// Renders `frames` more frames (a block at most); whether they were silent.
     fn more(&mut self, frames: usize) -> bool {
         let mut block = [0.0f32; BLOCK * 2];
@@ -207,7 +224,7 @@ impl Offline {
                 match (self.r.playing, held) {
                     (true, _) => Phase::Whole { held, tail },
                     (false, 1..) => Phase::Whole { held: held.saturating_sub(BLOCK), tail },
-                    (false, 0) if tail == 0 || (quiet && self.r.voices.is_empty()) => Phase::Done,
+                    (false, 0) if tail == 0 || (quiet && !self.r.sounds_within(tail)) => Phase::Done,
                     (false, 0) => Phase::Whole { held, tail: tail.saturating_sub(BLOCK) },
                 }
             }
@@ -219,6 +236,11 @@ impl Offline {
                 };
                 // (A stop marker may have ended it first.)
                 if left < 1.0 || !self.r.playing {
+                    // Run to its end, it keeps the tempo it last played at through its tail
+                    // ([`Renderer::ended_tempo`]), not the one past where its last block stopped.
+                    if self.r.playing && self.body > 0 {
+                        self.r.ended_tempo = Some(self.r.block_tempo);
+                    }
                     self.r.playing = false;
                     // Nothing played (an empty song): nothing rings out either.
                     if self.body == 0 {
@@ -241,7 +263,10 @@ impl Offline {
             Phase::Tail(0) | Phase::Done => Phase::Done,
             Phase::Tail(tail) => {
                 let frames = tail.min(BLOCK);
-                if self.more(frames) && self.r.voices.is_empty() { Phase::Done } else { Phase::Tail(tail - frames) }
+                let quiet = self.more(frames);
+                // An insert may receive an echo from upstream after several quiet blocks.
+                // Render through its bounded tail and trim only the silence after the last output.
+                if self.r.output_insert.is_none() && quiet && !self.r.sounds_within(tail - frames) { Phase::Done } else { Phase::Tail(tail - frames) }
             }
         };
     }
@@ -263,7 +288,14 @@ impl Offline {
 
     /// The audio, and how many of its frames are the span itself (all of them, where the render
     /// was of the whole).
-    pub fn finish(self) -> (AudioBuffer, usize) {
+    pub fn finish(mut self) -> (AudioBuffer, usize) {
+        if self.r.output_insert.is_some() {
+            let tail = self.out.channels.iter().filter_map(|c| c.get(self.body..)?.iter().rposition(|s| *s != 0.0)).max();
+            let frames = self.body + tail.map_or(0, |last| last + 1);
+            for channel in &mut self.out.channels {
+                channel.truncate(frames);
+            }
+        }
         (self.out, self.body)
     }
 

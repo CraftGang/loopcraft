@@ -346,7 +346,7 @@ impl FxChain {
     /// [`FxChain::process_at`] with the song standing still.
     #[cfg(test)]
     pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], key: &[Vec<f32>; 2], impulses: &Impulses, sr: f32, tempo: f32) -> bool {
-        self.process_at(effects, l, r, key, impulses, &Hosts::default(), sr, tempo, Song::default())
+        self.process_at(effects, l, r, key, impulses, &Hosts::default(), &crate::hosted::Sent::NONE, &[], sr, tempo, Song::default())
     }
 
     /// How many of `effects` smart disable has asleep: left out of the render until sound reaches them.
@@ -383,8 +383,10 @@ impl FxChain {
 
     /// Runs the insert's effects over `l` and `r`; `key` is its sidechain bus, `impulses` what the
     /// convolution reverbs convolve with, `hosts` the loaded installed effects, `song` where the song is as the block starts, for the
-    /// effects that go by it. Answers whether the chain had to be made first (see
-    /// [`FxChain::new`]): an allocation on the caller's thread.
+    /// effects that go by it. `transports` is where the song is as installed effects are told it,
+    /// at the start of each part of the block, by the frame it starts at ([`crate::hosted::parts`]);
+    /// none noted, standing still at the start at `tempo`. Answers whether the chain had to be made
+    /// first (see [`FxChain::new`]): an allocation on the caller's thread.
     pub fn process_at(
         &mut self,
         effects: &[EffectSlot],
@@ -393,6 +395,8 @@ impl FxChain {
         key: &[Vec<f32>; 2],
         impulses: &Impulses,
         hosts: &Hosts,
+        sent: &crate::hosted::Sent,
+        transports: &[(usize, crate::hosted::Transport)],
         sr: f32,
         tempo: f32,
         song: Song,
@@ -439,14 +443,22 @@ impl FxChain {
                     // One that is not loaded, or that its editor holds this block, passes the sound through.
                     let shared = slot.plugin.hosted.as_deref().and_then(|h| hosts.get(h.uid));
                     let Some(Ok(mut plugin)) = shared.map(|shared| shared.try_lock()) else { continue };
+                    // What automation sends it, for the block it processes now.
+                    // (Only for the plugin they were meant for, as for an instrument.)
+                    let sent = slot.plugin.hosted.as_deref().filter(|h| hosts.plays(h)).map_or(&[][..], |h| sent.of(h.uid));
+                    if !sent.is_empty() {
+                        plugin.automate(sent);
+                    }
                     if mix < 1.0 {
                         for (keep, side) in dry.iter_mut().zip([&*l, &*r]) {
                             keep.clear();
                             keep.extend_from_slice(side);
                         }
                     }
-                    for (bl, br) in l.chunks_mut(crate::hosted::MAX_BLOCK).zip(r.chunks_mut(crate::hosted::MAX_BLOCK)) {
-                        plugin.process(&[], bl, br);
+                    let still = crate::hosted::Transport { tempo: f64::from(tempo), ..Default::default() };
+                    for (start, end, transport) in crate::hosted::parts(transports, l.len(), &still) {
+                        let (Some(bl), Some(br)) = (l.get_mut(start..end), r.get_mut(start..end)) else { break };
+                        plugin.process(&[], transport, bl, br);
                     }
                     if mix < 1.0 {
                         for (side, keep) in [&mut *l, &mut *r].into_iter().zip(dry.iter()) {
@@ -821,10 +833,10 @@ fn sleep_after(slot: &EffectSlot, sr: f32) -> usize {
 /// The frames by which `slot` delays what passes through it, as it is set: what the mixer makes
 /// up for on the paths beside it ([`crate::pdc`]). Only an effect that looks ahead has any, and
 /// an installed effect the delay it reports.
-pub(crate) fn latency(slot: &EffectSlot, sr: f32) -> usize {
+pub(crate) fn latency(slot: &EffectSlot, sr: f32, hosts: &crate::Hosts) -> usize {
     match slot.plugin.kind {
         PluginKind::Maximizer if slot.enabled => crate::meter::lookahead(&slot.plugin, sr),
-        PluginKind::HostedEffect if slot.enabled => slot.plugin.hosted.as_deref().map_or(0, |h| crate::hosted::delay(h.uid)),
+        PluginKind::HostedEffect if slot.enabled => slot.plugin.hosted.as_deref().map_or(0, |h| hosts.delay(h.uid)),
         _ => 0,
     }
 }

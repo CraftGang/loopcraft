@@ -16,21 +16,23 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
-use loopcraft_audio::hosted::{Note, Plugin as Played, Touch};
+use loopcraft_audio::hosted::{Change, Note, Param, Plugin as Played, Saver, Touch, Transport};
+use vst3::Steinberg::Linux::{FileDescriptor, IEventHandler, IEventHandlerTrait, IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait, TimerInterval};
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, Event, Event_, Event__type0, IAudioProcessor, IAudioProcessorTrait, IComponent,
-    IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IEventList,
-    IEventListTrait, IHostApplication, IHostApplicationTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, MediaTypes_,
-    NoteOffEvent, NoteOnEvent, ParamID, ParamValue, PolyPressureEvent, ProcessData, ProcessModes_, ProcessSetup, SpeakerArr, SpeakerArrangement, String128,
-    SymbolicSampleSizes_, ViewType,
+    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, Chord, Event, Event_, Event__type0, FrameRate, IAudioProcessor, IAudioProcessorTrait,
+    IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait,
+    IEventList, IEventListTrait, IHostApplication, IHostApplicationTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait,
+    MediaTypes_, NoteOffEvent, NoteOnEvent, ParamID, ParamValue, ParameterInfo, ParameterInfo_, PolyPressureEvent, ProcessContext, ProcessContext_,
+    ProcessData, ProcessModes_, ProcessSetup, SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_, ViewType,
 };
 use vst3::Steinberg::{
-    FUnknown, IBStream, IBStream_, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
-    IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID, ViewRect, int32, int64, kInvalidArgument, kNotImplemented, kPlatformTypeHWND,
-    kResultFalse, kResultOk, kResultTrue, tresult,
+    FIDString, FUnknown, IBStream, IBStream_, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory,
+    IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID, ViewRect, int32, int64, kInvalidArgument, kNotImplemented,
+    kPlatformTypeHWND, kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk, kResultTrue, tresult,
 };
-use vst3::{Class, ComPtr, ComWrapper, Interface};
+use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 
 use crate::{guard, main_thread};
 
@@ -444,41 +446,106 @@ impl IEventListTrait for Events {
     }
 }
 
-/// One parameter's change for a block: one point, at its start.
+/// The most points one parameter's queue holds in a block; past it a point is refused.
+const MAX_POINTS: usize = 16;
+
+/// One parameter's changes in a block: (frame, value 0..1) points, in room made once.
 struct Queue {
-    point: Cell<(ParamID, ParamValue)>,
+    id: Cell<ParamID>,
+    points: RefCell<Vec<(int32, ParamValue)>>,
 }
 
 impl Class for Queue {
     type Interfaces = (IParamValueQueue,);
 }
 
+impl Queue {
+    fn new() -> ComWrapper<Queue> {
+        ComWrapper::new(Queue { id: Cell::new(0), points: RefCell::new(Vec::with_capacity(MAX_POINTS)) })
+    }
+
+    /// Starts the queue over for parameter `id`, with no points.
+    fn reset(&self, id: ParamID) {
+        self.id.set(id);
+        self.points.borrow_mut().clear();
+    }
+
+    /// Adds the point (`offset`, `value`), kept in frame order: one at a frame already held takes
+    /// its place. Its index; `None` once the queue is full.
+    fn put(&self, offset: int32, value: ParamValue) -> Option<usize> {
+        let mut points = self.points.borrow_mut();
+        let at = points.partition_point(|(o, _)| *o < offset);
+        if let Some(point) = points.get_mut(at).filter(|(o, _)| *o == offset) {
+            point.1 = value;
+        } else if points.len() < MAX_POINTS {
+            points.insert(at, (offset, value));
+        } else {
+            return None;
+        }
+        Some(at)
+    }
+
+    /// Sends a jump to `value` at `frame`, the host's changes coming in frame order. The value in
+    /// force before it (the last point's, else `before`) is held on the frame before, so that a
+    /// plugin that ramps between points does not start toward it early. A second change at a
+    /// frame takes the first's place and leaves the held value as it was. In a full queue the
+    /// latest points give way until the jump fits: every point kept stays on the frame it was
+    /// sent for, and the block still ends at the value last sent.
+    fn jump(&self, frame: int32, value: ParamValue, before: ParamValue) {
+        let mut points = self.points.borrow_mut();
+        if let Some(point) = points.iter_mut().find(|(o, _)| *o == frame) {
+            point.1 = value;
+            return;
+        }
+        points.retain(|(o, _)| *o < frame);
+        loop {
+            let held = frame > 0 && points.last().is_none_or(|(o, _)| *o < frame - 1);
+            if points.len() + 1 + usize::from(held) <= MAX_POINTS {
+                if held {
+                    let was = points.last().map_or(before, |p| p.1);
+                    points.push((frame - 1, was));
+                }
+                points.push((frame, value));
+                return;
+            }
+            points.pop();
+        }
+    }
+}
+
 impl IParamValueQueueTrait for Queue {
     unsafe fn getParameterId(&self) -> ParamID {
-        self.point.get().0
+        self.id.get()
     }
 
     unsafe fn getPointCount(&self) -> int32 {
-        1
+        self.points.borrow().len() as int32
     }
 
     unsafe fn getPoint(&self, index: int32, offset: *mut int32, value: *mut ParamValue) -> tresult {
+        let points = self.points.borrow();
         // SAFETY: the plugin hands where to put the point.
-        match (index, unsafe { offset.as_mut() }, unsafe { value.as_mut() }) {
-            (0, Some(offset), Some(value)) => {
-                (*offset, *value) = (0, self.point.get().1);
+        match (usize::try_from(index).ok().and_then(|i| points.get(i)), unsafe { offset.as_mut() }, unsafe { value.as_mut() }) {
+            (Some(point), Some(offset), Some(value)) => {
+                (*offset, *value) = *point;
                 kResultOk
             }
             _ => kInvalidArgument,
         }
     }
 
-    unsafe fn addPoint(&self, _offset: int32, _value: ParamValue, _index: *mut int32) -> tresult {
-        kResultFalse
+    unsafe fn addPoint(&self, offset: int32, value: ParamValue, index: *mut int32) -> tresult {
+        let Some(at) = self.put(offset, value) else { return kResultFalse };
+        // SAFETY: where the plugin wants the point's index, if anywhere.
+        if let Some(index) = unsafe { index.as_mut() } {
+            *index = at as int32;
+        }
+        kResultOk
     }
 }
 
-/// The parameter changes of one block: as many of `queues` as `count` says, each made once.
+/// The parameter changes of one block, either way: as many of `queues` as `count` says, each made
+/// once. The host fills the ones it hands the plugin; the plugin adds to the ones it reports.
 struct Changes {
     queues: Vec<ComWrapper<Queue>>,
     count: Cell<usize>,
@@ -486,6 +553,28 @@ struct Changes {
 
 impl Class for Changes {
     type Interfaces = (IParameterChanges,);
+}
+
+impl Changes {
+    fn new() -> ComWrapper<Changes> {
+        ComWrapper::new(Changes { queues: (0..MAX_EDITS).map(|_| Queue::new()).collect(), count: Cell::new(0) })
+    }
+
+    /// The index of parameter `id`'s queue: the one it has, else the next free one, if any is.
+    fn queue(&self, id: ParamID) -> Option<usize> {
+        let count = self.count.get();
+        if let Some(held) = self.queues.iter().take(count).position(|q| q.id.get() == id) {
+            return Some(held);
+        }
+        self.queues.get(count)?.reset(id);
+        self.count.set(count + 1);
+        Some(count)
+    }
+
+    /// Lets go of every queue, for the next block.
+    fn clear(&self) {
+        self.count.set(0);
+    }
 }
 
 impl IParameterChangesTrait for Changes {
@@ -498,18 +587,171 @@ impl IParameterChangesTrait for Changes {
         found.and_then(|queue| queue.as_com_ref::<IParamValueQueue>()).map_or(ptr::null_mut(), |queue| queue.as_ptr())
     }
 
-    unsafe fn addParameterData(&self, _id: *const ParamID, _index: *mut int32) -> *mut IParamValueQueue {
-        ptr::null_mut()
+    unsafe fn addParameterData(&self, id: *const ParamID, index: *mut int32) -> *mut IParamValueQueue {
+        // SAFETY: the plugin hands the parameter's id.
+        let Some(id) = (unsafe { id.as_ref() }) else { return ptr::null_mut() };
+        let Some(at) = self.queue(*id) else { return ptr::null_mut() };
+        // SAFETY: where the plugin wants the queue's index, if anywhere.
+        if let Some(index) = unsafe { index.as_mut() } {
+            *index = at as int32;
+        }
+        // SAFETY: our own lookup, of a queue now among those counted.
+        unsafe { self.getParameterData(at as int32) }
     }
 }
 
-/// The host's side of an editor's window: a resize the editor asks for.
+/// The kind of window VST3 editors are embedded in here.
+const PLATFORM: FIDString = if cfg!(windows) { kPlatformTypeHWND } else { kPlatformTypeX11EmbedWindowID };
+
+/// A timer an editor asked for on Linux: what it calls, how often, and when next.
+struct Timer {
+    handler: ComPtr<ITimerHandler>,
+    every: Duration,
+    next: Instant,
+}
+
+/// A file an editor's run loop watches: the registration's own number (a handler that lets go
+/// of a file and registers it again makes a new one), its handler and the file.
+type Watch = (u64, ComPtr<IEventHandler>, FileDescriptor);
+
+/// What a run loop has due ([`Frame::due`]): each watched file with something for its handler,
+/// and whether that is its end; then each timer whose time has come.
+type Due = (Vec<(Watch, bool)>, Vec<ComPtr<ITimerHandler>>);
+
+/// The host's side of an editor's window: a resize the editor asks for and, on Linux, its run
+/// loop (`IRunLoop`, which an editor finds through its frame): the files it watches and the
+/// timers it sets, run on the main thread by [`Instance::idle`].
 struct Frame {
     window: *mut c_void,
+    watched: Mutex<Vec<Watch>>,
+    /// The number the next registration is given.
+    registrations: AtomicU64,
+    timers: Mutex<Vec<Timer>>,
+}
+
+impl Frame {
+    fn new(window: *mut c_void) -> Frame {
+        Frame { window, watched: Mutex::new(Vec::new()), registrations: AtomicU64::new(0), timers: Mutex::new(Vec::new()) }
+    }
+
+    /// What is due now: the watched files that have something for their handler (and whether
+    /// that is their end), and the timers whose time has come (set for their next time). Its
+    /// locks are released before the handlers run.
+    fn due(&self) -> Due {
+        use crate::editor::Ready;
+        let watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let fds: Vec<FileDescriptor> = watched.iter().map(|(_, _, fd)| *fd).collect();
+        let ready = crate::editor::readable(&fds);
+        let ready = watched
+            .into_iter()
+            .zip(ready)
+            .filter_map(|(watch, ready)| match ready {
+                Ready::Nothing => None,
+                Ready::Data => Some((watch, false)),
+                Ready::Ended => Some((watch, true)),
+            })
+            .collect();
+        let now = Instant::now();
+        let mut timers = self.timers.lock().unwrap_or_else(PoisonError::into_inner);
+        let fired = timers
+            .iter_mut()
+            .filter(|t| t.next <= now)
+            .map(|t| {
+                t.next = now + t.every;
+                t.handler.clone()
+            })
+            .collect();
+        (ready, fired)
+    }
+
+    /// Whether the registration `id` still stands: one a handler before it let go of is not
+    /// called.
+    fn watches(&self, id: u64) -> bool {
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(i, _, _)| *i == id)
+    }
+
+    /// Whether `handler` is still a timer's.
+    fn times(&self, handler: &ComPtr<ITimerHandler>) -> bool {
+        self.timers.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|t| t.handler.as_ptr() == handler.as_ptr())
+    }
+
+    /// Ends the registration `id`: its file ended, and its handler was told. The other files the
+    /// handler watches stay watched, and so does one it registered again while it was told.
+    fn forget(&self, id: u64) {
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).retain(|(i, _, fd)| {
+            let keep = *i != id;
+            if !keep {
+                crate::editor::unwatch(*fd);
+            }
+            keep
+        });
+    }
+
+    /// When its next timer is due.
+    fn next(&self) -> Option<Instant> {
+        self.timers.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|t| t.next).min()
+    }
+
+    /// Lets go of every handler and timer: the editor is gone.
+    fn stop(&self) {
+        for (_, _, fd) in std::mem::take(&mut *self.watched.lock().unwrap_or_else(PoisonError::into_inner)) {
+            crate::editor::unwatch(fd);
+        }
+        self.timers.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 impl Class for Frame {
-    type Interfaces = (IPlugFrame,);
+    type Interfaces = (IPlugFrame, IRunLoop);
+}
+
+/// A reference of our own to the object behind `ptr`, which the editor handed us.
+fn kept<I: Interface>(ptr: *mut I) -> Option<ComPtr<I>> {
+    // SAFETY: a COM pointer from the editor, valid for the call; `to_com_ptr` takes a reference.
+    unsafe { ComRef::from_raw(ptr) }.map(|r| r.to_com_ptr())
+}
+
+impl IRunLoopTrait for Frame {
+    unsafe fn registerEventHandler(&self, handler: *mut IEventHandler, fd: FileDescriptor) -> tresult {
+        let Some(handler) = kept(handler) else { return kInvalidArgument };
+        let id = self.registrations.fetch_add(1, Ordering::Relaxed);
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).push((id, handler, fd));
+        crate::editor::watch(fd);
+        kResultOk
+    }
+
+    unsafe fn unregisterEventHandler(&self, handler: *mut IEventHandler) -> tresult {
+        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        watched.retain(|(_, h, fd)| {
+            let keep = h.as_ptr() != handler;
+            if !keep {
+                crate::editor::unwatch(*fd);
+            }
+            keep
+        });
+        kResultOk
+    }
+
+    unsafe fn registerTimer(&self, handler: *mut ITimerHandler, milliseconds: TimerInterval) -> tresult {
+        let Some(handler) = kept(handler) else { return kInvalidArgument };
+        let every = Duration::from_millis(milliseconds.max(1));
+        let next = Instant::now() + every;
+        self.timers.lock().unwrap_or_else(PoisonError::into_inner).push(Timer { handler, every, next });
+        crate::editor::schedule(next);
+        kResultOk
+    }
+
+    unsafe fn unregisterTimer(&self, handler: *mut ITimerHandler) -> tresult {
+        let mut timers = self.timers.lock().unwrap_or_else(PoisonError::into_inner);
+        timers.retain(|t| t.handler.as_ptr() != handler);
+        kResultOk
+    }
 }
 
 impl IPlugFrameTrait for Frame {
@@ -525,27 +767,38 @@ impl IPlugFrameTrait for Frame {
         ) else {
             return kInvalidArgument;
         };
-        crate::editor::resize_handle(self.window, (rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32);
+        let Some((width, height)) = extent(rect) else { return kInvalidArgument };
+        crate::editor::resize_handle(self.window, width, height);
         // SAFETY: the view the editor named, told the size it now has.
         unsafe { view.onSize(rect) };
         kResultTrue
     }
 }
 
+/// The width and height of a view's rectangle, unless it is empty or out of range: the plugin
+/// fills it in.
+fn extent(rect: &ViewRect) -> Option<(u32, u32)> {
+    let side = |from: i32, to: i32| to.checked_sub(from).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
+    Some((side(rect.left, rect.right)?, side(rect.top, rect.bottom)?))
+}
+
 /// An editor showing: its view, the frame it talks to and the window it is in.
 pub(crate) struct Editor {
     view: ComPtr<IPlugView>,
-    _frame: ComWrapper<Frame>,
+    frame: ComWrapper<Frame>,
     window: crate::editor::Window,
 }
 
 /// One copy of a plugin, set up to play at one rate.
+///
+/// Its fields are let go in the order they are declared: the processor before the component it
+/// is part of, as VST3 wants.
 pub struct Instance {
     module: Arc<Module>,
-    component: ComPtr<IComponent>,
     processor: ComPtr<IAudioProcessor>,
     /// Its edit controller: a class of its own, or the component itself.
     controller: Option<ComPtr<IEditController>>,
+    component: ComPtr<IComponent>,
     separate: bool,
     /// The two ends of the component's connection to its controller, while they are connected.
     connected: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
@@ -561,7 +814,14 @@ pub struct Instance {
     crashed: AtomicU32,
     latency: AtomicU32,
     editor: Mutex<Option<Editor>>,
+    /// Its parameters as its controller described them once set up, by id, and the value (0..1)
+    /// each had then.
+    params: Vec<Param>,
+    values: Vec<ParamValue>,
 }
+
+/// The most parameters read of one plugin.
+const MOST_PARAMS: i32 = 1 << 16;
 
 // SAFETY: VST3 has a copy called from the main thread and the audio thread; which call is made on
 // which is kept to here (main thread through `main_thread`, audio through `Vst3`).
@@ -637,6 +897,8 @@ impl Instance {
             crashed: AtomicU32::new(0),
             latency: AtomicU32::new(0),
             editor: Mutex::new(None),
+            params: Vec::new(),
+            values: Vec::new(),
         };
         made.connect();
         if let Some(controller) = made.controller.clone() {
@@ -650,7 +912,56 @@ impl Instance {
             made.sync_controller();
         }
         made.set_up(rate, max_block, instrument)?;
+        match made.read_params() {
+            Ok(params) => (made.params, made.values) = params.into_iter().unzip(),
+            Err(error) => {
+                // It crashed: letting go of what it holds would call its code again, outside the
+                // guard. It is left as it is, its bundle loaded, as a crashed copy is.
+                std::mem::forget(made);
+                return Err(error);
+            }
+        }
         Ok(made)
+    }
+
+    /// Its parameters, as its controller describes them: those it hides left out, in order of
+    /// id, their range and default in its own units, with the value (0..1) each has now. None
+    /// without a controller; an error if it crashed telling them. Main thread.
+    fn read_params(&self) -> Result<Vec<(Param, ParamValue)>, String> {
+        use ParameterInfo_::ParameterFlags_ as flag;
+        let Some(controller) = self.controller.as_ref() else { return Ok(Vec::new()) };
+        // SAFETY: the controller's own answers, into plain structs it fills.
+        let mut params = self.call(|| unsafe {
+            (0..controller.getParameterCount().clamp(0, MOST_PARAMS))
+                .filter_map(|i| {
+                    let mut info: ParameterInfo = std::mem::zeroed();
+                    if controller.getParameterInfo(i, &mut info) != kResultOk || info.flags & flag::kIsHidden != 0 {
+                        return None;
+                    }
+                    let title: Vec<u16> = info.title.iter().take_while(|c| **c != 0).map(|c| u16::from_ne_bytes(c.to_ne_bytes())).collect();
+                    let plain = |normal: f64| controller.normalizedParamToPlain(info.id, normal.clamp(0.0, 1.0));
+                    let (min, max) = (plain(0.0), plain(1.0));
+                    let (min, max) = if min.is_finite() && max.is_finite() { (min.min(max), max.max(min)) } else { (0.0, 1.0) };
+                    let default = plain(info.defaultNormalizedValue);
+                    let now = controller.getParamNormalized(info.id);
+                    let param = Param {
+                        id: info.id,
+                        name: String::from_utf16_lossy(&title),
+                        min,
+                        max,
+                        default: if default.is_finite() { default.clamp(min, max) } else { min },
+                        // What the processor is handed is the controller's own 0..1, however it maps to the units.
+                        normal_default: if info.defaultNormalizedValue.is_finite() { info.defaultNormalizedValue.clamp(0.0, 1.0) } else { 0.0 },
+                        steps: u32::try_from(info.stepCount).unwrap_or(0),
+                        automatable: info.flags & flag::kCanAutomate != 0 && info.flags & flag::kIsReadOnly == 0,
+                    };
+                    Some((param, if now.is_finite() { now.clamp(0.0, 1.0) } else { 0.0 }))
+                })
+                .collect::<Vec<_>>()
+        })?;
+        params.sort_by_key(|(p, _)| p.id);
+        params.dedup_by_key(|(p, _)| p.id);
+        Ok(params)
     }
 
     /// Calls into the plugin under the guard; once it crashed, never again.
@@ -807,7 +1118,7 @@ impl Instance {
     }
 
     pub fn has_editor(&self) -> bool {
-        crate::editor::EMBEDS && self.controller.is_some()
+        crate::editor::WINDOWS && self.controller.is_some()
     }
 
     /// Shows its editor in a window of ours. Main thread.
@@ -827,27 +1138,29 @@ impl Instance {
         let (supported, rect, resizable) = self.call(|| unsafe {
             let mut rect = ViewRect { left: 0, top: 0, right: 640, bottom: 480 };
             view.getSize(&mut rect);
-            (view.isPlatformTypeSupported(kPlatformTypeHWND) == kResultTrue, rect, view.canResize() == kResultTrue)
+            (view.isPlatformTypeSupported(PLATFORM) == kResultTrue, rect, view.canResize() == kResultTrue)
         })?;
         if !supported {
             return Err(format!("{} cannot show its editor in a window of ours", self.name));
         }
-        let (width, height) = (((rect.right - rect.left).clamp(16, 8192)) as u32, ((rect.bottom - rect.top).clamp(16, 8192)) as u32);
+        let (width, height) = (rect.right.saturating_sub(rect.left).clamp(16, 8192) as u32, rect.bottom.saturating_sub(rect.top).clamp(16, 8192) as u32);
         let window = crate::editor::Window::open(title, width, height, resizable)?;
-        let frame = ComWrapper::new(Frame { window: window.handle() });
+        let frame = ComWrapper::new(Frame::new(window.handle()));
         let frame_ptr = frame.as_com_ref::<IPlugFrame>().map_or(ptr::null_mut(), |f| f.as_ptr());
         // SAFETY: the view is given its frame and embedded in our window, as VST3 orders it.
         let attached = self.call(|| unsafe {
             view.setFrame(frame_ptr);
-            view.attached(window.handle(), kPlatformTypeHWND)
-        })?;
-        if attached != kResultOk {
+            view.attached(window.handle(), PLATFORM)
+        });
+        if attached != Ok(kResultOk) {
             // SAFETY: as above.
             let _ = self.call(|| unsafe { view.setFrame(ptr::null_mut()) });
-            return Err(format!("{} would not show its editor in a window of ours", self.name));
+            // What it set its run loop to before it failed goes with it.
+            frame.stop();
+            return Err(attached.err().unwrap_or_else(|| format!("{} would not show its editor in a window of ours", self.name)));
         }
         window.show();
-        *self.editor.lock().unwrap_or_else(PoisonError::into_inner) = Some(Editor { view, _frame: frame, window });
+        *self.editor.lock().unwrap_or_else(PoisonError::into_inner) = Some(Editor { view, frame, window });
         Ok(())
     }
 
@@ -863,15 +1176,61 @@ impl Instance {
             editor.view.removed();
             editor.view.setFrame(ptr::null_mut());
         });
+        editor.frame.stop();
         drop(editor);
     }
 
-    /// An editor closed by the user goes. Main thread.
-    pub(crate) fn idle(&self) {
+    /// Runs what its editor's run loop has due, and an editor closed by the user goes; when its
+    /// run loop's next timer is due. Main thread.
+    pub(crate) fn idle(&self) -> Option<Instant> {
+        let due = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|e| e.frame.due());
+        if let Some((files, timers)) = due {
+            let frame = || self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|e| e.frame.clone());
+            for ((id, handler, fd), ended) in files {
+                // One that a handler before it let go of is not called.
+                if !frame().is_some_and(|f| f.watches(id)) {
+                    continue;
+                }
+                // SAFETY: a handler the editor registered, called on the main thread as VST3 asks.
+                let _ = self.call(|| unsafe { handler.onFDIsSet(fd) });
+                if ended && let Some(f) = frame() {
+                    f.forget(id);
+                }
+            }
+            for handler in timers {
+                if !frame().is_some_and(|f| f.times(&handler)) {
+                    continue;
+                }
+                // SAFETY: as above.
+                let _ = self.call(|| unsafe { handler.onTimer() });
+            }
+        }
+        // A window the user resized: its editor is told the size, as far as it takes it, and the
+        // window is made the size it took, or the one it still has when it refuses.
+        let resized = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|e| e.window.user_size().map(|size| (e.view.clone(), size)));
+        if let Some((view, (width, height))) = resized {
+            let side = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+            // SAFETY: the editor's view, asked on the main thread to fit the size, then given it.
+            let has = self.call(|| unsafe {
+                let mut rect = ViewRect { left: 0, top: 0, right: side(width), bottom: side(height) };
+                view.checkSizeConstraint(&mut rect);
+                let has = view.onSize(&mut rect) == kResultOk || view.getSize(&mut rect) == kResultOk;
+                has.then_some(rect)
+            });
+            if let Ok(has) = has
+                && let Some(editor) = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
+            {
+                match has.as_ref().and_then(extent) {
+                    Some((width, height)) => editor.window.resize(width, height),
+                    None => editor.window.revert(),
+                }
+            }
+        }
         let closed = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|e| e.window.closed() || self.crash().is_some());
         if closed {
             self.close_editor();
         }
+        self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|e| e.frame.next())
     }
 }
 
@@ -905,8 +1264,17 @@ pub struct Vst3 {
     handle: u64,
     instrument: bool,
     processing: bool,
+    /// The rate it plays at.
+    rate: f64,
     events: ComWrapper<Events>,
     changes: ComWrapper<Changes>,
+    /// The parameter changes it reports in a block.
+    reported: ComWrapper<Changes>,
+    /// The parameter changes of the next block.
+    pending: Vec<Change>,
+    /// The value (0..1) each of its parameters was last sent, in the order of `Instance::params`:
+    /// where a change jumps from.
+    last: Vec<ParamValue>,
     /// The sound handed to an effect, and room for output channels past the render's two.
     input: Vec<Vec<f32>>,
     extra: Vec<Vec<f32>>,
@@ -925,26 +1293,30 @@ pub fn load(path: &Path, id: &str, state: &[u8], rate: f32, max_block: usize) ->
         let module = Module::open(&path)?;
         let instrument = module.plugins.iter().find(|d| d.id == id).is_some_and(|d| d.instrument);
         let instance = Instance::new(&module, &id, &state, rate, max_block, instrument)?;
-        Ok(Box::new(Vst3::new(instance, instrument, max_block)) as Box<dyn Played>)
+        Ok(Box::new(Vst3::new(instance, instrument, rate, max_block)) as Box<dyn Played>)
     })?
 }
 
 impl Vst3 {
-    fn new(instance: Instance, instrument: bool, max_block: usize) -> Vst3 {
+    fn new(instance: Instance, instrument: bool, rate: f32, max_block: usize) -> Vst3 {
         let ins = instance.ins.first().copied().unwrap_or(0).max(0) as usize;
         let outs = instance.outs.first().copied().unwrap_or(0).max(0) as usize;
         let handle = NEXT.fetch_add(1, Ordering::Relaxed);
+        let last = instance.values.clone();
         let instance = Arc::new(instance);
         INSTANCES.lock().unwrap_or_else(PoisonError::into_inner).push((handle, Arc::downgrade(&instance)));
         let room = |n: usize| (0..n).map(|_| vec![0.0; max_block]).collect::<Vec<_>>();
-        let queues = (0..MAX_EDITS).map(|_| ComWrapper::new(Queue { point: Cell::new((0, 0.0)) })).collect();
         Vst3 {
             instance: Some(instance),
             handle,
             instrument,
             processing: false,
+            rate: f64::from(rate),
             events: ComWrapper::new(Events { list: RefCell::new(Vec::with_capacity(512)) }),
-            changes: ComWrapper::new(Changes { queues, count: Cell::new(0) }),
+            changes: Changes::new(),
+            reported: Changes::new(),
+            pending: Vec::with_capacity(MAX_EDITS),
+            last,
             input: room(ins),
             extra: room(outs.saturating_sub(2)),
             in_ptrs: Vec::with_capacity(ins),
@@ -953,17 +1325,51 @@ impl Vst3 {
     }
 }
 
+/// Where the song is, as VST3 tells a plugin playing at `rate`: its tempo, signature, play state
+/// and position in samples and in quarter notes. No loop, and no clock but the song's, is told.
+fn context_of(t: &Transport, rate: f64) -> ProcessContext {
+    use ProcessContext_::StatesAndFlags_ as flag;
+    let music = |quarters: f64| if quarters.is_finite() { quarters } else { 0.0 };
+    #[allow(clippy::unnecessary_cast)] // C enum is u32 on Unix, i32 on Windows MSVC.
+    let known = (flag::kTempoValid | flag::kTimeSigValid | flag::kProjectTimeMusicValid | flag::kBarPositionValid) as u32;
+    #[allow(clippy::unnecessary_cast)]
+    let playing = if t.playing { flag::kPlaying as u32 } else { 0 };
+    #[allow(clippy::unnecessary_cast)]
+    let cycling = if t.cycle.is_some() { (flag::kCycleActive | flag::kCycleValid) as u32 } else { 0 };
+    ProcessContext {
+        state: known | playing | cycling,
+        sampleRate: rate,
+        // The render's own count of frames: one played is one more, however the seconds round.
+        projectTimeSamples: t.samples.max(0),
+        systemTime: 0,
+        continousTimeSamples: 0,
+        projectTimeMusic: music(t.quarters),
+        barPositionMusic: music(t.bar_start),
+        cycleStartMusic: t.cycle.map_or(0.0, |c| music(c.start)),
+        cycleEndMusic: t.cycle.map_or(0.0, |c| music(c.end)),
+        tempo: if t.tempo.is_finite() && t.tempo > 0.0 { t.tempo } else { 120.0 },
+        timeSigNumerator: i32::try_from(t.beats.max(1)).unwrap_or(i32::MAX),
+        timeSigDenominator: i32::try_from(t.unit.max(1)).unwrap_or(i32::MAX),
+        chord: Chord { keyNote: 0, rootNote: 0, chordMask: 0 },
+        smpteOffsetSubframes: 0,
+        frameRate: FrameRate { framesPerSecond: 0, flags: 0 },
+        samplesToNextClock: 0,
+    }
+}
+
 impl Played for Vst3 {
-    fn process(&mut self, notes: &[Note], l: &mut [f32], r: &mut [f32]) {
+    fn process(&mut self, notes: &[Note], transport: &Transport, l: &mut [f32], r: &mut [f32]) {
         let Some(instance) = self.instance.as_ref().filter(|i| i.crash().is_none()) else {
             if self.instrument {
                 l.fill(0.0);
                 r.fill(0.0);
             }
+            self.pending.clear();
             return;
         };
         let frames = l.len().min(r.len()).min(self.input.first().map_or(usize::MAX, Vec::len)).min(self.extra.first().map_or(usize::MAX, Vec::len));
         if frames == 0 {
+            self.pending.clear();
             return;
         }
         AUDIO.with(|audio| audio.set(true));
@@ -1002,14 +1408,38 @@ impl Played for Vst3 {
             }));
         }
         // The edits its editor made since the last block, at its start.
-        let mut count = 0;
+        self.changes.clear();
         if let Ok(mut edits) = instance.edits.try_lock() {
-            for ((id, value), queue) in edits.drain(..).zip(&self.changes.queues) {
-                queue.point.set((id, value));
-                count += 1;
+            for (id, value) in edits.drain(..) {
+                if let Some(queue) = self.changes.queue(id).and_then(|at| self.changes.queues.get(at)) {
+                    queue.jump(0, value, value);
+                }
+                if let Ok(at) = instance.params.binary_search_by_key(&id, |p| p.id)
+                    && let Some(was) = self.last.get_mut(at)
+                {
+                    *was = value;
+                }
             }
         }
-        self.changes.count.set(count);
+        // The automation's, on the block's frames, to the parameters it may change. A change is a
+        // jump: the value it comes from stays to the frame before (a plugin that ramps between
+        // points would otherwise start toward it early).
+        let end = frames as int32 - 1;
+        for c in self.pending.drain(..) {
+            let Ok(at) = instance.params.binary_search_by_key(&c.id, |p| p.id) else { continue };
+            if !c.value.is_finite() || !instance.params[at].automatable {
+                continue;
+            }
+            let (frame, value) = (int32::try_from(c.at).unwrap_or(int32::MAX).min(end), f64::from(c.value.clamp(0.0, 1.0)));
+            if let Some(queue) = self.changes.queue(c.id).and_then(|q| self.changes.queues.get(q)) {
+                queue.jump(frame, value, self.last.get(at).copied().unwrap_or(value));
+            }
+            if let Some(was) = self.last.get_mut(at) {
+                *was = value;
+            }
+        }
+        // Room for the changes it reports (its meters, say), which are not read yet.
+        self.reported.clear();
 
         let ins = self.input.len();
         for (i, side) in self.input.iter_mut().enumerate() {
@@ -1044,7 +1474,9 @@ impl Played for Vst3 {
             let channels = declared.min(self.out_ptrs.len());
             *first = bus(&mut self.out_ptrs, channels);
         }
-        let (events, changes) = (self.events.as_com_ref::<IEventList>(), self.changes.as_com_ref::<IParameterChanges>());
+        let (events, changes, reported) =
+            (self.events.as_com_ref::<IEventList>(), self.changes.as_com_ref::<IParameterChanges>(), self.reported.as_com_ref::<IParameterChanges>());
+        let mut context = context_of(transport, self.rate);
         let mut data = ProcessData {
             processMode: ProcessModes_::kRealtime as i32,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
@@ -1054,10 +1486,10 @@ impl Played for Vst3 {
             inputs: inputs.as_mut_ptr(),
             outputs: outputs.as_mut_ptr(),
             inputParameterChanges: changes.map_or(ptr::null_mut(), |c| c.as_ptr()),
-            outputParameterChanges: ptr::null_mut(),
+            outputParameterChanges: reported.map_or(ptr::null_mut(), |c| c.as_ptr()),
             inputEvents: events.map_or(ptr::null_mut(), |e| e.as_ptr()),
             outputEvents: ptr::null_mut(),
-            processContext: ptr::null_mut(),
+            processContext: &mut context,
         };
         if self.instrument || declared == 0 {
             l[..frames].fill(0.0);
@@ -1093,8 +1525,12 @@ impl Played for Vst3 {
     }
 
     fn save(&mut self) -> Option<Vec<u8>> {
+        self.saver().and_then(|read| read())
+    }
+
+    fn saver(&self) -> Option<Saver> {
         let instance = self.instance.clone()?;
-        main_thread::run(move || instance.save()).ok().flatten()
+        Some(Box::new(move || main_thread::run(move || instance.save()).ok().flatten()))
     }
 
     fn handle(&self) -> u64 {
@@ -1103,6 +1539,16 @@ impl Played for Vst3 {
 
     fn latency(&self) -> usize {
         self.instance.as_ref().map_or(0, |instance| instance.latency.load(Ordering::Acquire) as usize)
+    }
+
+    fn params(&self) -> Vec<Param> {
+        self.instance.as_ref().map_or_else(Vec::new, |instance| instance.params.clone())
+    }
+
+    fn automate(&mut self, changes: &[Change]) {
+        self.pending.clear();
+        let room = self.pending.capacity();
+        self.pending.extend(changes.iter().take(room).copied());
     }
 }
 
@@ -1119,4 +1565,71 @@ impl Drop for Vst3 {
 #[cfg(test)]
 pub(crate) fn remember(module: &Arc<Module>) {
     MODULES.lock().unwrap_or_else(PoisonError::into_inner).push((module.path.clone(), Arc::downgrade(module)));
+}
+
+#[cfg(test)]
+mod run_loop_tests {
+    use super::*;
+
+    #[test]
+    fn a_size_no_window_can_have_is_not_taken_for_one() {
+        let rect = |left, right| ViewRect { left, top: 0, right, bottom: 100 };
+        assert_eq!(extent(&rect(20, 320)), Some((300, 100)));
+        assert_eq!(extent(&rect(0, 0)), None);
+        assert_eq!(extent(&rect(10, -10)), None);
+        assert_eq!(extent(&rect(i32::MIN, i32::MAX)), None, "out of range, not an overflow");
+    }
+
+    /// An editor's handler that does nothing with what it is told.
+    struct Quiet;
+
+    impl Class for Quiet {
+        type Interfaces = (IEventHandler,);
+    }
+
+    impl IEventHandlerTrait for Quiet {
+        unsafe fn onFDIsSet(&self, _fd: FileDescriptor) {}
+    }
+
+    /// The registration numbers standing for `fd`.
+    fn registrations(frame: &Frame, fd: FileDescriptor) -> Vec<u64> {
+        frame.watched.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(_, _, f)| *f == fd).map(|(id, _, _)| *id).collect()
+    }
+
+    #[test]
+    fn a_file_that_ends_lets_go_of_that_file_only() {
+        let frame = Frame::new(ptr::null_mut());
+        let quiet = ComWrapper::new(Quiet);
+        let handler = quiet.to_com_ptr::<IEventHandler>().unwrap();
+        // SAFETY: a live handler, kept by the frame for as long as it watches.
+        unsafe {
+            assert_eq!(frame.registerEventHandler(handler.as_ptr(), 1001), kResultOk);
+            assert_eq!(frame.registerEventHandler(handler.as_ptr(), 1002), kResultOk);
+        }
+        let (first, second) = (registrations(&frame, 1001)[0], registrations(&frame, 1002)[0]);
+        frame.forget(first);
+        assert!(!frame.watches(first));
+        assert!(frame.watches(second), "the handler's other file is still watched");
+        // SAFETY: as above.
+        assert_eq!(unsafe { frame.unregisterEventHandler(handler.as_ptr()) }, kResultOk);
+        assert!(!frame.watches(second));
+    }
+
+    #[test]
+    fn a_file_registered_again_while_its_end_is_told_stays_watched() {
+        let frame = Frame::new(ptr::null_mut());
+        let quiet = ComWrapper::new(Quiet);
+        let handler = quiet.to_com_ptr::<IEventHandler>().unwrap();
+        // SAFETY: a live handler, kept by the frame for as long as it watches.
+        assert_eq!(unsafe { frame.registerEventHandler(handler.as_ptr(), 1003) }, kResultOk);
+        let ended = registrations(&frame, 1003)[0];
+        // Told of the end, the handler lets go and registers a new file under the same number.
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(frame.unregisterEventHandler(handler.as_ptr()), kResultOk);
+            assert_eq!(frame.registerEventHandler(handler.as_ptr(), 1003), kResultOk);
+        }
+        frame.forget(ended);
+        assert_eq!(registrations(&frame, 1003).len(), 1, "the new registration is not the one that ended");
+    }
 }

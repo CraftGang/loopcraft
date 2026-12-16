@@ -35,6 +35,15 @@ pub(crate) struct State {
     opened: Option<Result<String, String>>,
     /// Whether the host is currently opening an audio output in the background.
     opening: bool,
+    /// What the host delivers now comes from it alone, not from a change of settings the user
+    /// waits for (it opened the output again by itself): a failure as the last is not said again.
+    unasked: bool,
+    /// The output is known not to play: the status line said so, and says when it is back.
+    down: bool,
+    /// Times the host said it opened the output: each may be at another rate than the last.
+    pub outputs: u64,
+    /// The failure the status line last said.
+    said: Option<String>,
     midi: Option<Box<dyn MidiInputHost>>,
     /// The MIDI input ports last handed to the host to open.
     midi_applied: Option<BTreeSet<String>>,
@@ -57,7 +66,7 @@ pub(crate) struct State {
     /// Audio output, audio input, MIDI input and MIDI output names, listed when a device tab opens and on Rescan.
     devices: Option<[Vec<String>; 4]>,
     /// The command or script whose shortcut cell is waiting for a key combination.
-    capture: Option<Bound>,
+    pub(crate) capture: Option<Bound>,
     /// What the Keyboard tab's list is narrowed to.
     search: String,
     /// The user's scripts as the Keyboard tab lists them, and when they were read (see [`scripts`]).
@@ -81,6 +90,10 @@ impl State {
             applied: None,
             opened: None,
             opening: false,
+            unasked: false,
+            down: false,
+            outputs: 0,
+            said: None,
             midi: None,
             midi_applied: None,
             midi_out: None,
@@ -432,13 +445,10 @@ fn sync(app: &mut LoopcraftApp, ctx: &egui::Context) {
         app.settings.tone = None;
         app.exec("channel.noteOff", json!({"channel": channel, "key": loopcraft_project::ROOT_KEY}));
     }
-    if let Some(opened) = app.settings.host.as_mut().and_then(|host| host.poll()) {
-        if let Err(e) = &opened {
-            // The app runs on, silent, and says why.
-            app.status = format!("No audio: {e}");
-        }
-        app.settings.opening = false;
-        app.settings.opened = Some(opened);
+    while let Some(opened) = app.settings.host.as_mut().and_then(|host| host.poll()) {
+        delivered(app, opened);
+        // What follows the output (input monitoring) comes before this in a frame.
+        ctx.request_repaint();
     }
     apply_sight(app, ctx, false);
     let revision = prefs::revision();
@@ -471,20 +481,40 @@ fn sync(app: &mut LoopcraftApp, ctx: &egui::Context) {
     }
     let Some(host) = app.settings.host.as_mut() else { return };
     app.settings.applied = Some(audio);
+    app.settings.unasked = false;
     match host.start_apply(&prefs) {
-        Some(opened) => {
-            if let Err(e) = &opened {
-                // The app runs on, silent, and says why.
-                app.status = format!("No audio: {e}");
-            }
-            app.settings.opening = false;
-            app.settings.opened = Some(opened);
-        }
+        Some(opened) => delivered(app, opened),
         None => {
             app.settings.opening = true;
             app.settings.opened = None;
         }
     }
+}
+
+/// What the host opened (or why it could not), said on the status line: a failure once, and the
+/// output back once it is. A change of settings that fails is always said, as the user waits for
+/// it; a failure the host meets again by itself as it opens the output again (every few seconds
+/// while a sound server is down) leaves the status line to whatever has been said since.
+fn delivered(app: &mut LoopcraftApp, opened: Result<String, String>) {
+    match &opened {
+        Err(e) => {
+            // The app runs on, silent, and says why.
+            if !app.settings.unasked || app.settings.said.as_ref() != Some(e) {
+                app.status = format!("No audio: {e}");
+            }
+            (app.settings.said, app.settings.down) = (Some(e.clone()), true);
+        }
+        Ok(name) => {
+            if app.settings.down {
+                app.status = format!("Audio output back: {}", name.lines().next().unwrap_or_default());
+            }
+            (app.settings.said, app.settings.down) = (None, false);
+            app.settings.outputs += 1;
+        }
+    }
+    app.settings.opening = false;
+    app.settings.unasked = true;
+    app.settings.opened = Some(opened);
 }
 
 pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
@@ -494,7 +524,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
         app.settings.devices = None;
         return;
     };
-    if !widgets::window(app, ctx, egui::Id::new("settings"), "Settings", workspace.center() - SIZE / 2.0, workspace, frame, |app, ui| body(app, ui, tab)) {
+    if !widgets::window(app, ctx, egui::Id::unique("settings"), "Settings", workspace.center() - SIZE / 2.0, workspace, frame, |app, ui| body(app, ui, tab)) {
         app.session.view.settings = None;
     }
 }
@@ -1094,8 +1124,10 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     toggle(app, ui, "settings.general.metronome", rows.next(ui, "Metronome"), "metronome", current, "A click on every beat while playing");
     let hint = "When LoopCraft starts: open the project you last opened or saved, instead of a new one";
     toggle(app, ui, "settings.general.reopen", rows.next(ui, "Reopen last project"), "reopen_last", current, hint);
-    let hint = "When LoopCraft starts without a project: show the welcome window (Help ▸ Welcome)";
+    let hint = "When LoopCraft starts without a project: show the welcome window (Help > Welcome)";
     toggle(app, ui, "settings.general.welcome", rows.next(ui, "Welcome on start"), "show_welcome", current, hint);
+    let hint = "A double-click on a pattern opens the piano roll, even when the pattern is only steps (off: those open in the channel rack)";
+    toggle(app, ui, "settings.general.alwaysPianoRoll", rows.next(ui, "Always open piano roll"), "always_piano_roll", current, hint);
     let hint = "High contrast: stronger lettering and outlines around every control, in the theme you use";
     let (high_contrast, reduce_motion) = (t::high_contrast(), !t::eases());
     let setting = ("high_contrast", "High contrast");
@@ -1892,7 +1924,7 @@ mod tests {
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0) / ctx.zoom_factor());
         ctx.begin_pass(egui::RawInput { screen_rect: Some(window), ..Default::default() });
         let content = ctx.content_rect();
-        let mut ui = egui::Ui::new(ctx.clone(), egui::Id::new("first pass"), egui::UiBuilder::new().max_rect(content));
+        let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("first pass"), egui::UiBuilder::new().max_rect(content));
         app.frame(&mut ui);
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
@@ -1913,7 +1945,7 @@ mod tests {
             ctx.begin_pass(egui::RawInput { screen_rect: Some(window), ..Default::default() });
             *says.borrow_mut() = arriving;
             let (content, ppp) = (ctx.content_rect(), ctx.pixels_per_point());
-            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::new("pass"), egui::UiBuilder::new().max_rect(content));
+            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("pass"), egui::UiBuilder::new().max_rect(content));
             app.frame(&mut ui);
             let mut output = ctx.end_pass();
             output.textures_delta.clear();
@@ -1966,7 +1998,7 @@ mod tests {
             let mut input = egui::RawInput { time: Some(time), ..egui::RawInput::default() };
             input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(native);
             ctx.begin_pass(input);
-            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::new("pass"), egui::UiBuilder::new().max_rect(ctx.content_rect()));
+            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("pass"), egui::UiBuilder::new().max_rect(ctx.content_rect()));
             app.frame(&mut ui);
             let ppp = ctx.pixels_per_point();
             let mut output = ctx.end_pass();
@@ -2050,7 +2082,7 @@ mod tests {
         app.session.view.settings = Some(Tab::General);
         let pass = |app: &mut LoopcraftApp, events: Vec<egui::Event>| {
             ctx.begin_pass(egui::RawInput { events, ..Default::default() });
-            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::new("pass"), egui::UiBuilder::new().max_rect(ctx.content_rect()));
+            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("pass"), egui::UiBuilder::new().max_rect(ctx.content_rect()));
             app.frame(&mut ui);
             ctx.end_pass().textures_delta.clear();
         };
@@ -2145,6 +2177,78 @@ mod tests {
         assert!(!app.settings.opening);
         assert!(app.status.contains("No audio: audio server busy"));
         assert_eq!(app.settings.opened, Some(Err("audio server busy".into())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A host that keeps the output playing by itself, as the desktop one does: what it delivers
+    /// after the first open comes unasked.
+    struct Keeper(Rc<RefCell<Vec<Result<String, String>>>>);
+
+    impl AudioSettingsHost for Keeper {
+        fn outputs(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn inputs(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn apply(&mut self, _: &prefs::Prefs) -> Result<String, String> {
+            Err("the interface must not wait for a device".into())
+        }
+
+        fn start_apply(&mut self, _: &prefs::Prefs) -> Option<Result<String, String>> {
+            None
+        }
+
+        fn poll(&mut self) -> Option<Result<String, String>> {
+            let mut queue = self.0.borrow_mut();
+            (!queue.is_empty()).then(|| queue.remove(0))
+        }
+    }
+
+    #[test]
+    fn what_the_host_says_by_itself_reaches_the_status_line_once() {
+        let dir = sandbox("reopen");
+        let ctx = egui::Context::default();
+        let queue = Rc::new(RefCell::new(Vec::new()));
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_audio_settings(Box::new(Keeper(queue.clone())));
+        let deliver = |app: &mut LoopcraftApp, outcomes: &[Result<&str, &str>]| {
+            queue.borrow_mut().extend(outcomes.iter().map(|o| o.map(str::to_string).map_err(str::to_string)));
+            sync(app, &ctx);
+        };
+        let down = Err("Host is down");
+
+        // Nothing to open at start (the sound server is not up): said.
+        sync(&mut app, &ctx);
+        deliver(&mut app, &[down]);
+        assert_eq!(app.status, "No audio: Host is down");
+        // The host tries again by itself and fails as before: the status line is left alone.
+        app.status = "Saved".into();
+        deliver(&mut app, &[down, down]);
+        assert_eq!(app.status, "Saved");
+        // Another reason is said.
+        deliver(&mut app, &[Err("busy")]);
+        assert_eq!(app.status, "No audio: busy");
+        // It opens: the output is back, and that is said once.
+        deliver(&mut app, &[Ok("Speakers\n48000 Hz, 2 ch")]);
+        assert_eq!(app.status, "Audio output back: Speakers");
+        assert_eq!(app.settings.opened, Some(Ok("Speakers\n48000 Hz, 2 ch".into())));
+        app.status = "Saved".into();
+        sync(&mut app, &ctx);
+        assert_eq!(app.status, "Saved");
+
+        // It stops while playing and comes back on its own, between two frames: both are seen.
+        deliver(&mut app, &[Err("the output stopped; opening it again"), Ok("Speakers")]);
+        assert_eq!(app.status, "Audio output back: Speakers");
+
+        // A change of settings that fails as the host failed before is said all the same.
+        deliver(&mut app, &[down]);
+        app.status = "Saved".into();
+        app.exec("options.set", json!({"buffer_size": 512}));
+        sync(&mut app, &ctx);
+        deliver(&mut app, &[down]);
+        assert_eq!(app.status, "No audio: Host is down");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

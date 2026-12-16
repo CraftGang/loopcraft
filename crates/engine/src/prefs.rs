@@ -30,7 +30,7 @@ pub const COMMANDS: &[Command] = &[
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
          monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5; null = the system's text scale), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
+         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
         set,
     ),
     no_history(cmd(
@@ -188,6 +188,9 @@ pub struct Prefs {
     pub reopen_last: bool,
     /// The welcome window shows when LoopCraft starts on no project.
     pub show_welcome: bool,
+    /// A double-click on a pattern opens it in the piano roll even when it is only steps, which
+    /// otherwise open in the channel rack.
+    pub always_piano_roll: bool,
     /// Lettering and the outlines of controls stand out more from what they are on; `None`
     /// follows the system's high-contrast setting.
     pub high_contrast: Option<bool>,
@@ -228,6 +231,7 @@ impl Default for Prefs {
             recent_projects: Vec::new(),
             reopen_last: false,
             show_welcome: true,
+            always_piano_roll: false,
             high_contrast: None,
             reduce_motion: None,
         }
@@ -430,6 +434,22 @@ pub const KEYS: &[&str] = &[
     "F34",
     "F35",
     "BrowserBack",
+    "BrowserForward",
+    "BrowserRefresh",
+    "BrowserSearch",
+    "BrowserHome",
+    "BrowserFavorites",
+    "BrowserStop",
+    "MediaPlayPause",
+    "MediaTrackNext",
+    "MediaTrackPrevious",
+    "MediaStop",
+    "AudioVolumeMute",
+    "AudioVolumeDown",
+    "AudioVolumeUp",
+    "LaunchMail",
+    "LaunchApp1",
+    "LaunchApp2",
     "ShiftLeft",
     "ShiftRight",
     "ControlLeft",
@@ -439,6 +459,18 @@ pub const KEYS: &[&str] = &[
     "SuperLeft",
     "SuperRight",
     "IntlBackslash",
+    "CapsLock",
+    "NumLock",
+    "ScrollLock",
+    "PrintScreen",
+    "Pause",
+    "Menu",
+    "Fn",
+    "Eject",
+    "Help",
+    "Power",
+    "Sleep",
+    "Clear",
 ];
 
 /// The other names the frontend knows keys by (beside a letter in lower case, `KeyA`, `Digit0`
@@ -467,7 +499,6 @@ pub const KEY_ALIASES: &[(&str, &str)] = &[
     ("OSRight", "SuperRight"),
     ("MetaLeft", "SuperLeft"),
     ("MetaRight", "SuperRight"),
-    ("Help", "Insert"),
 ];
 
 /// The one name in [`KEYS`] of the key `name` names (by that name or another), if any.
@@ -566,8 +597,12 @@ impl Prefs {
         // keeps its combination, and of two scripts the first by name does (`options.shortcut`
         // moves a combination; a file or `options.set` cannot share one).
         if !self.script_shortcuts.is_empty() {
-            let mut taken: BTreeSet<String> =
-                ALL.iter().filter(|c| !gridkeys::on_grid(c.id)).map(|c| self.shortcut_of(c.id).to_string()).filter(|keys| !keys.is_empty()).collect();
+            let mut taken: BTreeSet<String> = ALL
+                .iter()
+                .filter(|c| c.scope.is_empty() && !gridkeys::on_grid(c.id))
+                .map(|c| self.shortcut_of(c.id).to_string())
+                .filter(|keys| !keys.is_empty())
+                .collect();
             let all = crate::scripts::scan();
             self.script_shortcuts = std::mem::take(&mut self.script_shortcuts)
                 .into_iter()
@@ -708,6 +743,11 @@ pub fn reopen() -> Option<String> {
     with(|prefs| prefs.recent_projects.first().filter(|path| prefs.reopen_last && std::path::Path::new(path).is_file()).cloned())
 }
 
+/// Whether a double-click on a pattern always opens the piano roll, steps or not (Settings ▸ General).
+pub fn always_piano_roll() -> bool {
+    with(|prefs| prefs.always_piano_roll)
+}
+
 /// Whether the app starts on the welcome window: when it `opened` no project (none was named, and
 /// none was reopened) and the user has not turned the window off (Settings ▸ General).
 pub fn welcome(opened: bool) -> bool {
@@ -766,6 +806,21 @@ pub(crate) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     commit(s, prefs.clamped())
 }
 
+/// The keys a combination stands for where a place runs its own commands (a scope: see
+/// `Command::scope`), which match keys as typed: = is the key with + on it, and Shift does not
+/// count with + or −, which take it to type on some keyboards. Two combinations that stand for the
+/// same keys there clash.
+pub fn scoped_keys(shortcut: &str) -> String {
+    let mut parts: Vec<&str> = shortcut.split('+').collect();
+    if let Some(key) = parts.last_mut().filter(|key| **key == "Equals") {
+        *key = "Plus";
+    }
+    if matches!(parts.last(), Some(&"Plus" | &"Minus")) {
+        parts.retain(|part| *part != "Shift");
+    }
+    parts.join("+")
+}
+
 /// Binds a combination to a command or one of the user's scripts, taking it from whichever
 /// command or script had it.
 fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
@@ -794,17 +849,23 @@ fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
         Some(given) => given.and_then(spelled).ok_or_else(|| Error::BadParam(format!("{} is not a shortcut: write it like Ctrl+Shift+K", p["shortcut"])))?,
     };
     let grid = id.is_some_and(gridkeys::on_grid);
-    if let Some(why) = gridkeys::reserved(&wanted).filter(|_| grid) {
-        return Err(Error::BadParam(format!("{wanted} cannot run a piano roll grid command: {why}")));
+    let scope = id.and_then(|id| ALL.iter().find(|c| c.id == id)).map_or("", |c| c.scope);
+    if let Some(why) = gridkeys::reserved(&wanted).filter(|_| grid || scope == crate::PLAYLIST_GRID) {
+        return Err(Error::BadParam(format!("{wanted} cannot run a grid command: {why}")));
     }
     let mut prefs = s.prefs();
-    // The piano roll grid's commands have keys of their own there: they share none with the rest,
-    // and none with the scripts, which run everywhere else.
-    let taken = |keys: &str| !wanted.is_empty() && keys == wanted;
-    let rivals = |other: &&str| Some(*other) != id && gridkeys::on_grid(other) == grid;
-    let unbound: Vec<&str> = ALL.iter().map(|c| c.id).filter(rivals).filter(|other| taken(prefs.shortcut_of(other))).collect();
-    let unbound_scripts: Vec<String> =
-        prefs.script_shortcuts.iter().filter(|(other, keys)| !grid && Some(other.as_str()) != script && taken(keys)).map(|(other, _)| other.clone()).collect();
+    let taken = |keys: &str| !wanted.is_empty() && if scope.is_empty() { keys == wanted } else { scoped_keys(keys) == scoped_keys(&wanted) };
+    let unbound: Vec<&str> = ALL
+        .iter()
+        .filter(|c| Some(c.id) != id && c.scope == scope && gridkeys::on_grid(c.id) == grid && taken(prefs.shortcut_of(c.id)))
+        .map(|c| c.id)
+        .collect();
+    let unbound_scripts: Vec<String> = prefs
+        .script_shortcuts
+        .iter()
+        .filter(|(other, keys)| scope.is_empty() && !grid && Some(other.as_str()) != script && taken(keys))
+        .map(|(other, _)| other.clone())
+        .collect();
     for other in &unbound_scripts {
         prefs.script_shortcuts.remove(other);
     }
@@ -926,20 +987,20 @@ pub(crate) mod tests {
             (spelled("Ctrl+a"), spelled("Shift+KeyQ"), spelled("Numpad7"), spelled("Return")),
             (Some("Ctrl+A".into()), Some("Shift+Q".into()), Some("7".into()), Some("Enter".into()))
         );
-        // Help is Insert, NumpadEqual is Equals: each takes the key from the command that had it.
-        for (other, holder, own) in [("Help", "pianoRoll.addNote", "Insert"), ("NumpadEqual", "pianoRoll.lengthen", "Equals")] {
-            let out = bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": other})).unwrap();
-            assert_eq!((&out["unbound"], shortcut_of("pianoRoll.deleteNotes")), (&json!([holder]), own.to_string()), "{other}");
-            bind(s, json!({"command": "pianoRoll.deleteNotes"})).unwrap();
-            bind(s, json!({"command": holder})).unwrap();
-        }
+        // NumpadEqual is Equals: it takes the key from the command that had it.
+        let out = bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": "NumpadEqual"})).unwrap();
+        assert_eq!((&out["unbound"], shortcut_of("pianoRoll.deleteNotes")), (&json!(["pianoRoll.lengthen"]), "Equals".to_string()));
+        bind(s, json!({"command": "pianoRoll.deleteNotes"})).unwrap();
+        bind(s, json!({"command": "pianoRoll.lengthen"})).unwrap();
         // A name for no key the keyboard has is refused: it could be another name for one that is taken.
         assert!(matches!(bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": "Ctrl+Hyperspace"})), Err(Error::BadParam(_))));
         for tab in ["Tab", "Shift+Tab", "Escape", "Esc"] {
-            let Err(Error::BadParam(why)) = bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": tab})) else { panic!("{tab} was accepted") };
-            assert!(why.contains("grid"), "{why}");
+            for id in ["pianoRoll.deleteNotes", "playlist.cursorDelete"] {
+                let Err(Error::BadParam(why)) = bind(s, json!({"command": id, "shortcut": tab})) else { panic!("{id} accepted {tab}") };
+                assert!(why.contains("grid"), "{why}");
+                assert_eq!(shortcut_of(id), "Delete");
+            }
         }
-        assert_eq!(shortcut_of("pianoRoll.deleteNotes"), "Delete");
         assert_eq!((shortcut_of("pianoRoll.moveLeft"), shortcut_of("marker.prev")), ("Alt+Left".into(), "Alt+Left".into()));
 
         // '' unbinds; leaving the shortcut out gives the command its own back, taking it from its holder.
@@ -947,6 +1008,38 @@ pub(crate) mod tests {
         assert_eq!(shortcut_of("edit.undo"), "");
         let out = bind(s, json!({"command": "file.save"})).unwrap();
         assert_eq!((&out["unbound"], &out["shortcuts"]), (&json!(["file.open"]), &json!({"file.open": "", "edit.undo": ""})));
+
+        // A shortcut of the playlist's grid clashes only with the grid's: Alt+Left stays the marker's too.
+        let out = bind(s, json!({"command": "playlist.cursorEarlier", "shortcut": "Ctrl+S"})).unwrap();
+        assert_eq!((&out["unbound"], shortcut_of("file.save")), (&json!([]), "Ctrl+S".into()));
+        let out = bind(s, json!({"command": "playlist.cursorDelete", "shortcut": "Ctrl+S"})).unwrap();
+        assert_eq!((&out["unbound"], shortcut_of("playlist.cursorEarlier")), (&json!(["playlist.cursorEarlier"]), String::new()));
+        let out = bind(s, json!({"command": "playlist.cursorEarlier"})).unwrap();
+        assert_eq!((&out["unbound"], shortcut_of("marker.prev")), (&json!([]), "Alt+Left".into()));
+        // There = is + and Shift does not count with + and −: such a key is taken from the command that had it.
+        for (keys, had) in [
+            ("Equals", "playlist.cursorEndLater"),
+            ("NumpadAdd", "playlist.cursorEndLater"),
+            ("Equal", "playlist.cursorEndLater"),
+            ("NumpadEqual", "playlist.cursorEndLater"),
+            ("Shift+NumpadAdd", "playlist.cursorEndLater"),
+            ("Shift+Equal", "playlist.cursorEndLater"),
+            ("Shift+NumpadEqual", "playlist.cursorEndLater"),
+            ("Shift+Plus", "playlist.cursorEndLater"),
+            ("Shift+Minus", "playlist.cursorEndEarlier"),
+        ] {
+            bind(s, json!({"command": "playlist.cursorEndLater"})).unwrap();
+            bind(s, json!({"command": "playlist.cursorEndEarlier"})).unwrap();
+            let out = bind(s, json!({"command": "playlist.cursorDelete", "shortcut": keys})).unwrap();
+            assert_eq!((&out["unbound"], shortcut_of(had)), (&json!([had]), String::new()), "{keys}");
+        }
+        bind(s, json!({"command": "playlist.cursorEndLater"})).unwrap();
+        bind(s, json!({"command": "playlist.cursorEndEarlier"})).unwrap();
+        bind(s, json!({"command": "playlist.cursorDelete"})).unwrap();
+        assert_eq!(
+            (scoped_keys("Alt+Shift+Equals"), scoped_keys("Shift+Left"), scoped_keys("Ctrl+Minus")),
+            ("Alt+Plus".into(), "Shift+Left".into(), "Ctrl+Minus".into())
+        );
 
         // A command that does not exist or a string that is no shortcut is an error, and changes nothing.
         let kept = s.prefs();
@@ -1253,7 +1346,7 @@ pub(crate) mod tests {
         let recording = json!({"punch": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4});
         let sync = json!({"midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30});
         let installed = json!({"plugin_folders": [], "favorite_installed": ["clap:c:/p/keys.clap:keys"], "hidden_installed": []});
-        for more in [recording, sync, installed] {
+        for more in [recording, sync, installed, json!({"always_piano_roll": true})] {
             wanted.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         }
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
