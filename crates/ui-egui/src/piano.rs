@@ -542,6 +542,10 @@ fn dialog_item(item: &mut impl FnMut(&mut Ui, &str, &str) -> bool, ui: &mut Ui, 
 /// The note tools: what a right-click on empty space and the strip's Tools key open. The quick
 /// ones work on `grid`; `scale` is the highlighted scale, as its root and name.
 fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
+    widgets::menu_scroll(ui, "piano.menu", |ui| tool_items(app, ui, grid, scale))
+}
+
+fn tool_items(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
     let mut pick = None;
     let can_export = app.picker.is_some();
     let has_range = app.session.view.piano.range.is_some();
@@ -1682,7 +1686,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     match pick {
         Some(Pick::Run(command, params)) => drop(app.note_tool(command, params)),
-        Some(Pick::Time(command, params)) => drop(app.exec(command, params)),
+        Some(Pick::Time(command, params)) => {
+            if app.exec(command, params).and_then(|result| result["removed"].as_u64()).unwrap_or(0) > 0 {
+                app.piano.selected.clear();
+            }
+        }
         // A dialog opens on the grid in use and on the level the lane shows, where its tool has those.
         Some(Pick::Dialog(id)) => pianotools::open(app, id, &json!({"grid": tool_grid, "len": tool_grid, "field": name})),
         Some(Pick::ExportMidi) => crate::export::piano_score(app),
@@ -1963,6 +1971,56 @@ mod tests {
         click(&mut h, "piano.tools");
         click(&mut h, "piano.menu.insertSpace");
         assert_eq!(notes(&h), [(0, 192, 60), (288, 24, 64)]);
+    }
+
+    #[test]
+    fn deleting_space_clears_selection_when_a_note_takes_a_removed_index() {
+        let mut h = harness();
+        for start in [96, 192] {
+            h.state_mut().exec("note.add", json!({"start": start, "len": 24, "key": 72}));
+        }
+        h.run_steps(2);
+        click_cell(&mut h, 100.0, 72, Modifiers::NONE);
+        let ruler = rect_of(&h, "piano.ruler");
+        let at = |tick| pos2(ruler.left() + tick, ruler.center().y);
+        drag(&mut h, at(96.0), at(192.0));
+        assert_eq!(h.state().piano.selected, [0]);
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.deleteSpace");
+        assert!(h.state().piano.selected.is_empty());
+        press(&mut h, Modifiers::NONE, Key::Delete);
+        assert_eq!(notes(&h), [(96, 24, 72)]);
+    }
+
+    #[test]
+    fn short_windows_can_scroll_from_the_first_tool_to_the_last() {
+        for (height, context_menu) in [(800.0, false), (600.0, true)] {
+            let mut h = harness();
+            h.set_size(vec2(1024.0, height));
+            h.state_mut().picker = Some(Box::new(|_| None));
+            h.state_mut().exec("note.add", json!({"start": 96, "len": 24, "key": 72}));
+            h.state_mut().session.view.piano.range = Some((0, 96));
+            h.run_steps(3);
+            if context_menu {
+                let pos = rect_of(&h, "piano.grid").center();
+                h.event(egui::Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    h.event(egui::Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+                }
+                h.run_steps(3);
+            } else {
+                click(&mut h, "piano.tools");
+            }
+            let first = rect_of(&h, "piano.menu.insertSpace").center();
+            let screen = h.ctx.content_rect();
+            assert!(screen.contains(first));
+            h.event(egui::Event::PointerMoved(first));
+            h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -1000.0), modifiers: Modifiers::NONE });
+            h.run_steps(12);
+            assert!(screen.contains(rect_of(&h, "piano.menu.invertSelection").center()));
+            click(&mut h, "piano.menu.invertSelection");
+            assert_eq!(h.state().piano.selected, [0]);
+        }
     }
 
     #[test]
