@@ -95,11 +95,29 @@ fn a_clip_stretched_twice_lasts_twice_as_long_at_its_pitch() {
         (AudioProps { transpose: -12.0, fine: 0.0, ..AudioProps::default() }, 2.0, 220.0),
         (AudioProps { stretch: 2.0, transpose: 12.0, ..AudioProps::default() }, 2.0, 880.0),
         (AudioProps { stretch: 2.0, transpose: 11.0, fine: 100.0, ..AudioProps::default() }, 2.0, 880.0),
+        // Keeping its length, a clip at a stretch of one is repitched and lasts as long.
+        (AudioProps { transpose: 12.0, keep_length: true, ..AudioProps::default() }, 1.0, 880.0),
+        (AudioProps { transpose: -12.0, keep_length: true, ..AudioProps::default() }, 1.0, 220.0),
     ] {
         let (project, bank) = song(tone(440.0, 1.0), audio);
         let (secs, hz) = heard(&render(project, bank));
         assert!((secs / long - 1.0).abs() < 0.05 && (hz / pitch - 1.0).abs() < 0.03, "{audio:?}: {secs} s at {hz} Hz");
     }
+}
+
+#[test]
+fn a_clip_that_keeps_its_length_is_raised_an_octave_and_its_sibling_is_not() {
+    // A second of 220 Hz, placed twice: the first raised an octave at its own length.
+    let up = AudioProps { transpose: 12.0, keep_length: true, ..AudioProps::default() };
+    let (mut project, bank) = song(tone(220.0, 1.0), up);
+    let p = Arc::make_mut(&mut project);
+    p.clips.push(Clip { start: PPQ * 4, audio: AudioProps::default(), ..p.clips[0].clone() });
+    assert!(up.stretched() && up.speed() == 1.0 && !AudioProps { keep_length: true, ..AudioProps::default() }.stretched());
+    let out = render(project, bank);
+    let (secs, hz) = heard(&out[..RATE * 4]);
+    assert!((secs - 1.0).abs() < 0.05 && (hz / 440.0 - 1.0).abs() < 0.03, "raised: {secs} s at {hz} Hz");
+    let (secs, hz) = heard(&out[RATE * 4..]);
+    assert!((secs - 1.0).abs() < 0.05 && (hz / 220.0 - 1.0).abs() < 0.03, "the sibling: {secs} s at {hz} Hz");
 }
 
 #[test]

@@ -13,7 +13,8 @@
 //! shortcut: a looping or reversed sampler and a reversed clip keep the stored tempo's copy under
 //! a tempo curve; unroll the loop (or mirror the curve) into the clip's copy if that is missed.
 //!
-//! An audio clip with a stretch of its own (`AudioProps::stretch`) plays a copy as well, whatever
+//! An audio clip with a stretch of its own (`AudioProps::stretch`, or a pitch it keeps its length
+//! at: `AudioProps::keep_length`) plays a copy as well, whatever
 //! its sampler's stretch is set to: the sample made that many times as long (on top of what the
 //! sampler's own stretch makes of it), with the clip's own pitch in it, so the length holds. Such
 //! a copy is found by what it was made as, so clips stretched alike share one.

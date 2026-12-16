@@ -1133,6 +1133,7 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
         *shape = crate::clips::curve(p, key)?.unwrap_or(*shape);
     }
     audio.reversed = flag(p, "reversed").unwrap_or(audio.reversed);
+    audio.keep_length = flag(p, "keep_length").unwrap_or(audio.keep_length);
     // Nothing new is no step to undo.
     if (audio, len, offset) != (clip.audio, clip.len, clip.offset)
         && let Some(clip) = s.edit().clips.get_mut(i)
@@ -1304,6 +1305,35 @@ mod tests {
         assert_eq!((audio.curve_in, audio.curve_out), (loopcraft_project::FadeCurve::EqualPower, loopcraft_project::FadeCurve::SCurve));
         assert_eq!(s.inspect()["project"]["clips"][0]["curve_out"], "sCurve");
         assert!(s.execute("playlist.clipProps", &json!({"clip": 0, "curve_in": "bent"})).is_err());
+    }
+
+    #[test]
+    fn a_clip_raised_an_octave_keeps_its_length_after_reopening() {
+        let (mut s, _, _) = session("keep");
+        s.add_sample(
+            "tone.wav",
+            AudioBuffer { sample_rate: 8000, channels: vec![(0..8000).map(|i| (i as f32 * 220.0 * std::f32::consts::TAU / 8000.0).sin() * 0.5).collect()] },
+        );
+        let plugin = Plugin { sample: "tone.wav".into(), ..Plugin::new(PluginKind::Sampler) };
+        let i = s.edit().add_channel(Channel { plugin, volume: 1.0, ..Channel::default() }).unwrap();
+        s.edit().tempo = 60.0;
+        for start in [0, 384] {
+            s.execute("playlist.addClip", &json!({"audio": i, "track": 0, "start": start, "len": 384})).unwrap();
+        }
+        let out = s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": 12, "keep_length": true})).unwrap();
+        assert_eq!((&out["audio"]["keep_length"], &out["len"]), (&json!(true), &json!(384)));
+        // Reopened, the raised placement lasts its second at 440 Hz; its sibling is still 220 Hz.
+        s.project = std::sync::Arc::new(serde_json::from_str(&serde_json::to_string(&*s.project).unwrap()).unwrap());
+        assert!(s.project.clips[0].audio.keep_length && !s.project.clips[1].audio.keep_length);
+        let out = loopcraft_audio::render_offline(s.project.clone(), s.bank(), 8000, loopcraft_audio::PlayMode::Song, 0.0).channels.swap_remove(0);
+        let heard = |part: &[f32]| {
+            let end = part.iter().rposition(|x| x.abs() > 0.05).map_or(0, |i| i + 1);
+            let middle = &part[end / 4..end * 3 / 4];
+            (end as f32 / 8000.0, middle.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count() as f32 / 2.0 / (middle.len() as f32 / 8000.0))
+        };
+        let ((secs, hz), (sib_secs, sib_hz)) = (heard(&out[..32000]), heard(&out[32000..]));
+        assert!((secs - 1.0).abs() < 0.05 && (hz / 440.0 - 1.0).abs() < 0.03, "raised: {secs} s at {hz} Hz");
+        assert!((sib_secs - 1.0).abs() < 0.05 && (sib_hz / 220.0 - 1.0).abs() < 0.03, "sibling: {sib_secs} s at {sib_hz} Hz");
     }
 
     #[test]
