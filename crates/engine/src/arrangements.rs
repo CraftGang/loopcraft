@@ -2,15 +2,23 @@
 //! markers of its own over the patterns, channels and mixer they share. The playlist shows the
 //! current one, and song playback and export play it ([`loopcraft_project::Arrangement`]).
 
-use loopcraft_project::{Arrangement, MAX_ARRANGEMENTS};
+use loopcraft_project::{Arrangement, Clip, MAX_ARRANGEMENTS, MAX_TICK, MarkerKind, Tick, Track};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, index, missing, text};
+use crate::commands::{Command, cmd, fits_track, index, missing, text};
 use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
     cmd("arrangement.add", "Add arrangement", "", "", "name? (an empty one after the current one, which it becomes)", add),
     cmd("arrangement.clone", "Clone arrangement", "", "", "arrangement? (the current one when omitted; the copy follows it and becomes current)", clone),
+    cmd(
+        "arrangement.append",
+        "Append arrangement",
+        "",
+        "",
+        "arrangement (copy its clips and markers to the end of the current arrangement, keeping the source)",
+        append,
+    ),
     cmd("arrangement.select", "Switch arrangement", "", "", "arrangement (the one the playlist shows and the song plays)", select),
     cmd("arrangement.rename", "Rename arrangement", "", "", "arrangement? (the current one when omitted), name", rename),
     cmd("arrangement.remove", "Delete arrangement", "", "", "arrangement? (the current one when omitted; the last one stays)", remove),
@@ -49,6 +57,57 @@ fn clone(s: &mut Session, p: &Value) -> Result<Value> {
     let mut copy = s.project.arrangement_at(i).ok_or_else(|| missing("arrangement", i))?;
     copy.name = name(p).unwrap_or_else(|| format!("{} (copy)", copy.name).chars().take(64).collect());
     insert(s, copy)
+}
+
+fn append(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = index(p, "arrangement", s.project.arrangement)?;
+    if i == s.project.arrangement {
+        return Err(Error::BadParam("'arrangement' must name another arrangement".into()));
+    }
+    let source = s.project.arrangements.get(i).ok_or_else(|| missing("arrangement", i))?;
+    let at = s.project.song_len();
+    if source.clips.is_empty() && source.markers.is_empty() {
+        return Ok(json!({"arrangement": s.project.arrangement, "start": at, "clips": 0}));
+    }
+    let too_long = || Error::BadParam("the arrangement would extend past the timeline".into());
+    let shift = |tick: Tick| tick.checked_add(at).filter(|&t| t <= MAX_TICK).ok_or_else(too_long);
+    let mut tracks = s.project.tracks.len();
+    let mut clips = source.clips.clone();
+    for clip in &mut clips {
+        fits_track(&s.project, clip.track, &clip.source)?;
+        clip.start = shift(clip.start)?;
+        tracks = tracks.max(clip.track + 1);
+    }
+    let mut markers = source.markers.clone();
+    for marker in &mut markers {
+        // An end at zero has no effect in the source. Keep its label without cutting off the copy.
+        if marker.kind == MarkerKind::End && marker.tick == 0 {
+            marker.kind = MarkerKind::Plain;
+        }
+        marker.tick = shift(marker.tick)?;
+        if marker.kind == MarkerKind::Jump {
+            marker.to = shift(marker.to)?;
+        }
+    }
+    // An explicit end would otherwise stop playback just as the copy starts.
+    let end = markers.iter().find(|m| m.kind == MarkerKind::End && m.tick > at).map(|m| m.tick).or_else(|| clips.iter().map(Clip::end).max()).unwrap_or(at);
+    if end > MAX_TICK {
+        return Err(too_long());
+    }
+    let project = s.edit();
+    project.tracks.resize_with(tracks, Track::default);
+    let from = project.clips.len();
+    project.clips.extend(clips);
+    crate::workspace::fresh_groups(&mut project.clips, from);
+    for marker in &mut project.markers {
+        if marker.kind == MarkerKind::End && marker.tick > 0 && marker.tick < end {
+            marker.tick = end;
+        }
+    }
+    project.markers.extend(markers);
+    project.markers.sort_by_key(|m| m.tick);
+    project.settle_signatures();
+    Ok(json!({"arrangement": project.arrangement, "start": at, "clips": project.clips.len() - from}))
 }
 
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
@@ -110,7 +169,7 @@ fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use loopcraft_audio::{PlayMode, render_offline};
-    use loopcraft_project::{ClipSource, MarkerKind};
+    use loopcraft_project::{ClipSource, Project};
 
     use super::*;
 
@@ -151,6 +210,74 @@ mod tests {
         run(&mut s, "edit.undo", json!({}));
         assert_eq!((s.project.arrangements.len(), s.project.arrangement), (2, 0));
         assert_eq!(s.inspect()["project"]["arrangements"][1]["name"], "Arrangement 1 (copy)");
+    }
+
+    #[test]
+    fn append_keeps_both_arrangements_through_save_and_undo() {
+        let mut s = Session::default();
+        let bar = s.project.bars().at(0).len;
+        run(&mut s, "playlist.addClip", json!({"start": 0, "len": 4 * bar}));
+        let last = s.project.tracks.len();
+        run(&mut s, "arrangement.add", json!({}));
+        run(&mut s, "playlist.insertTrack", json!({}));
+        for (track, start) in [(1, 0), (last, 2 * bar)] {
+            run(&mut s, "playlist.addClip", json!({"track": track, "start": start, "pattern": 0, "len": bar}));
+        }
+        run(&mut s, "playlist.group", json!({"clips": [0, 1]}));
+        run(&mut s, "marker.add", json!({"tick": 2 * bar, "kind": "jump", "to": 0}));
+        let source = s.project.arrangement_at(1).unwrap();
+        run(&mut s, "arrangement.select", json!({"arrangement": 0}));
+        let before = s.project.clone();
+        run(&mut s, "arrangement.append", json!({"arrangement": 1}));
+        let mut opened: Project = serde_json::from_str(&serde_json::to_string(&*s.project).unwrap()).unwrap();
+        assert!(opened.sanitise().is_empty());
+        assert_eq!(opened.arrangement, 0);
+        assert_eq!(opened.patterns, before.patterns);
+        assert_eq!(opened.clips.len(), 3);
+        assert_eq!(opened.clips[0], before.clips[0]);
+        for (clip, original) in opened.clips[1..].iter().zip(&source.clips) {
+            assert_eq!((clip.track, clip.start, &clip.source), (original.track, 4 * bar + original.start, &original.source));
+            assert_ne!(clip.group, 0);
+            assert_ne!(clip.group, original.group);
+        }
+        assert_eq!(opened.clips[1].group, opened.clips[2].group);
+        assert_eq!((opened.markers[0].tick, opened.markers[0].to), (6 * bar, 4 * bar));
+        assert!(opened.switch_arrangement(1));
+        assert_eq!(opened.arrangement_at(1).unwrap(), source);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn append_respects_locked_tracks_and_extends_the_song_end() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "kind": "end"}));
+        run(&mut s, "playlist.track", json!({"track": 1, "locked": true}));
+        run(&mut s, "arrangement.add", json!({}));
+        run(&mut s, "playlist.addClip", json!({"track": 1, "start": 96, "len": 384}));
+        run(&mut s, "arrangement.select", json!({"arrangement": 0}));
+        let before = s.project.clone();
+        let history = s.history();
+        for p in [json!({}), json!({"arrangement": 0}), json!({"arrangement": 1}), json!({"arrangement": 2})] {
+            assert!(s.execute("arrangement.append", &p).is_err());
+        }
+        assert_eq!(s.project, before);
+        assert_eq!(s.history(), history);
+        run(&mut s, "playlist.track", json!({"track": 1, "locked": false}));
+        run(&mut s, "arrangement.append", json!({"arrangement": 1}));
+        assert_eq!((s.project.clips[0].start, s.project.song_len()), (480, 864));
+    }
+
+    #[test]
+    fn append_refuses_to_collapse_positions_at_the_timeline_limit() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"start": 0, "len": MAX_TICK}));
+        run(&mut s, "arrangement.add", json!({}));
+        run(&mut s, "marker.add", json!({"tick": 0, "kind": "jump", "to": 1}));
+        run(&mut s, "arrangement.select", json!({"arrangement": 0}));
+        let before = s.project.clone();
+        assert!(s.execute("arrangement.append", &json!({"arrangement": 1})).is_err());
+        assert_eq!(s.project, before);
     }
 
     #[test]
