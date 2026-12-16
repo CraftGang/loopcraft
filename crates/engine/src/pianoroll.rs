@@ -350,13 +350,20 @@ fn new_indexes(from: usize, notes: &[Note]) -> Vec<usize> {
 fn quantize(s: &mut Session, p: &Value) -> Result<Value> {
     let grid = ranged(p, "grid", 1.0, MAX_GRID, Some(f64::from(STEP)))? as i64;
     let strength = ranged(p, "strength", 0.0, 1.0, Some(1.0))?;
-    let lengths = choice(p, "lengths", LENGTHS, Some(Lengths::KeepLength))?;
+    // `ends: true` is the older spelling of snap-end, still sent by recorded macros and scripts.
+    let old = if flag(p, "ends").unwrap_or(false) { Lengths::SnapEnd } else { Lengths::KeepLength };
+    let lengths = choice(p, "lengths", LENGTHS, Some(old))?;
     let snap = |v: i64| (v + grid / 2) / grid * grid;
     let pull = |v: i64, to: i64| v + ((to - v) as f64 * strength).round() as i64;
     let (notes, indexes) = picked(s, p)?;
     Ok(change(notes, &indexes, |n| {
         let (start, stop, len) = (i64::from(n.start), end(n), i64::from(n.len));
-        let to = snap(start);
+        let to = match lengths {
+            // A kept end needs a start before it: the last grid line before the end, when the
+            // nearest one is not.
+            Lengths::KeepEnd if snap(start) >= stop => (stop - 1) / grid * grid,
+            _ => snap(start),
+        };
         n.start = to_tick(pull(start, to));
         // A snapped length or end aims at least one grid step past the snapped start.
         n.len = to_len(match lengths {
@@ -1096,13 +1103,23 @@ mod tests {
         let mut s = session(&[(10, 27, 60), (30, 5, 62)]);
         run(&mut s, "note.quantize", json!({"lengths": "snap-length", "strength": 0.5}));
         assert_eq!(notes(&s), [(5, 25, 60), (27, 15, 62)]);
-        // A note whose end lies before its quantized start keeps a tick.
+        // A kept end stays put even when the nearest grid line lies past it: the start goes to
+        // the last line before the end instead.
         let mut s = session(&[(13, 2, 60)]);
         run(&mut s, "note.quantize", json!({"grid": 48, "lengths": "keep-end"}));
         assert_eq!(notes(&s), [(0, 15, 60)]);
         let mut s = session(&[(40, 2, 60)]);
         run(&mut s, "note.quantize", json!({"lengths": "keep-end"}));
-        assert_eq!(notes(&s), [(48, 1, 60)]);
+        assert_eq!(notes(&s), [(24, 18, 60)]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(notes(&s), [(40, 2, 60)]);
+        // The older `ends: true` still snaps the end; an explicit mode wins over it.
+        let mut s = session(&[(10, 27, 60)]);
+        run(&mut s, "note.quantize", json!({"ends": true}));
+        assert_eq!(notes(&s), [(0, 48, 60)]);
+        let mut s = session(&[(10, 27, 60)]);
+        run(&mut s, "note.quantize", json!({"ends": true, "lengths": "keep-end"}));
+        assert_eq!(notes(&s), [(0, 37, 60)]);
     }
 
     #[test]
