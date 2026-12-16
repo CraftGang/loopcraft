@@ -238,7 +238,7 @@ pub const CORE: &[Command] = &[
         "Mixer track settings",
         "",
         "",
-        "insert?, name?, volume? (0–2, 1 = 0 dB), pan?, invert? (reverse polarity), muted?, solo?, color?",
+        "insert?, name?, volume? (0–2, 1 = 0 dB), pan?, invert? (reverse polarity), width? (stereo width 0–2: 0 = mono, 1 = as it comes), muted?, solo?, color?",
         mixer_set,
     ),
     cmd("mixer.select", "Select mixer track", "", "", "insert", mixer_select),
@@ -958,6 +958,7 @@ fn mixer_set(s: &mut Session, p: &Value) -> Result<Value> {
     set_common(p, &mut ins.name, &mut ins.color, &mut ins.muted)?;
     set_f32(p, "volume", &mut ins.volume, 0.0, 2.0);
     set_f32(p, "pan", &mut ins.pan, -1.0, 1.0);
+    set_f32(p, "width", &mut ins.width, 0.0, 2.0);
     if let Some(solo) = flag(p, "solo") {
         ins.solo = solo;
     }

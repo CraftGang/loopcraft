@@ -79,14 +79,20 @@ an effect from the [browser](browser.md) onto a strip.
 ## The track menu
 
 Right-click a strip's name: **Rename…**, **Color…**, **Route *channel* here** (the channel selected
-in the rack), **Copy state to** (name, colour, level, pan, polarity and effects to another track;
-routing stays), **Reverse polarity**, **Move left**, **Move right**, **Add track after**,
-**Save state…** and **Load state…** (a `.loopmix` file), **Reset**, **Delete track**.
+in the rack), **Copy state to** (name, colour, level, pan, polarity, width and effects to another
+track; routing stays), **Reverse polarity**, **Stereo width**, **Move left**, **Move right**,
+**Add track after**, **Save state…** and **Load state…** (a `.loopmix` file), **Reset**,
+**Delete track**.
 
 **Reverse polarity** flips both channels after the track's level and pan controls. If two aligned
 recordings of the same signal have opposite polarity, reversing one makes them add together. If the
 recordings are identical, aligned and at equal levels, reversing one makes them cancel to silence.
 A tick shows that polarity is reversed. The project saves this setting. Choose it again to turn it off.
+
+**Stereo width** narrows or widens the track's stereo image before its level and pan: **Mono** sends
+the same signal to both sides, **100%** leaves it as it comes, and **150%** and **200%** raise the
+difference between the sides. A signal that is already the same on both sides stays as it is. The
+project saves the width, and `mixer.set` takes any width from 0 to 2.
 
 Deleting a track sends its channels to the master and removes the sends to it, its automation clips
 and its controller links. Moving a track keeps everything that points at it pointing at it. An

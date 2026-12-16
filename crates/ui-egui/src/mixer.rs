@@ -417,6 +417,15 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
         if widgets::menu_entry(app, ui, &menu, "polarity", "Reverse polarity", polarity, true) {
             picked = Some(("mixer.set", json!({"insert": i, "invert": !ins.invert})));
         }
+        let entry = widgets::sub_menu(ui, "Stereo width", |ui| {
+            for (label, width) in [("Mono", 0.0), ("50%", 0.5), ("100%", 1.0), ("150%", 1.5), ("200%", 2.0)] {
+                let row = widgets::MenuRow::new(label).mark(widgets::Mark::Radio((ins.width - width).abs() < 1e-3));
+                if widgets::menu_entry(app, ui, &menu, &format!("width{}", (width * 100.0) as u32), label, row, true) {
+                    picked = Some(("mixer.set", json!({"insert": i, "width": width})));
+                }
+            }
+        });
+        widgets::submenu(app, ui, &format!("{menu}.width"), "Stereo width", &entry);
         ui.separator();
         for (label, command, params, enabled) in [
             ("Move left", "mixer.moveInsert", json!({"insert": i, "to": i.saturating_sub(1)}), i > 1),
