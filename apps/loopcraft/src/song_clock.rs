@@ -4,13 +4,14 @@
 //! two callbacks note here how far each is, and what is to be left out of the take comes of it
 //! ([`SongClock::end`]).
 //!
-//! How long the song stood still is measured by time, not by the input's frames, which come a
-//! buffer at a time: what follows is back in place to within the jitter of the callbacks. That holds
-//! for an input that ran on. One that stood still as well (both streams of one device, a sound
-//! server that went) captured less than the time that passed, and the time would cut into what came
-//! after: then no more is cut than was captured by the time the output was back. Which it was shows
-//! in the input's lag: how far the frames of the take are behind the clock, which stays the same
-//! for as long as the input runs ([`SongClock::capture`]).
+//! Where the song stopped in the take, and for how long, is measured by time, not by the frames
+//! counted so far, which come a buffer at a time and the input's buffers may be longer than the
+//! output's. What ties the two is the input's lag: how far the frames of the take are behind the
+//! clock, which stays the same for as long as the input runs ([`SongClock::capture`]). What follows
+//! is back in place to within the jitter of the callbacks. That holds for an input that ran on. One
+//! that stood still as well (both streams of one device, a sound server that went) captured less than
+//! the time that passed, and the time would cut into what came after: its lag has grown, and then no
+//! more is cut than it had captured by the time the output was back.
 //!
 //! An output still gone as the take ends costs the take nothing: nothing follows that has to be in
 //! place.
@@ -24,9 +25,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// How many of the input's blocks after a pause tell their lag: one block may come late, and those
-/// after it catch up.
+/// How many of the input's blocks, before a pause and after it, tell its lag, which is the least of
+/// theirs: one block may come late, and those after it catch up.
 const WATCHED: u32 = 8;
+
+/// No lag known: nothing is captured yet.
+const UNKNOWN: i64 = i64::MAX;
 
 /// The most an input's lag grows over a pause (microseconds) while it still counts as having run on:
 /// the jitter of its callbacks (and no more than half a block of its own), and over a long pause
@@ -41,46 +45,50 @@ enum Note {
     Lag(i64),
 }
 
-/// The song stood still. Times in microseconds.
+/// The song stood still. Times in microseconds, on the clock.
 struct Pause {
-    /// Frames captured as the block before it began, and how long that block is.
-    at: u64,
-    block: u64,
-    /// From the end of that block, how long; and the frames captured by then.
-    time: u64,
+    /// When it stopped, and when it went on; and the frames captured by then.
+    from: u64,
+    to: u64,
     captured: u64,
-    /// The input's lag as that block began.
+    /// The input's lag before it stopped.
     lag: i64,
 }
 
 impl Pause {
-    /// The frames of the take (at `rate`, in blocks of `input_block`) captured during the pause,
-    /// after which the input's lag was `lag`, if it came back at all.
-    fn cut(&self, lag: Option<i64>, rate: u32, input_block: u64) -> Range<u64> {
+    /// The frames of the take (at `rate`, in blocks of `input_block`) captured during the pause.
+    /// `before` is the input's lag before it, and `after` the one after it, if it came back at all.
+    fn cut(&self, before: i64, after: Option<i64>, rate: u32, input_block: u64) -> Range<u64> {
         let frames = |time: u64| (time as f64 * f64::from(rate) / 1e6).round() as u64;
-        let from = self.at.saturating_add(frames(self.block));
+        // The frames captured by a time, those of a block that is still to be handed over too.
+        let by = |time: u64, lag: i64| frames(u64::try_from(signed(time).saturating_sub(lag)).unwrap_or(0));
+        let (from, time) = (by(self.from, before), self.to.saturating_sub(self.from));
         let half_block = (input_block as f64 * 5e5 / f64::from(rate.max(1))) as u64;
-        let slack = JITTER.min(half_block).saturating_add(self.time / DRIFT);
-        let ran_on = lag.is_some_and(|lag| lag.saturating_sub(self.lag) <= i64::try_from(slack).unwrap_or(i64::MAX));
-        let most = if ran_on { u64::MAX } else { self.captured.saturating_sub(from) };
-        from..from.saturating_add(frames(self.time).min(most))
+        let slack = JITTER.min(half_block).saturating_add(time / DRIFT);
+        let ran_on = after.is_some_and(|after| after.saturating_sub(before) <= signed(slack));
+        let most = if ran_on {
+            u64::MAX
+        } else {
+            // (An input that came back only after the output had captured no more than it had handed over.)
+            after.map_or(0, |after| by(self.to, after)).max(self.captured).saturating_sub(from)
+        };
+        from..from.saturating_add(frames(time).min(most))
     }
 }
 
 /// Atomics and a channel: neither callback waits.
 pub struct SongClock {
     epoch: Instant,
-    /// The input's: frames of the take captured so far, and in its latest block; its lag
-    /// (microseconds), and how many more blocks tell theirs.
+    /// The input's: frames of the take captured so far, and in its latest block; the lags
+    /// (microseconds) of the take's first block and of the latest ones, and how many more blocks
+    /// tell theirs.
     captured: AtomicU64,
     input_block: AtomicU64,
-    lag: AtomicI64,
+    first_lag: AtomicI64,
+    lags: [AtomicI64; WATCHED as usize],
     watched: AtomicU32,
-    /// The output's latest block: frames captured and the input's lag as it began, how long it is,
-    /// and when it ends.
-    at: AtomicU64,
+    /// The output's latest block: the input's lag as it began, and when it ends.
     at_lag: AtomicI64,
-    block: AtomicU64,
     until: AtomicU64,
     tell: Sender<Note>,
     /// Read only where a take begins and ends, off the callbacks.
@@ -95,11 +103,10 @@ impl Default for SongClock {
             epoch: Instant::now(),
             captured: zero(),
             input_block: zero(),
-            lag: AtomicI64::default(),
+            first_lag: AtomicI64::new(UNKNOWN),
+            lags: std::array::from_fn(|_| AtomicI64::new(UNKNOWN)),
             watched: AtomicU32::default(),
-            at: zero(),
-            at_lag: AtomicI64::default(),
-            block: zero(),
+            at_lag: AtomicI64::new(UNKNOWN),
             until: zero(),
             tell,
             told: Mutex::new(told),
@@ -118,9 +125,16 @@ impl SongClock {
         self.input_block.store(frames as u64, Relaxed);
         let captured = self.captured.fetch_add(frames as u64, Relaxed).saturating_add(frames as u64);
         let lag = signed(micros(now)).saturating_sub((captured as f64 * 1e6 / rate.max(1.0)) as i64);
-        self.lag.store(lag, Relaxed);
-        // (The receiver is in `self`: it is there.)
+        let _ = self.first_lag.compare_exchange(UNKNOWN, lag, Relaxed, Relaxed);
         let left = self.watched.load(Acquire);
+        // The input may have stood still over a pause: the lags before it say nothing of the next one.
+        let afresh = left == WATCHED;
+        if afresh {
+            self.lags.iter().for_each(|slot| slot.store(UNKNOWN, Relaxed));
+        }
+        // The latest first, each of the others one further on.
+        self.lags.iter().fold(lag, |lag, slot| slot.swap(lag, Relaxed));
+        // (The receiver is in `self`: it is there.)
         if left != 0 {
             // (Where the output has just set it anew, that stands.)
             let _ = self.watched.compare_exchange(left, left - 1, Relaxed, Relaxed);
@@ -133,31 +147,20 @@ impl SongClock {
     pub fn render(&self, now: Duration, secs: f64, first: bool) {
         let (now, captured) = (micros(now), self.captured.load(Relaxed));
         if first {
-            let _ = self.tell.send(Note::Pause(Pause {
-                at: self.at.load(Relaxed),
-                block: self.block.load(Relaxed),
-                time: now.saturating_sub(self.until.load(Relaxed)),
-                captured,
-                lag: self.at_lag.load(Relaxed),
-            }));
+            let _ = self.tell.send(Note::Pause(Pause { from: self.until.load(Relaxed), to: now, captured, lag: self.at_lag.load(Relaxed) }));
             // (After the pause is told, so the lags that are told next are the ones after it.)
             self.watched.store(WATCHED, Release);
         }
-        let block = (secs * 1e6) as u64;
-        self.at.store(captured, Relaxed);
-        self.at_lag.store(self.lag.load(Relaxed), Relaxed);
-        self.block.store(block, Relaxed);
-        self.until.store(now.saturating_add(block), Relaxed);
+        self.at_lag.store(self.lags.iter().map(|lag| lag.load(Relaxed)).min().unwrap_or(UNKNOWN), Relaxed);
+        self.until.store(now.saturating_add((secs * 1e6) as u64), Relaxed);
     }
 
     /// A take begins, with no frame captured yet.
     pub fn begin(&self, now: Duration) {
         self.watched.store(0, Relaxed);
         self.told.lock().unwrap_or_else(PoisonError::into_inner).try_iter().for_each(drop);
-        for count in [&self.captured, &self.at, &self.block] {
-            count.store(0, Relaxed);
-        }
-        [&self.lag, &self.at_lag].into_iter().for_each(|lag| lag.store(signed(micros(now)), Relaxed));
+        self.captured.store(0, Relaxed);
+        self.lags.iter().chain([&self.first_lag, &self.at_lag]).for_each(|lag| lag.store(UNKNOWN, Relaxed));
         self.until.store(micros(now), Relaxed);
     }
 
@@ -174,8 +177,10 @@ impl SongClock {
                 }
             }
         }
-        let block = self.input_block.load(Relaxed);
-        pauses.into_iter().map(|(pause, lag)| pause.cut(lag, rate, block)).filter(|range| !range.is_empty()).collect()
+        let (block, first) = (self.input_block.load(Relaxed), self.first_lag.load(Relaxed));
+        // (A song that stopped before the take's first block was handed over: that block tells the lag.)
+        let before = |pause: &Pause| if pause.lag == UNKNOWN { first } else { pause.lag };
+        pauses.into_iter().map(|(pause, after)| pause.cut(before(&pause), after, rate, block)).filter(|range| !range.is_empty()).collect()
     }
 }
 
@@ -206,6 +211,8 @@ mod tests {
         }
     }
 
+    /// The input hands over the block it captured in the 10 ms up to `at`: a take that begins as it
+    /// does so has that block before the song, and all that follows one block further on.
     fn capture(clock: &SongClock, at: u64) {
         clock.capture(ms(at), BLOCK as usize, 48000.0);
     }
@@ -235,7 +242,7 @@ mod tests {
         // The output fails again and is still gone as the take ends: what was played on is kept.
         input_alone(&clock, 7000, 50);
         let cut = clock.end(48000);
-        assert!(cut.len() == 1 && cut[0] == (100 * BLOCK..300 * BLOCK), "{cut:?}");
+        assert!(cut.len() == 1 && cut[0] == (101 * BLOCK..301 * BLOCK), "{cut:?}");
     }
 
     #[test]
@@ -244,7 +251,7 @@ mod tests {
         clock.begin(ms(1000));
         input_alone(&clock, 1000, 50);
         both(&clock, 1500, 2000);
-        assert_eq!(clock.end(48000).first(), Some(&(0..50 * BLOCK)));
+        assert_eq!(clock.end(48000).first(), Some(&(BLOCK..51 * BLOCK)));
 
         // The input stopped with the output, and only the output came back.
         clock.begin(ms(3000));
@@ -279,7 +286,7 @@ mod tests {
         input_alone(&clock, 2500, 50);
         both(&clock, 3000, 4000);
         let cut = clock.end(48000);
-        assert!(cut.len() == 1 && cut[0] == (100 * BLOCK..150 * BLOCK), "{cut:?}");
+        assert!(cut.len() == 1 && cut[0] == (101 * BLOCK..151 * BLOCK), "{cut:?}");
     }
 
     #[test]
@@ -297,6 +304,44 @@ mod tests {
         capture(&clock, 1508);
         capture(&clock, 1510);
         let cut = clock.end(48000);
-        assert!(cut.len() == 1 && cut[0] == (100 * BLOCK..100 * BLOCK + 504 * 48), "{cut:?}");
+        assert!(cut.len() == 1 && cut[0] == (101 * BLOCK..101 * BLOCK + 504 * 48), "{cut:?}");
+    }
+
+    /// Both streams run for a second and stand still until `back` (ms), the output in blocks of
+    /// `output` ms and the input in blocks of `input` ms, the first of them captured by `input_back`.
+    /// A block is handed over once captured, `late` ms late for the last one before the pause.
+    fn unequal(output: u64, input: u64, late: u64, back: u64, input_back: u64) -> Vec<Range<u64>> {
+        let clock = SongClock::default();
+        clock.begin(ms(0));
+        // (What falls at one time: the input first, or the output.)
+        let mut calls: Vec<(u64, bool, bool)> = Vec::new();
+        calls.extend((0..1000).step_by(output as usize).map(|at| (at, false, false)));
+        calls.extend((input..=1000).step_by(input as usize).map(|at| (if at + input > 1000 { at + late } else { at }, true, false)));
+        calls.extend((back..back + 1000).step_by(output as usize).map(|at| (at, false, at == back)));
+        calls.extend((input_back + input..back + 1000).step_by(input as usize).map(|at| (at, true, false)));
+        calls.sort();
+        for (at, is_input, first) in calls {
+            if is_input {
+                clock.capture(ms(at), (input * 48) as usize, 48000.0);
+            } else {
+                clock.render(ms(at), output as f64 / 1000.0, first);
+            }
+        }
+        clock.end(48000)
+    }
+
+    #[test]
+    fn blocks_of_unequal_lengths_cut_nothing_the_song_played_to() {
+        let one = |cut: Range<u64>| vec![cut];
+        for (output, input) in [(10, 40), (40, 10), (10, 10), (20, 50), (50, 20)] {
+            for late in [0, 8] {
+                let blocks = format!("output {output} ms, input {input} ms, the last block {late} ms late");
+                assert_eq!(unequal(output, input, late, 3000, 3000), [], "{blocks}: both stood still");
+                assert_eq!(unequal(output, input, late, 3000, 3500), [], "{blocks}: the input is back last");
+                assert_eq!(unequal(output, input, late, 3000, 1000), one(48000..3 * 48000), "{blocks}: the input ran on");
+                // Back 505 ms before the output: that is cut, the part of a block not handed over yet too.
+                assert_eq!(unequal(output, input, late, 3000, 2495), one(48000..48000 + 505 * 48), "{blocks}: the input is back first");
+            }
+        }
     }
 }
