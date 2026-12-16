@@ -25,7 +25,8 @@ From top to bottom of a strip:
 | Fader and meter | Level. Drag; hold <kbd>Alt</kbd> for fine steps; double-click for 0 dB. Right-click for **Create automation clip**, **Link to controller…** and **Reset this track** |
 | Small knob and light at the foot | Routing from the selected track: see below |
 
-The master stays in view while the other strips scroll with the bar underneath.
+The master stays in view while the other strips scroll with the bar underneath. In a short mixer
+pane, use **Stereo width** in the track menu when the lower knob is hidden.
 
 ## Routing, sends and sidechain
 

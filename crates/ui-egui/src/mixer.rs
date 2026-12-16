@@ -302,26 +302,35 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, i: usize, rect: Rect, m: &Metrics)
     });
     target_menu(app, ui, &id("pan"), json!({"type": "insert-pan", "insert": i}));
 
-    let width_id = id("width");
-    let reading = format!("{:.1}%", ins.width * 100.0);
-    let hint = format!("Stereo width: {reading} (double-click for 100%)");
-    let knob = Rect::from_center_size(pos2(cx, head.bottom() + 59.0), vec2(22.0, 22.0));
-    if let Some(v) = widgets::knob(app, ui, &width_id, knob, ins.width / 2.0, 0.5, &hint) {
-        let key = app.drag_key(&width_id);
-        app.exec("mixer.set", json!({"insert": i, "width": v * 2.0, "drag": key}));
-    }
-    let width_control = egui::Id::unique(width_id.as_str());
-    app.focus.cell(ui, width_control, cell(i, 3).slider());
-    widgets::access(app, ui, width_control, |node| {
-        node.set_label("Stereo width");
-        node.set_value(reading);
-    });
-
-    let top = knob.bottom() + 5.0;
-    let travel = Rect::from_min_max(pos2(rect.left() + 5.0, top + PEAK_H + 3.0), pos2(rect.right() - 5.0, rect.bottom() - SEND_H));
-    if travel.height() < 20.0 {
+    let mut top = head.bottom() + 50.0;
+    let bottom = rect.bottom() - SEND_H;
+    let peak_space = PEAK_H + 3.0;
+    let last_top = bottom - peak_space - 20.0;
+    if top > last_top {
         return;
     }
+    // In short panes the track menu carries width so the fader keeps its travel.
+    let knob = Rect::from_center_size(pos2(cx, head.bottom() + 59.0), vec2(22.0, 22.0));
+    if knob.bottom() + 5.0 <= last_top {
+        top = knob.bottom() + 5.0;
+        let width_id = id("width");
+        let width_control = egui::Id::unique(width_id.as_str());
+        let reading = format!("{:.1}%", ins.width * 100.0);
+        let hint = format!("Stereo width: {reading} (double-click for 100%)");
+        if let Some(v) = widgets::knob(app, ui, &width_id, knob, ins.width / 2.0, 0.5, &hint) {
+            let mut params = json!({"insert": i, "width": v * 2.0});
+            if ui.ctx().is_being_dragged(width_control) {
+                params["drag"] = json!(app.drag_key(&width_id));
+            }
+            app.exec("mixer.set", params);
+        }
+        app.focus.cell(ui, width_control, cell(i, 3).slider());
+        widgets::access(app, ui, width_control, |node| {
+            node.set_label("Stereo width");
+            node.set_value(reading);
+        });
+    }
+    let travel = Rect::from_min_max(pos2(rect.left() + 5.0, top + peak_space), pos2(rect.right() - 5.0, bottom));
     let held = peak(app, ui, i, Rect::from_min_max(pos2(rect.left() + 3.0, top), pos2(rect.right() - 3.0, top + PEAK_H)));
     app.focus.cell(ui, egui::Id::unique(id("peak")), cell(i, 4));
     send(app, ui, i, pos2(cx, rect.bottom() - SEND_H + 12.0));
@@ -836,14 +845,38 @@ mod tests {
         rig.drag(knob, knob - vec2(0.0, 20.0));
         let width = rig.app().session.project.mixer[1].width;
         assert!(width > 1.0 && width < 1.5, "{width}");
-        rig.run("file.save", json!({"path": path}));
         rig.double_click(id);
+        assert_eq!(rig.app().session.project.mixer[1].width, 1.0);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.mixer[1].width, width);
+        rig.run("file.save", json!({"path": path}));
+        rig.run("edit.undo", json!({}));
         assert_eq!(rig.app().session.project.mixer[1].width, 1.0);
         rig.run("file.open", json!({"path": path}));
         let listed = rig.send("ui.widgets", json!({}));
         let control = listed.as_array().unwrap().iter().find(|w| w["id"] == id).unwrap();
         assert_eq!(control["value"], format!("{:.1}%", width * 100.0));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn short_docked_strips_keep_the_fader_and_send_usable() {
+        let mut h = harness();
+        run(&mut h, "view.channelRack", json!({"open": false}));
+        run(&mut h, "mixer.select", json!({"insert": 1}));
+        let strip_height = |h: &Harness| rect(h, "mixer.scroll").top() - rect(h, "mixer.0.select").top();
+        h.set_size(vec2(1400.0, 860.0 - strip_height(&h) + 215.0));
+        h.run_steps(3);
+        assert!((strip_height(&h) - 215.0).abs() < 1.0);
+        for (layout, target) in [("compact", 2), ("wide", 3)] {
+            run(&mut h, "mixer.layout", json!({"layout": layout}));
+            let fader = rect(&h, &format!("mixer.{target}.volume"));
+            let before = h.state().session.project.mixer[target].volume;
+            drag(&mut h, fader.center(), vec2(0.0, 10.0));
+            assert!(h.state().session.project.mixer[target].volume < before);
+            click(&mut h, &format!("mixer.{target}.send"), Modifiers::NONE);
+            assert!(h.state().session.project.mixer[1].sends.iter().any(|s| s.to == target && s.level > 0.0));
+        }
     }
 
     #[test]
