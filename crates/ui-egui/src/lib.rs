@@ -1158,7 +1158,7 @@ impl LoopcraftApp {
 
     /// The snap grid in ticks: `auto` is the calling editor's own grid.
     pub(crate) fn snap_grid(&self, auto: u32, bar: u32) -> u32 {
-        snap_cell(self.session.view.snap, auto, self.session.project.beat_ticks(), bar)
+        self.session.view.snap.cell(auto, self.session.project.beat_ticks(), bar)
     }
 
     /// Undo-merge key for the drag in progress.
@@ -3091,18 +3091,6 @@ impl eframe::App for LoopcraftApp {
         }
         self.frame(ui);
         self.clipboard_after_frame(ui.ctx());
-    }
-}
-
-/// The snap grid in ticks where a beat is `beat` ticks and a bar `bar`: `auto` is the calling
-/// editor's own grid. (The playlist asks for each stretch of the song with its own signature.)
-pub(crate) fn snap_cell(snap: Snap, auto: u32, beat: u32, bar: u32) -> u32 {
-    match snap {
-        Snap::Auto => auto,
-        Snap::Step => STEP,
-        Snap::Beat => beat,
-        Snap::Bar => bar.max(1),
-        Snap::None => 1,
     }
 }
 
