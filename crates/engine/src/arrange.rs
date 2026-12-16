@@ -323,9 +323,9 @@ fn ripple(project: &mut Project, from: Tick, to: Tick, gap: Tick) {
 }
 
 /// `start` and `end` when the parameters name a range: both or neither, the end after the start.
-fn range(p: &Value) -> Result<Option<(Tick, Tick)>> {
+pub(crate) fn range(p: &Value) -> Result<Option<(Tick, Tick)>> {
     match (tick(p, "start"), tick(p, "end")) {
-        (None, None) => Ok(None),
+        (None, None) if p.get("start").is_none() && p.get("end").is_none() => Ok(None),
         (Some(start), Some(end)) if end > start => Ok(Some((start, end))),
         (Some(start), Some(end)) => Err(Error::BadParam(format!("the range must end after it starts ({start}–{end})"))),
         _ => Err(Error::BadParam("'start' and 'end' (ticks) go together".into())),
