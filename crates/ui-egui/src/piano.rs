@@ -1792,6 +1792,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
     use loopcraft_engine::views::Snap;
     use loopcraft_engine::{Session, View};
 
@@ -1823,6 +1824,13 @@ mod tests {
 
     fn click(h: &mut Harness<'_, LoopcraftApp>, id: &str) {
         click_at(h, rect_of(h, id).center(), Modifiers::NONE);
+    }
+
+    fn click_tool(h: &mut Harness<'_, LoopcraftApp>, label: &str) {
+        h.get_by_label(label).scroll_to_me();
+        h.run_steps(3);
+        h.get_by_label(label).click();
+        h.run_steps(3);
     }
 
     /// Where `key` at `tick` is on the grid as the view starts out: a point a tick, key 84 in the top row.
@@ -2082,7 +2090,7 @@ mod tests {
         // Several notes: amounts to change them by, from the menu.
         h.state_mut().piano.selected = vec![0, 3];
         click(&mut h, "piano.tools");
-        click(&mut h, "piano.menu.props");
+        click_tool(&mut h, "Properties… (Alt+click a note)");
         let opened = h.state().session.view.piano.dialog.as_ref().map(|d| (d.tool.clone(), d.params["relative"].clone()));
         assert_eq!(opened, Some((PROPS_MANY.to_string(), json!(true))));
         click(&mut h, "piano.dialog.start.more");
@@ -2100,7 +2108,7 @@ mod tests {
         h.state_mut().piano.selected.clear();
         h.state_mut().session.view.piano.range = None;
         click(&mut h, "piano.tools");
-        click(&mut h, "piano.menu.dialog.thin");
+        click_tool(&mut h, "Thin out…");
         click(&mut h, "piano.dialog.go");
         assert_eq!((notes(&h).len(), h.state().session.view.piano.dialog.is_none()), (3, true));
 
@@ -2319,7 +2327,7 @@ mod tests {
         // The note tools flip the selection.
         h.state_mut().piano.selected = vec![0];
         click(&mut h, "piano.tools");
-        click(&mut h, "piano.menu.porta");
+        click_tool(&mut h, "Portamento on or off");
         assert_eq!(porta(&h).first(), Some(&false));
         assert_eq!(h.state().session.history().0.last(), Some(&"Portamento notes"));
         // Slide, next to Porta, draws slide notes; the two take over from each other.

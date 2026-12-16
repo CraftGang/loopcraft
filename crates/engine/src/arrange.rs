@@ -104,7 +104,14 @@ pub const COMMANDS: &[Command] = &[
         move_clips,
     ),
     cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes)", remove_clips),
-    cmd("playlist.duplicateClips", "Duplicate clips", "", "", "clips (indexes; the copies follow the group's span)", duplicate_clips),
+    cmd(
+        "playlist.duplicateClips",
+        "Duplicate clips",
+        "",
+        "",
+        "clips (indexes; the copies land the time selection's length later, else just after the group's span)",
+        duplicate_clips,
+    ),
     cmd("playlist.muteClips", "Mute clips", "", "", "clips (indexes), muted? (toggles when omitted)", mute_clips),
     cmd("playlist.makeUnique", "Make clip unique", "", "", "clip (it gets its own copy of its pattern, or of its audio channel)", make_unique),
     cmd("playlist.soloTrack", "Solo playlist track", "", "", "track (mutes every other track; again unmutes them all)", solo_track),
@@ -667,12 +674,16 @@ fn remove_clips(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"removed": list.len()}))
 }
 
-/// Copies a group of clips to just after the span it covers, so repeating it tiles the song.
+/// Copies a group of clips later by the length of the time selection, else to just after the span
+/// the group covers, so repeating it tiles the song.
 fn duplicate_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = clip_list(s, p)?;
     let chosen: Vec<Clip> = list.iter().filter_map(|i| s.project.clips.get(*i).cloned()).collect();
     let from = chosen.iter().map(|c| c.start).min().unwrap_or(0);
-    let span = chosen.iter().map(Clip::end).max().unwrap_or(0).saturating_sub(from);
+    let span = match s.view.arrange.time {
+        Some((start, end)) => end.saturating_sub(start),
+        None => chosen.iter().map(Clip::end).max().unwrap_or(0).saturating_sub(from),
+    };
     let clips = &mut s.edit().clips;
     let first = clips.len();
     clips.extend(chosen.into_iter().map(|c| Clip { start: c.start.saturating_add(span).min(MAX_TICK), ..c }));
@@ -1089,6 +1100,23 @@ mod tests {
         // The copies follow the group's span (0 to 768) and are reported.
         assert_eq!(run(&mut s, "playlist.duplicateClips", json!({"clips": [0, 1]}))["clips"], json!([3, 4]));
         assert_eq!(spans(&s)[3..], [(0, 768), (1, 1152)]);
+
+        // A time selection spaces the copies by its length, wherever it lies: a one-bar clip at
+        // bar 3 with four bars selected repeats at bars 7 and 11.
+        let bar = 4 * loopcraft_project::PPQ;
+        let at = s.project.clips.len();
+        let fill = Clip { start: 2 * bar, len: bar, group: 0, ..s.project.clips[0].clone() };
+        s.edit().clips.push(fill);
+        run(&mut s, "playlist.selectTime", json!({"start": 20 * bar, "end": 24 * bar}));
+        let first = run(&mut s, "playlist.duplicateClips", json!({"clips": [at]}))["clips"][0].as_u64().unwrap_or_default();
+        run(&mut s, "playlist.duplicateClips", json!({"clips": [first]}));
+        let starts = |s: &Session| s.project.clips[at..].iter().map(|c| c.start).collect::<Vec<_>>();
+        assert_eq!(starts(&s), [2 * bar, 6 * bar, 10 * bar]);
+        // With the selection cleared the copies follow the clip's own span again.
+        run(&mut s, "playlist.selectTime", json!({}));
+        run(&mut s, "playlist.duplicateClips", json!({"clips": [at]}));
+        assert_eq!(starts(&s), [2 * bar, 6 * bar, 10 * bar, 3 * bar]);
+        s.edit().clips.truncate(at);
 
         assert_eq!(run(&mut s, "playlist.muteClips", json!({"clips": [0, 3]}))["muted"], true);
         assert_eq!(run(&mut s, "playlist.muteClips", json!({"clips": [0, 1]}))["muted"], true, "a mixed group mutes");
