@@ -1287,16 +1287,18 @@ fn a_cut_goes_to_the_editor_it_came_over() {
     use egui::{Event, Key, Modifiers, PointerButton};
     let cmd = Modifiers::COMMAND;
     let cut = || [Event::ModifiersChanged(cmd), Event::Cut, released(Key::X, cmd)];
-    for case in ["moved away after", "moved away next", "came onto it", "let go first", "browser", "browser came onto it"] {
+    for case in ["moved away after", "moved away next", "came onto it", "let go first", "let go before it came onto it", "browser", "browser came onto it"] {
         let (mut rig, over, piano) = clip_and_notes();
         let notes = rig.app().session.project.patterns[0].notes.clone();
         let start = if case.ends_with("came onto it") { piano } else { over };
         native(&mut rig, vec![Event::PointerMoved(start)]);
-        let button = |pressed| Event::PointerButton { pos: over, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         let mut batch = match case {
             "came onto it" | "browser came onto it" => vec![Event::PointerMoved(over)],
             // A button let go of (a click would change the selection) is input that may move the keyboard.
-            "let go first" => vec![button(false)],
+            "let go first" => vec![button(over, false)],
+            // Let go of over the notes (the batch is taken a release a frame), then onto the clip.
+            "let go before it came onto it" => vec![button(piano, false), Event::PointerMoved(over)],
             _ => vec![],
         };
         if case.starts_with("browser") {

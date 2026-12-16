@@ -49,7 +49,7 @@ Any kind of clip can go on any track.
 
 With any tool:
 
-- Right-click a clip to delete it.
+- Right-click a clip to delete it; drag with the right button to delete every clip you pass over (only those: not the rest of their groups).
 - <kbd>Shift</kbd>+click adds a clip to the selection; <kbd>Shift</kbd>+drag drags a copy.
 - <kbd>Ctrl</kbd>+click slices a clip; <kbd>Ctrl</kbd>+drag on empty space selects.
 - <kbd>Alt</kbd> while dragging leaves the grid.

@@ -111,7 +111,7 @@ pub const COMMANDS: &[Command] = &[
         "clips (indexes; each start goes to the playlist snap's nearest line by itself, keeping its length, offset and track)",
         quantize_clips,
     ),
-    cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes)", remove_clips),
+    cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes); alone? (only these, not the rest of their clip groups)", remove_clips),
     cmd(
         "playlist.duplicateClips",
         "Duplicate clips",
@@ -630,6 +630,7 @@ pub(crate) fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
     Ok(crate::workspace::grouped(&s.project, named_clips(s, p)?, in_sight(p)))
 }
 
+/// The clips `clips` names, in order, without the rest of their groups.
 fn named_clips(s: &Session, p: &Value) -> Result<Vec<usize>> {
     let list = p.get("clips").and_then(Value::as_array).filter(|l| !l.is_empty());
     let list = list.ok_or_else(|| Error::BadParam("'clips' (a list of clip indexes, at least one) is required".into()))?;
@@ -719,7 +720,7 @@ fn quantize_clips(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove_clips(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = clip_list(s, p)?;
+    let list = if flag(p, "alone") == Some(true) { named_clips(s, p)? } else { clip_list(s, p)? };
     let mut at = 0;
     s.edit().clips.retain(|_| {
         at += 1;
