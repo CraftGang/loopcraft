@@ -601,6 +601,8 @@ pub struct LoopcraftApp {
     release_modifiers: bool,
     /// Input that came after a pointer-button release in its batch: the next frames' (`pace_input`).
     waiting_input: Vec<egui::Event>,
+    /// This frame's input began with some that waited.
+    late_input: bool,
     /// Pending `ui.screenshot` requests: path and where to answer.
     shots: Vec<(String, Sender<Value>)>,
     /// Pending `ui.widgets` requests, answered after the frame that notes the controls' values.
@@ -722,6 +724,7 @@ impl LoopcraftApp {
             synthetic_modifiers: None,
             release_modifiers: false,
             waiting_input: Vec::new(),
+            late_input: false,
             shots: Vec::new(),
             widget_asks: Vec::new(),
             widgets: Vec::new(),
@@ -954,6 +957,7 @@ impl LoopcraftApp {
     /// with several clicks and drags in it (a slow frame's) is seen one by one, in order, as egui
     /// tells one click or drag a frame.
     pub fn pace_input(&mut self, events: Vec<egui::Event>) -> Vec<egui::Event> {
+        self.late_input = self.input_waits();
         let mut taken = std::mem::take(&mut self.waiting_input);
         taken.extend(events);
         if let Some(release) = taken.iter().position(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. })) {
@@ -965,6 +969,12 @@ impl LoopcraftApp {
     /// Whether input waits for a frame to take it.
     pub fn input_waits(&self) -> bool {
         !self.waiting_input.is_empty()
+    }
+
+    /// Whether this frame takes part of a batch of input that is spread over frames: the view it
+    /// was given on holds still (the playhead turns no page) until the last of it is taken.
+    pub(crate) fn input_batched(&self) -> bool {
+        self.late_input || self.input_waits()
     }
 
     /// Synthetic input queued by the control channel (the headless harness feeds it itself).

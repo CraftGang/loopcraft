@@ -201,6 +201,86 @@ fn a_right_button_drag_leaves_the_clips_a_window_over_the_playlist_covers() {
     assert_eq!(clips, [(0, 1152)], "{}", rig.app().status);
 }
 
+/// A batch of input as a window hands it over, each click and drag in it taken in turn; before
+/// each frame after the first, `between`.
+fn batch(rig: &mut Rig, events: Vec<egui::Event>, mut between: impl FnMut(&mut Rig)) {
+    let mut events = rig.h.state_mut().pace_input(events);
+    loop {
+        rig.h.input_mut().events.extend(events);
+        rig.h.step();
+        if !rig.app().input_waits() {
+            break;
+        }
+        between(rig);
+        events = rig.h.state_mut().pace_input(Vec::new());
+    }
+    rig.frames(3);
+}
+
+#[test]
+fn a_batch_of_input_keeps_the_page_it_came_on_and_the_keys_each_press_was_made_with() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    // Four bars a page: a clip on the first page, and one where it would be on the second.
+    for start in [384, 1920] {
+        rig.run("playlist.addClip", json!({"track": 0, "start": start}));
+    }
+    let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start)).collect::<Vec<_>>();
+    let history = |rig: &Rig| rig.app().session.history().0.len();
+    let grid = rig.rect("playlist.grid");
+    let app = rig.h.state_mut();
+    (app.playlist.px_per_tick, app.playlist.scroll, app.session.record.auto_scroll) = (grid.width() / 1536.0, 0.0, true);
+    rig.run("transport.mode", json!({"mode": "song"}));
+    rig.run("transport.seek", json!({"tick": 1500}));
+    rig.run("transport.play", json!({}));
+    assert_eq!(rig.app().playlist.scroll, 0.0);
+    let first = rig.rect("playlist.clip0");
+    let (y, header) = (first.center().y, rig.rect("playlist.track1.name").center().y);
+    let (empty, from, to) = (pos2(first.center().x, header), pos2(first.left() - 10.0, y), first.center());
+    let moved = egui::Event::PointerMoved;
+    let button = |button, pos, pressed, modifiers| egui::Event::PointerButton { pos, button, pressed, modifiers };
+    let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
+    let none = egui::Modifiers::NONE;
+    // A click on the grid, then a whole sweep, in one batch; the playhead turns the page between
+    // the frames that take them. The sweep takes the clip it crossed on the page it was made on,
+    // not the one in that place on the next page.
+    rig.h.state_mut().session.view.arrange.tool = widgets::Tool::Select;
+    let events = vec![
+        moved(empty),
+        button(left, empty, true, none),
+        button(left, empty, false, none),
+        moved(from),
+        button(right, from, true, none),
+        moved(to),
+        button(right, to, false, none),
+    ];
+    batch(&mut rig, events, |rig| {
+        rig.h.state_mut().session.with_renderer(|r| {
+            for _ in 0..1000 {
+                if r.pos_ticks() >= 1560.0 {
+                    break;
+                }
+                r.render(&mut vec![0.0; 1024]);
+            }
+        });
+    });
+    assert_eq!(clips(&rig), [(0, 1920)], "{}", rig.app().status);
+    assert!(rig.app().playlist.scroll >= 1536.0, "the page turned once the batch was taken");
+    rig.run("transport.stop", json!({}));
+    rig.run("edit.undo", json!({}));
+    rig.h.state_mut().playlist.scroll = 0.0;
+    rig.frames(3);
+
+    // Pressed with Alt or Ctrl held, let go of before the button: no sweep, whatever the keys are
+    // by the end of the batch. Without, the same sweep takes the clip.
+    let before = history(&rig);
+    for held in [egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
+        batch(&mut rig, vec![moved(from), button(right, from, true, held), moved(to), button(right, to, false, none)], |_| {});
+        assert_eq!((clips(&rig), history(&rig)), (vec![(0, 384), (0, 1920)], before), "{held:?}: {}", rig.app().status);
+    }
+    batch(&mut rig, vec![moved(from), button(right, from, true, none), moved(to), button(right, to, false, none)], |_| {});
+    assert_eq!((clips(&rig), history(&rig)), (vec![(0, 1920)], before + 1), "{}", rig.app().status);
+}
+
 #[test]
 fn a_right_button_drag_takes_the_clip_on_top_and_escape_leaves_the_release_no_click() {
     let mut rig = Rig::with(Session::default(), STEP);
@@ -359,19 +439,7 @@ fn a_right_button_drag_takes_the_clip_on_top_and_escape_leaves_the_release_no_cl
     frames(&mut rig, vec![vec![moved(b.center())]]);
     assert_eq!((clips(&rig), history(&rig)), (all.to_vec(), before), "{}", rig.app().status);
 
-    // A batch of input as a window hands it over, each click and drag in it taken in turn.
-    let batch = |rig: &mut Rig, events: Vec<egui::Event>| {
-        let mut events = rig.h.state_mut().pace_input(events);
-        loop {
-            rig.h.input_mut().events.extend(events);
-            rig.h.step();
-            if !rig.app().input_waits() {
-                break;
-            }
-            events = rig.h.state_mut().pace_input(Vec::new());
-        }
-        rig.frames(3);
-    };
+    let batch = |rig: &mut Rig, events| batch(rig, events, |_| {});
     // A right-click on the overlap, then a sweep across only the end of the clip on top, in one
     // batch: the click took that clip, so the one under it stays.
     let y = over.center().y;

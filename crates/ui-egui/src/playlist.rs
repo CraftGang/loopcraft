@@ -562,6 +562,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let max_scroll_y = (rows_h - grid.height()).max(0.0);
     // The track header an arrow sends the keyboard to comes into sight before the headers are laid out.
     let heading = app.focus.heading(headed).and_then(|(_, track)| Some((*tops.get(track)?, *tops.get(track + 1)?)));
+    let batched = app.input_batched();
     {
         let view = &mut app.playlist;
         if let Some((top, foot)) = heading {
@@ -573,7 +574,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             view.px_per_tick = (grid.width() / (to.saturating_sub(from).max(1) as f32 * 1.04)).clamp(ZOOM.0, ZOOM.1);
             view.scroll = from as f32;
         }
-        if app.session.record.auto_scroll && app.session.song_mode && app.transport.playing {
+        if app.session.record.auto_scroll && app.session.song_mode && app.transport.playing && !batched {
             crate::follow(&mut view.scroll, app.transport.tick as f32, grid.width() / view.px_per_tick, bar);
         }
     }
@@ -1095,9 +1096,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // tool's press there is the handle's.
     let deleting = tool == Tool::Delete && !ctrl && !menu_open;
     let on_handle = |at: Pos2| fade_handles.iter().any(|(.., h)| h.contains(at)) || gain_handles.iter().any(|(_, h)| h.contains(at));
+    // Whether a press sweeps goes by the keys held as it went down.
     let sweeps = |press: &widgets::Press| match press.button {
-        PointerButton::Secondary => !alt && !ctrl && !menu_open,
-        _ => deleting && !on_handle(press.at),
+        _ if press.modifiers.command || menu_open => false,
+        PointerButton::Secondary => !press.modifiers.alt,
+        _ => tool == Tool::Delete && !on_handle(press.at),
     };
     for press in widgets::Sweep::presses_on(ui, &resp, &[PointerButton::Secondary, PointerButton::Primary]).into_iter().filter(sweeps) {
         app.gesture += 1;

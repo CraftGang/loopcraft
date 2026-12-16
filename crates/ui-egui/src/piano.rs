@@ -618,7 +618,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let lane = Rect::from_min_max(pos2(ruler.left(), rect.bottom() - VEL_H), rect.max);
     let grid = Rect::from_min_max(ruler.left_bottom(), lane.right_top());
     let keys = Rect::from_min_max(pos2(rect.left(), grid.top()), grid.left_bottom());
-    if app.session.record.auto_scroll && !app.session.song_mode && app.transport.playing {
+    if app.session.record.auto_scroll && !app.session.song_mode && app.transport.playing && !app.input_batched() {
         crate::follow(&mut app.piano.scroll, app.transport.tick as f32, grid.width() / app.piano.px_per_tick, project.bar_ticks());
     }
     let (ppt, scroll, top_key) = (app.piano.px_per_tick, app.piano.scroll, app.piano.top_key);
@@ -1054,9 +1054,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let run_scale = highlighted.map_or("major", |(name, _)| name);
     // A drag of the delete tool, or of the right button with any tool, deletes every note the
     // pointer's path crosses until the button is let go: one undo step.
+    // Whether a press sweeps goes by the keys held as it went down.
     let deleting = tool == Tool::Delete && !ctrl;
-    let buttons: &[PointerButton] = if deleting { &[PointerButton::Secondary, PointerButton::Primary] } else { &[PointerButton::Secondary] };
-    for press in widgets::Sweep::presses_on(ui, &resp, buttons).into_iter().filter(|_| !ctrl && !resp.context_menu_opened()) {
+    let buttons: &[PointerButton] = if tool == Tool::Delete { &[PointerButton::Secondary, PointerButton::Primary] } else { &[PointerButton::Secondary] };
+    for press in widgets::Sweep::presses_on(ui, &resp, buttons).into_iter().filter(|p| !p.modifiers.command && !resp.context_menu_opened()) {
         // A gesture of its own from the press on, before any drag is seen.
         app.gesture += 1;
         let key = app.drag_key("erase");
@@ -1549,6 +1550,80 @@ mod tests {
         h.run_steps(3);
     }
 
+    /// A batch of input as a window hands it over, each click and drag in it taken in turn; before
+    /// each frame after the first, `between`.
+    fn batch_with(h: &mut Harness<'_, LoopcraftApp>, events: Vec<egui::Event>, mut between: impl FnMut(&mut Harness<'_, LoopcraftApp>)) {
+        let mut events = h.state_mut().pace_input(events);
+        loop {
+            h.input_mut().events.extend(events);
+            h.step();
+            if !h.state().input_waits() {
+                break;
+            }
+            between(h);
+            events = h.state_mut().pace_input(Vec::new());
+        }
+        // The frames after it take no input, as a window's would.
+        h.state_mut().pace_input(Vec::new());
+        h.run_steps(2);
+    }
+
+    #[test]
+    fn a_batch_of_input_keeps_the_page_it_came_on_and_the_keys_each_press_was_made_with() {
+        let mut h = harness();
+        for start in [96, 480] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": 60, "len": 48}));
+        }
+        // A bar a page, the playhead near the end of the first, playing.
+        let grid = rect_of(&h, "piano.grid");
+        h.state_mut().piano.px_per_tick = grid.width() / 384.0;
+        h.state_mut().session.record.auto_scroll = true;
+        h.state_mut().session.song_mode = false;
+        h.state_mut().exec("transport.seek", json!({"tick": 370}));
+        h.state_mut().exec("transport.play", json!({}));
+        h.run_steps(2);
+        assert_eq!(h.state().piano.scroll, 0.0);
+        let at = |tick: f32| pos2(grid.left() + tick * grid.width() / 384.0, cell(&h, 0.0, 60).y);
+        let (empty, from, to) = (at(300.0), at(60.0), at(180.0));
+        let (moved, right) = (egui::Event::PointerMoved, |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        let left = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        // A click on the grid, then a whole sweep, in one batch; the playhead turns the page
+        // between the frames that take them. The sweep takes the note it crossed on the page it was
+        // made on, not the one in that place on the next page.
+        h.state_mut().session.view.piano.tool = Tool::Select;
+        let events = vec![moved(empty), left(empty, true), left(empty, false), moved(from), right(from, true), moved(to), right(to, false)];
+        batch_with(&mut h, events, |h| {
+            h.state_mut().session.with_renderer(|r| {
+                for _ in 0..1000 {
+                    if r.pos_ticks() >= 400.0 {
+                        break;
+                    }
+                    r.render(&mut vec![0.0; 1024]);
+                }
+            });
+        });
+        assert_eq!(notes(&h), [(480, 48, 60)]);
+        assert!(h.state().piano.scroll >= 384.0, "the page turned once the batch was taken");
+        h.state_mut().exec("transport.stop", json!({}));
+        h.state_mut().exec("edit.undo", json!({}));
+        h.state_mut().piano.scroll = 0.0;
+        h.run_steps(2);
+
+        // Pressed with Ctrl held, let go of before the button: no sweep, whatever the keys are by
+        // the end of the batch. Without, the same sweep takes the note.
+        let before = h.state().session.history().0.len();
+        let ctrl = egui::Event::PointerButton { pos: from, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::COMMAND };
+        batch_with(&mut h, vec![moved(from), ctrl, moved(to), right(to, false)], |_| {});
+        assert_eq!((notes(&h), h.state().session.history().0.len()), (vec![(96, 48, 60), (480, 48, 60)], before));
+        batch_with(&mut h, vec![moved(from), right(from, true), moved(to), right(to, false)], |_| {});
+        assert_eq!((notes(&h), h.state().session.history().0.len()), (vec![(480, 48, 60)], before + 1));
+    }
+
     #[test]
     fn a_right_button_drag_deletes_every_note_it_crosses_in_one_undo_step() {
         let mut h = harness();
@@ -1852,19 +1927,7 @@ mod tests {
         h.run_steps(2);
         assert_eq!((notes(&h), h.state().session.history().0.len()), (all.to_vec(), before));
 
-        // A batch of input as a window hands it over, each click and drag in it taken in turn.
-        let batch = |h: &mut Harness<'_, LoopcraftApp>, events: Vec<egui::Event>| {
-            let mut events = h.state_mut().pace_input(events);
-            loop {
-                h.input_mut().events.extend(events);
-                h.step();
-                if !h.state().input_waits() {
-                    break;
-                }
-                events = h.state_mut().pace_input(Vec::new());
-            }
-            h.run_steps(2);
-        };
+        let batch = |h: &mut Harness<'_, LoopcraftApp>, events| batch_with(h, events, |_| {});
         let history = |h: &Harness<'_, LoopcraftApp>| h.state().session.history().0.len();
         // A right-click on the overlap, then a sweep across only the end of the note on top, in
         // one batch: the click took that note, so the one under it stays.

@@ -687,6 +687,8 @@ pub struct Sweep {
 pub struct Press {
     pub button: egui::PointerButton,
     pub at: Pos2,
+    /// The modifier keys held as it went down (the frame's may have changed after it).
+    pub modifiers: egui::Modifiers,
     /// How many presses of the button came before it in the frame.
     nth: usize,
 }
@@ -736,10 +738,10 @@ impl Sweep {
                 .events
                 .iter()
                 .filter_map(|e| match e {
-                    egui::Event::PointerButton { pos, button, pressed: true, .. } if buttons.contains(button) => {
+                    egui::Event::PointerButton { pos, button, pressed: true, modifiers } if buttons.contains(button) => {
                         let nth = seen.iter().filter(|seen| *seen == button).count();
                         seen.push(*button);
-                        Some(Press { button: *button, at: *pos, nth })
+                        Some(Press { button: *button, at: *pos, modifiers: *modifiers, nth })
                     }
                     _ => None,
                 })
@@ -752,7 +754,7 @@ impl Sweep {
     pub fn press(&mut self, ui: &Ui, press: Press, key: String) {
         self.shown(ui);
         let since = ui.input(|i| i.pointer.press_start_time().unwrap_or(i.time));
-        let Press { button, at: origin, nth } = press;
+        let Press { button, at: origin, nth, .. } = press;
         let held = Held { button, key, origin, since, at: origin, path: Vec::new(), drag: false, before_press: true, before: nth, off: false, lost: false };
         if self.held.is_some() || !self.next.is_empty() {
             self.next.push(held);
