@@ -5,7 +5,7 @@
 use super::tests::biggest_step;
 use super::tests_more::rms;
 use super::*;
-use loopcraft_project::{AutoPoint, AutomationClip, Channel, Clip, EffectSlot, PPQ, Plugin, PluginKind, TEMPO_RANGE, convolution as cv, sampler};
+use loopcraft_project::{AudioProps, AutoPoint, AutomationClip, Channel, Clip, EffectSlot, PPQ, Plugin, PluginKind, TEMPO_RANGE, convolution as cv, sampler};
 
 const SR: u32 = 48000;
 /// The sample: a click on each of eight beats at 100 BPM, at 24 kHz.
@@ -102,6 +102,30 @@ fn a_stretched_clip_under_a_tempo_ramp_lands_every_beat_on_the_grid() {
         println!("quality {quality}: left at the stored tempo it was {:.0} ms off", before * 1000.0);
         assert!(before > 0.5, "{before}");
     }
+}
+
+#[test]
+fn a_clip_repitched_at_its_length_under_a_tempo_ramp_stays_on_the_grid_apart_from_its_sibling() {
+    // The clip an octave down at its own length, and an unchanged sibling just like it on another track.
+    let (mut p, bank) = song(1.0, Some((60.0, 120.0)));
+    p.clips[0].audio = AudioProps { transpose: -12.0, keep_length: true, ..AudioProps::default() };
+    p.clips.push(Clip { track: 2, audio: AudioProps::default(), ..p.clips[0].clone() });
+    let made = Stretched::build(&p, &bank, &Stretched::default());
+    let channel = p.channels.last().unwrap().id;
+    let (low, plain) = (made.clip(channel, &p.clips[0], 0.0).unwrap().0, made.clip(channel, &p.clips[2], 0.0).unwrap().0);
+    assert!(made.fits(&p, &bank) && !Arc::ptr_eq(low, plain) && low.sample_rate * 2 == plain.sample_rate, "{} {}", low.sample_rate, plain.sample_rate);
+    // Each alone: every click on its beat, the low one at half the frequency of the other's.
+    let alone = |muted: usize| {
+        let mut q = p.clone();
+        q.clips[muted].muted = true;
+        let out = render_offline(Arc::new(q.clone()), bank.clone(), SR, PlayMode::Song, 0.0);
+        let at = out.channels[0].iter().position(|s| s.abs() > 0.1).unwrap();
+        let crossings = out.channels[0][at..at + 40].windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+        (off_the_grid(&out, &q), crossings)
+    };
+    let ((low_off, low_crossings), (plain_off, plain_crossings)) = (alone(2), alone(0));
+    assert!(low_off < 0.002 && plain_off < 0.002, "{low_off} {plain_off} s off");
+    assert!(low_crossings * 3 < plain_crossings * 2, "{low_crossings} against {plain_crossings} crossings");
 }
 
 #[test]
