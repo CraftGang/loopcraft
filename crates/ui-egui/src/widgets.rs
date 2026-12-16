@@ -754,6 +754,8 @@ struct Held {
 
 /// What a sweep crossed in a frame: [`Sweep::take`].
 pub struct Swept {
+    /// The button held for it.
+    pub button: egui::PointerButton,
     /// The stretches of the pointer's path, in order.
     pub path: Vec<(Pos2, Pos2)>,
     /// The undo key of the whole gesture.
@@ -943,7 +945,7 @@ fn follow(ui: &Ui, mut held: Held, keep: &mut Option<Held>, cut: &mut Vec<(egui:
     let done = let_go && (held.drag || held.off);
     let release = release.filter(|_| done);
     let path = if held.drag { std::mem::take(&mut held.path) } else { Vec::new() };
-    let swept = (done || !path.is_empty()).then(|| Swept { path, key: held.key.clone(), done, release });
+    let swept = (done || !path.is_empty()).then(|| Swept { button: held.button, path, key: held.key.clone(), done, release });
     if !let_go {
         *keep = Some(held);
     }

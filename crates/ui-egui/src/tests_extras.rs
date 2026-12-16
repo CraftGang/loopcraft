@@ -220,6 +220,30 @@ fn a_right_button_drag_leaves_a_covered_clip_of_the_group_it_crosses() {
     assert_eq!(clips, [(0, 384), (0, 1152)], "{}", rig.app().status);
 }
 
+/// The Delete tool's drag takes the groups of the clips it crosses, as its click does; the right
+/// button's takes the crossed clips alone. Each in one undo step.
+#[test]
+fn a_delete_tool_drag_takes_the_group_and_a_right_button_drag_the_clip() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    for start in [0, 384, 768] {
+        rig.run("playlist.addClip", json!({"track": 0, "start": start}));
+    }
+    rig.run("options.groups", json!({"on": true}));
+    rig.run("playlist.group", json!({"clips": [0, 2]}));
+    rig.frames(2);
+    let first = rig.rect("playlist.clip0");
+    let (from, to) = (first.left_center() + vec2(4.0, 0.0), first.right_center() - vec2(4.0, 0.0));
+    let starts = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+    let history = |rig: &Rig| rig.app().session.history().0.len();
+    rig.send("ui.click", json!({"id": "playlist.tool.delete"}));
+    let before = history(&rig);
+    rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [to.x, to.y], "steps": 8}));
+    assert_eq!((starts(&rig), history(&rig)), (vec![384], before + 1), "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+    rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [to.x, to.y], "steps": 8, "button": "secondary"}));
+    assert_eq!((starts(&rig), history(&rig)), (vec![384, 768], before + 1), "{}", rig.app().status);
+}
+
 /// A batch of input as a window hands it over, each click and drag in it taken in turn; before
 /// each frame after the first, `between`.
 fn batch(rig: &mut Rig, events: Vec<egui::Event>, mut between: impl FnMut(&mut Rig)) {
