@@ -231,6 +231,10 @@ fn heard(mut audio: loopcraft_dsp::AudioBuffer) -> loopcraft_dsp::AudioBuffer {
 /// The system's audio devices, supplied by hosts that can choose among them. `apply` opens the
 /// output as the preferences ask (falling back where the device will not) and answers with what
 /// was actually opened, for display; an error leaves the app running silent.
+///
+/// A host may keep the output playing by itself: open it again when it would not open or its
+/// device fails, and deliver each outcome through [`Self::poll`] as it comes (the desktop host
+/// does, as a minimised window may draw no frame to do it in).
 pub trait AudioSettingsHost {
     fn outputs(&self) -> Vec<String>;
     fn inputs(&self) -> Vec<String>;
@@ -241,7 +245,8 @@ pub trait AudioSettingsHost {
     fn start_apply(&mut self, prefs: &loopcraft_engine::prefs::Prefs) -> Option<Result<String, String>> {
         Some(self.apply(prefs))
     }
-    /// Finishes a background [`Self::start_apply`] once the device has opened or failed.
+    /// Finishes a background [`Self::start_apply`] once the device has opened or failed, and
+    /// afterwards says, one outcome per call, when the output stopped or came back.
     fn poll(&mut self) -> Option<Result<String, String>> {
         None
     }
@@ -1153,7 +1158,7 @@ impl LoopcraftApp {
 
     /// The snap grid in ticks: `auto` is the calling editor's own grid.
     pub(crate) fn snap_grid(&self, auto: u32, bar: u32) -> u32 {
-        snap_cell(self.session.view.snap, auto, self.session.project.beat_ticks(), bar)
+        self.session.view.snap.cell(auto, self.session.project.beat_ticks(), bar)
     }
 
     /// Undo-merge key for the drag in progress.
@@ -3086,18 +3091,6 @@ impl eframe::App for LoopcraftApp {
         }
         self.frame(ui);
         self.clipboard_after_frame(ui.ctx());
-    }
-}
-
-/// The snap grid in ticks where a beat is `beat` ticks and a bar `bar`: `auto` is the calling
-/// editor's own grid. (The playlist asks for each stretch of the song with its own signature.)
-pub(crate) fn snap_cell(snap: Snap, auto: u32, beat: u32, bar: u32) -> u32 {
-    match snap {
-        Snap::Auto => auto,
-        Snap::Step => STEP,
-        Snap::Beat => beat,
-        Snap::Bar => bar.max(1),
-        Snap::None => 1,
     }
 }
 
