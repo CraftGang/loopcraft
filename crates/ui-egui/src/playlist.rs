@@ -652,6 +652,16 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
     });
 }
 
+/// The clips that lie over a lower one on their track (a later clip is drawn on top): every clip of
+/// a stack or an overlap but the lowest, so deleting them leaves none. `exact` takes only clips
+/// stacked on one with the same start and length; clips that only touch never overlap.
+fn excess(clips: &[loopcraft_project::Clip], exact: bool) -> Vec<usize> {
+    let over = |a: &loopcraft_project::Clip, b: &loopcraft_project::Clip| {
+        a.track == b.track && if exact { (a.start, a.len) == (b.start, b.len) } else { a.start < b.end() && b.start < a.end() }
+    };
+    clips.iter().enumerate().filter(|(i, clip)| clips[..*i].iter().any(|lower| over(lower, *clip))).map(|(i, _)| i).collect()
+}
+
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     // The title bar is the top of the panel; the rest is the body.
@@ -1714,6 +1724,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // A tool that asks for numbers first: its dialog, and what it opens on.
     let mut dialog: Option<(&str, Value)> = None;
     let mut alike = None;
+    // Select stacked (true) or overlapping (false) clips.
+    let mut extra = None;
     egui::Popup::context_menu(&resp).open_memory(open).show(|ui| {
         if let Some((automation, index)) = point_menu {
             return autocurve::point_menu(app, ui, "playlist.point", automation, index);
@@ -1826,6 +1838,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if item(ui, "selectSource", "Select all of this source", true) {
             alike = Some(&clip.source);
         }
+        for (id, label, exact) in [("selectStacked", "Select stacked clips", true), ("selectOverlapping", "Select overlapping clips", false)] {
+            if item(ui, id, label, true) {
+                extra = Some(exact);
+            }
+        }
         for (id, label, entry) in subs {
             widgets::submenu(app, ui, id, label, &entry);
         }
@@ -1838,6 +1855,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     if let Some(source) = alike {
         app.playlist.selected = project.clips.iter().enumerate().filter(|(_, c)| c.source == *source).map(|(i, _)| i).collect();
+    }
+    if let Some(exact) = extra {
+        app.playlist.selected = excess(&project.clips, exact);
     }
 
     app.playlist.hovered = ui.rect_contains_pointer(full);
@@ -1962,6 +1982,22 @@ mod tests {
         visible_focus(&rig, "none");
         press(&mut rig, Key::Enter);
         assert_eq!(rig.app().session.project.tracks[0].insert, None);
+    }
+
+    /// A stack of two on the first track, a partial overlap on the second, a pair that only touch on the
+    /// third: the clip menu selects what lies over a lower clip.
+    #[test]
+    fn the_clip_menu_selects_stacked_and_overlapping_clips() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 0), (0, 0), (1, 0), (1, 192), (2, 0), (2, 384), (1, 576)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start, "len": 384}));
+        }
+        // (The last clip only touches the end of the overlap.)
+        for (item, selected) in [("selectStacked", [1].as_slice()), ("selectOverlapping", &[1, 3])] {
+            rig.click("playlist.clip4.menu");
+            rig.click(&format!("playlist.menu.{item}"));
+            assert_eq!(rig.app().playlist.selected, selected, "{item}");
+        }
     }
 
     /// Only the playlist's own keys and drags: the preferences are one per process, and other tests rebind shortcuts.

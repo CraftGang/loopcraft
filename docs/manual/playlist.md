@@ -72,6 +72,8 @@ Click the small triangle at a clip's top right corner, or <kbd>Alt</kbd>+right-c
 | Group, Ungroup | With two or more clips selected: they then move, mute and delete as one while **Options ▸ Enable groups** is on |
 | Consolidate selected clips to audio… | Bounces the clip, or the selected clips, in place: see below |
 | Select all of this source | Selects every clip of the same pattern or sound |
+| Select stacked clips | Selects every clip that lies exactly on top of another on its track (same start and length), leaving the lowest of each stack: delete them to clear doubled clips |
+| Select overlapping clips | Selects every clip that overlaps a lower clip on its track, however much, leaving the lowest. Clips that only touch end to start do not overlap |
 
 ### Consolidating clips to audio
 
