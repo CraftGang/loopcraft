@@ -311,6 +311,12 @@ impl View {
         self.explicit = None;
     }
 
+    fn restore_explicit_selection(&mut self) {
+        if let Some(picked) = self.explicit.take() {
+            self.selected = picked;
+        }
+    }
+
     /// Selects `notes` of `project`, the project as a command run from outside the roll (a
     /// shortcut, a tool's dialog) left it and reported them in.
     pub(crate) fn select(&mut self, notes: Vec<usize>, project: &std::sync::Arc<Project>) {
@@ -765,10 +771,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     if app.piano.selected.is_empty() {
         app.piano.explicit = None;
-    } else if !groups_on()
-        && let Some(picked) = app.piano.explicit.take()
-    {
-        app.piano.selected = picked;
+    } else if !groups_on() {
+        app.piano.restore_explicit_selection();
     }
     let set = app.session.view.piano.clone();
     let key_h = set.key_height.clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
@@ -1736,7 +1740,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         Some(Pick::Run(command, params)) => {
             if app.note_tool(command, params) && command == "note.ungroup" {
-                app.piano.selected.clear();
+                app.piano.restore_explicit_selection();
             }
         }
         // A dialog opens on the grid in use and on the level the lane shows, where its tool has those.
@@ -2180,8 +2184,13 @@ mod tests {
         drag(&mut h, from, to);
         assert_eq!(notes(&h), [(96, 48, 60), (96, 48, 64), (96, 48, 67), (240, 48, 72)]);
         press(&mut h, Modifiers::ALT, Key::G);
-        drag(&mut h, to, from);
-        assert_eq!(notes(&h), [(96, 48, 60), (0, 48, 64), (96, 48, 67), (240, 48, 72)]);
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.transpose");
+        click(&mut h, "piano.menu.transpose.semitoneUp");
+        assert_eq!(notes(&h), [(96, 48, 60), (96, 48, 65), (96, 48, 67), (240, 48, 72)]);
+        let (from, to) = (cell(&h, 116.0, 65), cell(&h, 20.0, 65));
+        drag(&mut h, from, to);
+        assert_eq!(notes(&h), [(96, 48, 60), (0, 48, 65), (96, 48, 67), (240, 48, 72)]);
     }
 
     #[test]
@@ -2264,6 +2273,7 @@ mod tests {
         h.state_mut().piano.selected = vec![1];
         h.key_press_modifiers(Modifiers::ALT, Key::G);
         h.run_steps(3);
+        assert_eq!(h.state().piano.selected, [1]);
         h.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
         h.run_steps(3);
         assert_eq!(notes(&h), [(start, 48, 60), (0, 48, 64), (0, 48, 67)]);
