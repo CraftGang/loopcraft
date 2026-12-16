@@ -1291,8 +1291,18 @@ mod tests {
             p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             p
         };
-        // The stamp is the one that takes no notes: it only adds.
-        for c in COMMANDS.iter().filter(|c| c.id != "note.stamp") {
+        // Grouping commands require an explicit, nonempty selection.
+        let mut chord = session(&[(5, 30, 61), (5, 30, 66)]);
+        run(&mut chord, "note.group", json!({"indexes": [0, 1]}));
+        let before = chord.project.clone();
+        for id in ["note.group", "note.ungroup"] {
+            for selection in [json!({}), json!({"indexes": []})] {
+                assert!(matches!(chord.execute(id, &selection), Err(Error::BadParam(_))), "{id} {selection}");
+                assert_eq!(chord.project, before, "{id} {selection}");
+            }
+        }
+        // Stamping adds notes. The remaining tools succeed even when there are no targets.
+        for c in COMMANDS.iter().filter(|c| !matches!(c.id, "note.stamp" | "note.group" | "note.ungroup")) {
             let mut empty = Session::default();
             run(&mut empty, c.id, params(json!({})));
             assert!(notes(&empty).is_empty(), "{}", c.id);
