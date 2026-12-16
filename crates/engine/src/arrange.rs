@@ -258,8 +258,11 @@ pub(crate) fn cut(project: &mut Project, i: usize, cuts: &[Tick]) -> Vec<usize> 
 pub(crate) fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
     let (start, end) = (clip.start.max(from), clip.end().min(to));
     let audio = AudioProps {
-        automation_trimmed: clip.audio.automation_trimmed
-            || (matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end())),
+        automation_trimmed: if matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end()) {
+            Some(true)
+        } else {
+            clip.audio.automation_trimmed
+        },
         fade_in: clip.audio.fade_in.saturating_sub(start - clip.start),
         fade_out: clip.audio.fade_out.saturating_sub(clip.end().saturating_sub(end)),
         ..clip.audio

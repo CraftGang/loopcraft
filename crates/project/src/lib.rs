@@ -258,9 +258,9 @@ pub struct AudioProps {
     /// frozen). The clip of that channel carries it, and so do the clips it stands for, which
     /// stay in the project muted until the track is unfrozen ([`Clip::frozen_original`]).
     pub frozen: u32,
-    /// An automation placement whose edited length is independent of its source curve.
-    #[serde(skip_serializing_if = "is_false")]
-    pub automation_trimmed: bool,
+    /// Whether this automation placement has its own length. Absent in older files and on other clip types.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automation_trimmed: Option<bool>,
 }
 
 impl Default for AudioProps {
@@ -277,7 +277,7 @@ impl Default for AudioProps {
             transpose: 0.0,
             fine: 0.0,
             frozen: 0,
-            automation_trimmed: false,
+            automation_trimmed: None,
         }
     }
 }

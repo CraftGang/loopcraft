@@ -846,7 +846,7 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
     };
     fits_track(&s.project, track, &source)?;
     let len = tick(p, "len").unwrap_or(natural).clamp(1, MAX_TICK);
-    let automation_trimmed = matches!(source, ClipSource::Automation { .. }) && len != natural;
+    let automation_trimmed = matches!(source, ClipSource::Automation { .. }).then_some(len != natural);
     let clips = &mut s.edit().clips;
     clips.push(Clip { track, start, len, offset: 0, source, muted: false, group: 0, audio: AudioProps { automation_trimmed, ..Default::default() } });
     Ok(json!({"clip": clips.len() - 1}))
@@ -864,21 +864,27 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
             fits_track(&s.project, t, &clip.source)?;
         }
     }
+    // Compare a resize with the bounds it started from, including when it returns to that edge.
+    let original = text(p, "drag")
+        .filter(|key| s.last_drag.as_deref().and_then(|d| d.strip_prefix("playlist.setClip:")) == Some(*key))
+        .and_then(|_| s.undo.last()?.0.clips.get(i))
+        .map(|c| (c.len, c.offset, c.audio.automation_trimmed));
     let clip = s.edit().clips.get_mut(i).ok_or_else(|| missing("clip", i))?;
+    let (original_len, original_offset, trimmed) = original.unwrap_or((clip.len, clip.offset, clip.audio.automation_trimmed));
     if let Some(t) = to {
         clip.track = t;
     }
     if let Some(v) = tick(p, "start") {
         clip.start = v;
     }
-    if let Some(v) = tick(p, "len") {
-        if matches!(clip.source, ClipSource::Automation { .. }) && clip.len != v.max(1) {
-            clip.audio.automation_trimmed = true;
-        }
-        clip.len = v.max(1);
-    }
     if let Some(v) = tick(p, "offset") {
         clip.offset = v;
+    }
+    if let Some(v) = tick(p, "len") {
+        clip.len = v.max(1);
+        if matches!(clip.source, ClipSource::Automation { .. }) {
+            clip.audio.automation_trimmed = if (clip.len, clip.offset) == (original_len, original_offset) { trimmed } else { Some(true) };
+        }
     }
     if let Some(m) = flag(p, "muted") {
         clip.muted = m;
@@ -1470,14 +1476,8 @@ pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
         let markers = std::iter::once(&before.markers).chain(before.arrangements.iter().map(|a| &a.markers));
         for (markers, clips) in markers.zip(project.clip_lists()) {
             let bars = before.bars_for(markers);
-            for clip in clips.iter_mut().filter(|c| c.source == source && c.offset == 0 && !c.audio.automation_trimmed) {
-                let bar = bars.at(clip.start).len;
-                if clip.len == old_end.max(bar) {
-                    clip.len = end.max(bar);
-                } else {
-                    // Older projects recorded a trim only in the placement's length.
-                    clip.audio.automation_trimmed = true;
-                }
+            for clip in clips.iter_mut().filter(|c| c.source == source && c.offset == 0 && c.audio.automation_trimmed == Some(false)) {
+                clip.len = end.max(bars.at(clip.start).len);
             }
         }
     }

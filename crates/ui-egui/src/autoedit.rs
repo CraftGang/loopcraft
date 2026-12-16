@@ -133,7 +133,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
     if widgets::text_button(app, ui, "autoedit.slide", slot(&mut left, bar.top(), 50.0), "Slide", state.slide, "A dragged point takes the later ones along") {
         app.exec("automation.edit", json!({"slide": !state.slide}));
     }
-    widgets::access(app, ui, egui::Id::new("autoedit.slide"), |node| node.set_toggled(state.slide.into()));
+    widgets::access(app, ui, egui::Id::unique("autoedit.slide"), |node| node.set_toggled(state.slide.into()));
     let about = Rect::from_min_max(pos2(left + 10.0, bar.top()), bar.max);
 
     let hint = Tool::ALL.iter().find(|(tool, ..)| *tool == state.tool).map_or("", |(.., hint)| hint);

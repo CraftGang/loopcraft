@@ -395,7 +395,8 @@ impl Default for Session {
 }
 
 impl Session {
-    pub fn new(project: Project) -> Self {
+    pub fn new(mut project: Project) -> Self {
+        autoedit::restore_placement_modes(&mut project);
         let mut project = Arc::new(project);
         prune(&mut project);
         let bank = Arc::new(SampleBank::new());
@@ -642,6 +643,7 @@ impl Session {
     pub(crate) fn replace_project(&mut self, mut project: Project, path: Option<String>) -> Vec<String> {
         // Whatever the project came from, it is held to what the commands keep true of it.
         let mut warnings = project.sanitise();
+        autoedit::restore_placement_modes(&mut project);
         self.perform = perform::State::default();
         self.with_renderer(|r| {
             r.perform(false, 0.0);

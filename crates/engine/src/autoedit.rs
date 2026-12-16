@@ -672,6 +672,22 @@ pub(crate) fn forget(s: &mut Session) {
     s.live.automation.end();
 }
 
+/// Older projects stored only the length. Resolve it before any edits can change the source curve.
+pub(crate) fn restore_placement_modes(project: &mut Project) {
+    let bars: Vec<_> = std::iter::once(project.bars()).chain(project.arrangements.iter().map(|a| project.bars_for(&a.markers))).collect();
+    let playlists = std::iter::once(&mut project.clips).chain(project.arrangements.iter_mut().map(|a| &mut a.clips));
+    for (clips, bars) in playlists.zip(bars) {
+        for clip in clips {
+            if let ClipSource::Automation { index } = clip.source
+                && clip.audio.automation_trimmed.is_none()
+                && let Some(curve) = project.automation.get(index)
+            {
+                clip.audio.automation_trimmed = Some(clip.offset != 0 || clip.len != curve.end().max(bars.at(clip.start).len));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use loopcraft_project::{AutomationClip, ChannelSettings, Lfo, PluginKind, drum};
@@ -877,11 +893,39 @@ mod tests {
     }
 
     #[test]
+    fn sliding_after_an_ordinary_curve_edit_extends_only_the_following_placement() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [384, 0.5], [768, 0.9]]));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 1200, "len": 512}));
+        run(&mut s, "automation.point", json!({"automation": 0, "index": 2, "tick": 864, "value": 0.9}));
+        assert_eq!(s.project.clips[0].len, 768);
+        let saved = serde_json::to_value(&*s.project).unwrap();
+        let mut reopened = Session::new(serde_json::from_value(saved).unwrap());
+        run(&mut reopened, "automation.point", json!({"automation": 0, "index": 1, "tick": 480, "value": 0.5, "slide": true}));
+        assert_eq!((reopened.project.automation[0].end(), reopened.project.clips[0].len, reopened.project.clips[1].len), (960, 960, 512));
+    }
+
+    #[test]
+    fn sliding_after_a_resize_returns_to_its_start_keeps_the_placement_following() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [384, 0.5], [768, 0.9]]));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        let history = s.history();
+        for offset in [0, 256] {
+            run(&mut s, "playlist.setClip", json!({"clip": 0, "start": offset, "offset": offset, "len": 512, "drag": "resize"}));
+            run(&mut s, "playlist.setClip", json!({"clip": 0, "start": 0, "offset": 0, "len": 768, "drag": "resize"}));
+            assert_eq!(s.history(), history);
+        }
+        run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": 480, "value": 0.5, "slide": true}));
+        assert_eq!(s.project.clips[0].len, 864);
+    }
+
+    #[test]
     fn a_legacy_trim_survives_sliding_to_its_length_and_reopening() {
         let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [384, 0.5], [768, 0.9]]));
         run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
         // A project from before trims were recorded has just the placement length.
         let mut saved = serde_json::to_value(&*s.project).unwrap();
+        saved["clips"][0].as_object_mut().unwrap().remove("automation_trimmed");
         saved["clips"][0]["len"] = json!(512);
         let mut s = Session::new(serde_json::from_value(saved).unwrap());
         run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": 128, "value": 0.5, "slide": true}));
