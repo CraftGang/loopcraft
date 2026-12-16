@@ -66,7 +66,8 @@ With any tool:
   over the playlist and clips are selected.
 - <kbd>Shift</kbd>+<kbd>Q</kbd> quantizes the selected clips: each start moves to the nearest line of
   the playlist's snap on its own, so with Step snap clips at ticks 22 and 50 land at 24 and 48.
-  Lengths, offsets and tracks stay; with snap set to (none) nothing moves.
+  Lengths, offsets and tracks stay; with snap set to (none) nothing moves. It works with the pointer
+  over the playlist or while the playlist's grid has the keyboard.
 
 ## The clip menu
 
@@ -343,6 +344,7 @@ Right-click the selected stretch of the ruler.
 | Paste | Inserts what was copied at the start of the selection; what follows moves later |
 | Delete | Removes the stretch and closes the gap |
 | Insert silence | Opens a gap as long as the selection; clips across its start are cut there |
+| Insert time | Opens the same gap, but only the clips from its start on move later; a clip across its start stays whole |
 | Loop | Makes the selection the loop region |
 | Select clips | Selects the clips inside it |
 | Zoom | Zooms to it |

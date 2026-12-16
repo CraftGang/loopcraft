@@ -78,8 +78,8 @@ enum Drag {
     Resize { clip: usize, left: bool },
     /// Stretching an audio clip by its end: what it plays stays, and takes longer or shorter.
     Stretch { clip: usize },
-    /// Sliding what an audio clip plays under it: the tick the pointer took hold at, and where the
-    /// clip started in its sample then.
+    /// Sliding what an audio or automation clip plays under it: the tick the pointer took hold at,
+    /// and where the clip started in its sample or curve then.
     Slip { clip: usize, grab: f32, offset: u32 },
     /// Dragging a point of an automation clip, or the handle that bends the stretch after one.
     Curve { clip: usize, automation: usize, hit: autocurve::Hit },
@@ -1315,6 +1315,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             ("Delete", "playlist.deleteTime"),
             ("", ""),
             ("Insert silence", "playlist.insertSilence"),
+            ("Insert time", "playlist.insertTime"),
             ("Loop", "playlist.loopSelection"),
             ("Select clips", "playlist.selectClipsInTime"),
             ("Zoom", "playlist.zoomSelection"),
@@ -1440,12 +1441,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     app.playlist.selected = with_group(vec![i]);
                 }
                 let audio = matches!(c.source, ClipSource::Audio { .. });
+                let slips = audio || matches!(c.source, ClipSource::Automation { .. });
                 Some(match edge_at(origin.x, cr) {
                     // Shift on the end of an audio clip stretches what it plays, where a plain drag uncovers more of it.
                     Some(false) if shift && audio => Drag::Stretch { clip: i },
                     Some(left) => Drag::Resize { clip: i, left },
-                    // Ctrl+Alt slides what an audio clip plays under it.
-                    None if ctrl && alt && audio => Drag::Slip { clip: i, grab: tick_of(origin.x), offset: c.offset },
+                    // Ctrl+Alt slides what an audio or automation clip plays under it.
+                    None if ctrl && alt && slips => Drag::Slip { clip: i, grab: tick_of(origin.x), offset: c.offset },
                     None if shift => {
                         // Shift-drag leaves the clip where it is and carries off a copy.
                         let copy = app.clip_command("playlist.duplicateClip", json!({"clip": i})).and_then(|v| v["clip"].as_u64()).map_or(i, |n| n as usize);
@@ -1512,8 +1514,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             Drag::Slip { clip, grab, offset } => {
                 if let Some(c) = project.clips.get(clip) {
-                    // No further than the sample goes: it starts no later than the clip and ends no earlier.
-                    let room = app.session.clip_audio(c).map_or(0.0, |audio| audio.ticks() as f32 - c.len as f32).max(0.0);
+                    // No further than the sample or curve goes: it starts no later than the clip and ends no earlier.
+                    let whole = match c.source {
+                        ClipSource::Automation { index } => project.automation.get(index).map(|auto| auto.end() as f32),
+                        _ => app.session.clip_audio(c).map(|audio| audio.ticks() as f32),
+                    };
+                    let room = whole.map_or(0.0, |whole| whole - c.len as f32).max(0.0);
                     let to = (offset as f32 - (tick_of(pos.x) - grab)).clamp(0.0, room).round() as u32;
                     if to != c.offset {
                         app.clip_command("playlist.setClip", json!({"clip": clip, "offset": to, "drag": key}));
@@ -1848,6 +1854,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     app.playlist.hovered = ui.rect_contains_pointer(full);
     app.playlist.seen = ui.ctx().cumulative_frame_nr();
+    // Shift+Q starts the selected clips on the snap grid, under the pointer or from the focused grid.
+    if (app.playlist.hovered || resp.has_focus())
+        && !ui.ctx().text_edit_focused()
+        && !app.playlist.selected.is_empty()
+        && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Q))
+    {
+        app.clip_command("playlist.quantizeClips", json!({"clips": app.playlist.selected}));
+    }
     if app.playlist.hovered && !ui.ctx().text_edit_focused() {
         let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
         if pressed(Modifiers::COMMAND, Key::A) {
@@ -1873,10 +1887,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if !group.is_empty() && (pressed(Modifiers::COMMAND, Key::D) || pressed(Modifiers::COMMAND, Key::B)) {
             app.clip_command("playlist.duplicateClips", json!({"clips": group, "inSight": true}));
         }
-        // Shift+Q starts them on the snap grid, Ctrl+F crosses them over, Ctrl+E cuts them at the playhead.
-        if !group.is_empty() && pressed(Modifiers::SHIFT, Key::Q) {
-            app.clip_command("playlist.quantizeClips", json!({"clips": group}));
-        }
+        // Ctrl+F crosses them over, Ctrl+E cuts them at the playhead.
         if !group.is_empty() && pressed(Modifiers::COMMAND, Key::F) {
             app.clip_command("playlist.crossfade", crossing(&group));
         }
@@ -2067,6 +2078,51 @@ mod tests {
     }
 
     #[test]
+    fn shift_q_quantizes_from_the_focused_grid_with_the_pointer_elsewhere() {
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 22), (1, 50), (2, 70)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        rig.h.get_by_label_contains("Playlist,").focus();
+        rig.frames(3);
+        rig.send("ui.move", json!({"x": 1.0, "y": 1.0}));
+        let press = |rig: &mut crate::rig::Rig, modifiers, key| {
+            rig.h.key_press_modifiers(modifiers, key);
+            rig.frames(8);
+        };
+        // From the first track's start, Shift and the arrows take in the clips at 22 and 50.
+        for key in [Key::ArrowRight, Key::ArrowRight, Key::ArrowDown] {
+            press(&mut rig, Modifiers::SHIFT, key);
+        }
+        assert!(!rig.app().playlist.hovered && rig.app().playlist.selected == [0, 1]);
+        press(&mut rig, Modifiers::SHIFT, Key::Q);
+        let starts = rig.app().session.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+        assert_eq!(starts, [24, 48, 70], "the unselected clip stays put");
+    }
+
+    #[test]
+    fn the_time_menu_inserts_time_whole_or_cut() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        // A sustained four-bar clip, a fill from bar 3 on and one bar selected there.
+        session.execute("playlist.addClip", &json!({"track": 0, "start": 0, "len": 1536})).unwrap();
+        session.execute("playlist.addClip", &json!({"track": 1, "start": 768, "len": 384})).unwrap();
+        session.execute("playlist.selectTime", &json!({"start": 768, "end": 1152})).unwrap();
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let (grid, ruler, ppt) = (rig.rect("playlist.grid"), rig.rect("playlist.ruler"), rig.app().playlist.px_per_tick);
+        let on_time = pos2(grid.left() + 900.0 * ppt, ruler.center().y);
+        let spans = |rig: &crate::rig::Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start, c.len)).collect::<Vec<_>>();
+        rig.pick(on_time, "playlist.ruler.menu", "insertTime");
+        assert_eq!(spans(&rig), [(0, 0, 1536), (1, 1152, 384)], "the fill a bar later, the sustained clip whole");
+        rig.run("edit.undo", json!({}));
+        rig.pick(on_time, "playlist.ruler.menu", "insertSilence");
+        assert_eq!(spans(&rig), [(0, 0, 768), (1, 1152, 384), (0, 1152, 768)], "the sustained clip in two");
+    }
+
+    #[test]
     fn the_playlist_snaps_to_its_own_grid_or_follows_the_toolbar() {
         use loopcraft_engine::views::Snap;
         let mut session = Session::default();
@@ -2132,6 +2188,35 @@ mod tests {
         rig.click("playlist.snap");
         rig.click("playlist.snap.0");
         assert_eq!(rig.app().session.view.arrange.snap, None);
+    }
+
+    /// Ctrl+Alt slides a trimmed automation clip's curve under it, no further than the curve goes;
+    /// another clip of the same curve keeps its own offset.
+    #[test]
+    fn a_trimmed_automation_clip_slips_its_curve_within_the_curve() {
+        use crate::rig::Rig;
+        let mut session = Session::default();
+        session.view.browser = false;
+        // A four-beat curve, trimmed to two beats, and placed again later.
+        let curve = json!({"target": {"type": "insert-volume", "insert": 1}, "place": true, "points": [[0, 0.0], [384, 1.0]]});
+        session.execute("automation.add", &curve).unwrap();
+        session.execute("playlist.setClip", &json!({"clip": 0, "len": 192})).unwrap();
+        let track = session.project.clips[0].track;
+        session.execute("playlist.addClip", &json!({"automation": 0, "track": track, "start": 768, "len": 192})).unwrap();
+        let mut rig = Rig::with(session, 0.1);
+        let clip = rig.rect("playlist.clip0");
+        let beat = rig.app().playlist.px_per_tick * 96.0;
+        let slip = |rig: &mut Rig, by: f32| {
+            let from = clip.center();
+            rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [from.x + by, from.y], "ctrl": true, "alt": true}));
+            rig.app().session.project.clips.iter().map(|c| (c.start, c.len, c.offset)).collect::<Vec<_>>()
+        };
+        // Left by a beat: the clip stays put and plays beats two and three.
+        let clips = slip(&mut rig, -beat);
+        assert!((clips[0].0, clips[0].1) == (0, 192) && clips[0].2.abs_diff(96) <= 1 && clips[1] == (768, 192, 0), "{clips:?}");
+        // No further than the curve's end, nor before its start.
+        assert_eq!(slip(&mut rig, -4.0 * beat)[0], (0, 192, 192));
+        assert_eq!(slip(&mut rig, 4.0 * beat), [(0, 192, 0), (768, 192, 0)]);
     }
 
     /// An audio clip's own handles and drags, its keys, and the dialog its menu opens.
