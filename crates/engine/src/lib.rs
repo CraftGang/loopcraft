@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use loopcraft_audio::{PlayMode, Renderer, SampleBank};
 pub use loopcraft_audio::{SPECTRUM_BINS, Snapshot};
 use loopcraft_dsp::{AudioBuffer, SoundFont};
-use loopcraft_project::{Plugin, PluginKind, Project};
+use loopcraft_project::{ClipSource, Plugin, PluginKind, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -330,6 +330,8 @@ pub struct Session {
     bank: Arc<SampleBank>,
     /// The stretched sampler audio waiting to be made for the renderer.
     restretch: Arc<Mutex<stretch::Restretch>>,
+    /// Source picked for placement in this project. None uses the selected pattern.
+    pub playlist_source: Option<ClipSource>,
     /// Selected pattern, channel and mixer insert.
     pub pattern: usize,
     pub channel: usize,
@@ -406,6 +408,7 @@ impl Session {
             redo: Vec::new(),
             bank,
             restretch: Arc::default(),
+            playlist_source: None,
             pattern: 0,
             channel: 0,
             insert: 0,
@@ -650,6 +653,7 @@ impl Session {
         self.cancel_placing_jobs();
         self.project = Arc::new(project);
         prune(&mut self.project);
+        self.playlist_source = None;
         self.undo.clear();
         self.redo.clear();
         self.path = path;

@@ -131,6 +131,7 @@ impl Live {
                 mixer: project.mixer.clone(),
                 patterns: Vec::new(),
                 tracks: Vec::new(),
+                track_groups: Vec::new(),
                 clips: Vec::new(),
                 automation: Vec::new(),
                 markers: Vec::new(),

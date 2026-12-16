@@ -1136,10 +1136,16 @@ impl Renderer {
         if self.performing() {
             return (0.0, None);
         }
-        match self.loop_range.filter(|_| self.looping && self.mode == PlayMode::Song) {
+        match self.loop_region() {
             Some((start, end)) => (start, Some(end)),
             None => (0.0, self.end_tick()),
         }
+    }
+
+    /// The loop region playback goes round at [`Renderer::wrap`], in ticks: set, looping, in song
+    /// mode and not performing. None where playback goes on to the end of the pattern or song.
+    fn loop_region(&self) -> Option<(f64, f64)> {
+        self.loop_range.filter(|_| self.looping && self.mode == PlayMode::Song && !self.performing())
     }
 
     /// What cuts song playback short next: a jump waiting for its line, or the first marker after
@@ -1639,7 +1645,7 @@ impl Renderer {
     ) {
         for track in 0..self.perform.lanes.len() {
             let Some(play) = self.perform.lanes.get(track).and_then(|lane| lane.playing) else { continue };
-            let Some(clip) = project.clips.get(play.clip).filter(|_| !project.tracks.get(track).is_some_and(|t| t.muted)) else { continue };
+            let Some(clip) = project.clips.get(play.clip).filter(|_| project.track_audible(track)) else { continue };
             let len = f64::from(clip.len.max(1));
             let mut pass = if play.mode.loops() { ((t0 - play.origin) / len).floor().max(0.0) } else { 0.0 };
             self.lane = track + 1;
@@ -1669,7 +1675,7 @@ impl Renderer {
             PlayMode::Pattern(i) => spans.push((i, t0, t1, 0.0, 0)),
             PlayMode::Song if self.performing() => self.launched(&project, channels, (t0, t1), delay, tps, &mut spans),
             PlayMode::Song => {
-                for clip in project.clips.iter().filter(|c| !c.muted && !project.tracks.get(c.track).is_some_and(|t| t.muted)) {
+                for clip in project.clips.iter().filter(|c| !c.muted && project.track_audible(c.track)) {
                     self.place(&project, channels, clip, (f64::from(clip.start), f64::from(clip.end())), (t0, t1), delay, tps, &mut spans);
                 }
             }
@@ -1946,7 +1952,14 @@ impl Renderer {
         } else {
             (secs * f64::from(loaded)).round() as i64
         };
-        let transport = host_transport(pos, &self.metre(pos), self.block_tempo, tps > 0.0, (secs, samples));
+        let mut transport = host_transport(pos, &self.metre(pos), self.block_tempo, tps > 0.0, (secs, samples));
+        let quarters = |tick: f64| tick / f64::from(PPQ);
+        transport.cycle = self.loop_region().map(|(start, end)| hosted::Cycle {
+            start: quarters(start),
+            end: quarters(end),
+            start_seconds: self.tempos.secs(&self.project, start),
+            end_seconds: self.tempos.secs(&self.project, end),
+        });
         self.transports.push((at, transport));
     }
 
@@ -2539,7 +2552,8 @@ impl Renderer {
             let [l, r] = buf;
             unstaged += u32::from(fx.process_at(&ins.effects, l, r, key, impulses, hosts, sent, transports, self.sample_rate, tempo, song));
             let (pl, pr) = pan_gains(ins.pan);
-            let gain = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
+            let audible = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
+            let gain = if ins.invert { -audible } else { audible };
             *peak = [0.0; 2];
             for (s, g, p) in [(l, gain * pl, 0), (r, gain * pr, 1)] {
                 for x in s.iter_mut() {
@@ -2751,6 +2765,7 @@ fn host_transport(pos: f64, metre: &Section, tempo: f32, playing: bool, (secs, s
         bar: metre.bar.saturating_add(bars as u32),
         seconds: if secs.is_finite() { secs.max(0.0) } else { 0.0 },
         samples: samples.max(0),
+        cycle: None,
     }
 }
 
@@ -2790,7 +2805,7 @@ fn automation_at(project: &Project, pos: f64) -> impl Iterator<Item = (&Target, 
 
 /// [`automation_at`], of the targets `of` takes (the others' curves are not read).
 fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool) -> impl Iterator<Item = (&Target, f32)> {
-    project.clips.iter().filter(|c| !c.muted && !project.tracks.get(c.track).is_some_and(|t| t.muted)).filter_map(move |clip| {
+    project.clips.iter().filter(|c| !c.muted && project.track_audible(c.track)).filter_map(move |clip| {
         let ClipSource::Automation { index } = clip.source else { return None };
         let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
         let auto = project.automation.get(index).filter(|auto| pos >= start && pos < end && of(&auto.target))?;
@@ -2866,7 +2881,7 @@ impl TempoMap {
                 let ClipSource::Automation { index } = clip.source else { return None };
                 let auto = p.automation.get(index).filter(|auto| auto.target == Target::Tempo)?;
                 let placed = (clip.start, clip.len, clip.offset, clip.muted);
-                Some((placed, p.tracks.get(clip.track).map(|t| t.muted), auto.points.as_slice(), &auto.lfo))
+                Some((placed, p.tracks.get(clip.track).map(|_| !p.track_audible(clip.track)), auto.points.as_slice(), &auto.lfo))
             })
         }
         std::ptr::eq(was, now) || (was.tempo.to_bits() == now.tempo.to_bits() && tempo_clips(was).eq(tempo_clips(now)))
