@@ -55,7 +55,8 @@ The export commands (`file.export`, `file.exportFlac`, `file.exportMp3`, `file.e
 ogg, midi), `mode` (song, pattern, or loop for the loop region), `sample_rate`, `bits`, `bitrate` (of an
 MP3 file, in kbit/s: 128, 160, 192, 256, 320; at 32000, 44100 or 48000 Hz; of an Ogg Vorbis file, about 64 to 500, desktop only), `dither`, `tail_mode` (cut, leave,
 wrap) and `tail` seconds, `normalize` (peak in dBFS), `split` (single, tracks, channels, or lanes for a file per playlist track;
-`path` is a folder for split exports), and `master_fx`. Mixer tracks contain each audible insert's own output, including
+`path` is a folder for split exports), `master_fx` and `insert_fx` (false
+leaves out the master's or every other insert's effects). Mixer tracks contain each audible insert's own output, including
 returns fed by sends. Set `include_master` to false to omit the full mix. A MIDI file takes `expand` (true writes
 what is heard) and `one_track` (true writes one track for all channels). In the app, File ▸ Export opens a dialog over the same options
 (`view.export` in `inspect`; its controls are `export.*`).
