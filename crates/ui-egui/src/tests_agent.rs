@@ -611,6 +611,65 @@ fn presets_of_ones_own_are_saved_asked_about_loaded_renamed_and_deleted_in_the_p
 }
 
 #[test]
+fn ones_own_templates_are_listed_under_the_starters_and_ask_about_unsaved_work_first() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut rig = rig(bare());
+    let tempo = |rig: &Rig| rig.app().session.project.tempo;
+    // Two of the user's: one named as the built-in empty project, which it must not open.
+    for (bpm, name) in [(64, "empty"), (93, "Slow jam")] {
+        rig.run("transport.tempo", json!({"bpm": bpm}));
+        rig.run("file.saveAsTemplate", json!({"name": name}));
+    }
+    let sub = format!("menu.file.sub.{}", crate::widgets::menu_id("New from template"));
+    choose(&mut rig, &["menu.file", &sub]);
+    assert!(rig.has("menu.file.newFromTemplate.mixing"), "the starters stay");
+    assert!(rig.has("menu.file.template.0") && rig.has("menu.file.template.1") && !rig.has("menu.file.template.2"));
+    assert!(rig.rect("menu.file.template.0").top() > rig.rect("menu.file.newFromTemplate.mixing").top(), "under the starters");
+    for name in ["empty", "Slow jam"] {
+        assert_eq!(rig.h.query_all_by_role_and_label(Role::MenuItem, name).count(), 1, "{name} is named for a screen reader");
+    }
+    // The open project has unsaved work: choosing one asks first, and Cancel keeps it.
+    rig.click("menu.file.template.0");
+    assert!(rig.has("confirm.dontsave") && tempo(&rig) == 93.0);
+    rig.key("Escape");
+    assert!(tempo(&rig) == 93.0 && rig.app().session.dirty);
+    // Don't save opens the user's template of that name, not the built-in empty project, untitled.
+    choose(&mut rig, &["menu.file", &sub, "menu.file.template.0"]);
+    rig.click("confirm.dontsave");
+    let session = &rig.app().session;
+    assert_eq!((session.project.tempo, session.path.is_none(), session.dirty), (64.0, true, false), "{}", rig.app().status);
+    // With nothing to lose the other opens at once.
+    choose(&mut rig, &["menu.file", &sub, "menu.file.template.1"]);
+    assert!(!rig.has("confirm.cancel") && tempo(&rig) == 93.0, "{}", rig.app().status);
+}
+
+#[test]
+fn a_long_list_of_ones_own_templates_scrolls_inside_a_short_window() {
+    let mut rig = Rig::sized(bare(), PACE, egui::vec2(1000.0, 420.0), 1.0, |app| app);
+    for n in 0..30 {
+        rig.run("transport.tempo", json!({"bpm": 60 + n}));
+        rig.run("file.saveAsTemplate", json!({"name": format!("Take {n:02}")}));
+    }
+    let sub = format!("menu.file.sub.{}", crate::widgets::menu_id("New from template"));
+    choose(&mut rig, &["menu.file", &sub]);
+    let window = rig.h.ctx.content_rect();
+    let first = rig.rect("menu.file.template.0");
+    assert!(window.contains(first.center()), "{first:?} in {window:?}");
+    assert!(rig.app().out_of_sight("menu.file.template.29"));
+    // A click low on the scroll bar's track scrolls the list down and leaves the menu open.
+    rig.click_at(egui::pos2(first.right() - 3.0, window.bottom() - 40.0), json!({}));
+    assert!(rig.has("menu.file.template.0") && rig.rect("menu.file.template.0").top() < first.top(), "the menu stays open, scrolled");
+    // The last is scrolled to and opened, from a project at a tempo of its own.
+    rig.run("transport.tempo", json!({"bpm": 140}));
+    rig.click("menu.file.template.29");
+    if rig.has("confirm.dontsave") {
+        rig.click("confirm.dontsave");
+    }
+    assert_eq!(rig.app().session.project.tempo, 89.0, "{}", rig.app().status);
+}
+
+#[test]
 fn a_dropped_project_a_backup_and_a_recent_project_ask_about_unsaved_work_first() {
     let dir = sandbox("unsaved");
     let at = |name: &str| dir.join(name).to_string_lossy().into_owned();

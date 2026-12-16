@@ -14,6 +14,7 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 |---|---|
 | Six tool buttons | Draw, paint, delete, mute, select, slice |
 | **Slide**, **Porta** | The notes the draw and paint tools lay down are slide notes, or portamento notes (see [Portamento notes](#portamento-notes)). One at a time; with both off they lay down plain notes |
+| Snap box | The grid notes are drawn and moved on in the piano roll: **Main** (the default) follows the toolbar's snap and shows it, or pick a grid of its own (Line, Step, Beat, Bar or none) that leaves the toolbar and the playlist as they are |
 | Channel box | The channel being edited. Pick another without leaving the piano roll |
 | Root and scale boxes | The scale tinted on the keys and rows. Click for the next, right-click for the one before |
 | **Snap** | Notes drawn and moved land on the tinted scale |
@@ -83,13 +84,14 @@ pentatonic, blues.
 
 ## The Tools menu
 
-The tools act on the selected notes; with none selected, on the time selection; with neither, on
-every note.
+Note editing tools act on the selected notes. With no notes selected, they use the time selection.
+With neither selection active, they edit every note.
 
 ![The Tools menu of the piano roll](images/piano-roll-tools.png)
 
 | Item | What it does |
 |---|---|
+| Export score as MIDI… | Saves the whole displayed channel in the current pattern, including its leading rest and notes outside the selection or time range |
 | Quantize (<kbd>Ctrl</kbd>+<kbd>Q</kbd>) | Moves note starts onto the grid |
 | Legato (<kbd>Ctrl</kbd>+<kbd>L</kbd>) | Stretches each note to the next |
 | Chop (<kbd>Ctrl</kbd>+<kbd>U</kbd>) | Cuts long notes into repeated short ones |
@@ -205,6 +207,7 @@ long"), so a screen reader speaks it. The rest is under
 - Times in the dialogs are in ticks: 96 to a quarter note, 24 to a sixteenth.
 - The keyboard's cursor writes plain notes: stamps, the scale snap, velocity and the event lane
   are the pointer's.
-- Arpeggiate works on chords; on single notes it changes nothing.
+- Arpeggiate works on chords; on a single note it changes nothing unless **Octaves** is 2 or more,
+  which gives it copies an octave up to run through.
 - Per-note filter settings, releases and portamento are not written to exported MIDI files.
 - Portamento notes glide on the built-in instruments; an installed plugin plays them as plain notes.

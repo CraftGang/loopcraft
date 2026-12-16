@@ -175,7 +175,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (page, total) = (lane.width().max(1.0), m.strip * count.saturating_sub(1) as f32);
     // The strip an arrow sends the keyboard to comes into sight before the strips are laid out,
     // as the selected one does when it changes.
-    let heading = app.focus.heading(grid()).map(|(strip, _)| strip).filter(|strip| *strip < count);
+    let heading = app.focus.heading(grid()).map(|(strip, ..)| strip).filter(|strip| *strip < count);
     let state = &mut app.mixer;
     let selected_now = (std::mem::replace(&mut state.shown, (selected, m.strip)) != (selected, m.strip)).then_some(selected);
     for strip in heading.into_iter().chain(selected_now).filter(|strip| *strip > 0) {
@@ -413,6 +413,10 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
             });
         });
         widgets::submenu(app, ui, &format!("{menu}.copyTo"), "Copy state to", &entry);
+        let polarity = widgets::MenuRow::new("Reverse polarity").mark(widgets::Mark::Tick(ins.invert));
+        if widgets::menu_entry(app, ui, &menu, "polarity", "Reverse polarity", polarity, true) {
+            picked = Some(("mixer.set", json!({"insert": i, "invert": !ins.invert})));
+        }
         ui.separator();
         for (label, command, params, enabled) in [
             ("Move left", "mixer.moveInsert", json!({"insert": i, "to": i.saturating_sub(1)}), i > 1),
@@ -441,7 +445,7 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
         let Some(path) = app.pick(dialog) else { return };
         params["path"] = json!(path);
     }
-    if !matches!(command, "channel.set" | "mixer.saveState") {
+    if !matches!(command, "channel.set" | "mixer.set" | "mixer.saveState") {
         renumbered(app);
     }
     app.exec(command, params);

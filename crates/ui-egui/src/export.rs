@@ -11,7 +11,7 @@ use crate::theme as t;
 use crate::widgets;
 use crate::{FileDialog, LoopcraftApp};
 
-const SIZE: egui::Vec2 = vec2(500.0, 436.0);
+const SIZE: egui::Vec2 = vec2(500.0, 436.0 + 2.0 * ROW);
 const PAD: f32 = 12.0;
 const ROW: f32 = 30.0;
 const LABEL_W: f32 = 112.0;
@@ -52,27 +52,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
 /// cancelled file dialog or an export that is refused (its reason is in the hint bar) keeps the
 /// dialog open.
 fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
-    let dialog = match (options.format, options.split) {
-        (Format::Midi, _) => FileDialog::ExportMidi,
-        (Format::Wav, Split::Single) => FileDialog::ExportWav,
-        (Format::Flac, Split::Single) => FileDialog::ExportFlac,
-        (Format::Mp3, Split::Single) => FileDialog::ExportMp3,
-        (Format::Ogg, Split::Single) => FileDialog::ExportOgg,
-        _ => FileDialog::ExportFolder,
-    };
-    let Some(mut path) = app.picker.as_mut().and_then(|pick| pick(dialog)) else { return false };
-    // A name typed without an extension gets the format's, as a saved project gets its own: not
-    // every host's file dialog adds it.
-    if dialog != FileDialog::ExportFolder && std::path::Path::new(&path).extension().is_none() {
-        let extension = match options.format {
-            Format::Wav => "wav",
-            Format::Flac => "flac",
-            Format::Mp3 => "mp3",
-            Format::Ogg => "ogg",
-            Format::Midi => "mid",
-        };
-        path = format!("{path}.{extension}");
-    }
+    let Some(path) = pick_path(app, options.format, options.split) else { return false };
     let mut params = json!(options);
     if options.format == Format::Midi {
         params["split"] = json!(Split::Single);
@@ -81,6 +61,37 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
     // (A MIDI file is written at once: there is nothing to render.)
     params["background"] = json!(true);
     app.exec("file.export", params).is_some()
+}
+
+fn pick_path(app: &mut LoopcraftApp, format: Format, split: Split) -> Option<String> {
+    let dialog = match (format, split) {
+        (Format::Midi, _) => FileDialog::ExportMidi,
+        (Format::Wav, Split::Single) => FileDialog::ExportWav,
+        (Format::Flac, Split::Single) => FileDialog::ExportFlac,
+        (Format::Mp3, Split::Single) => FileDialog::ExportMp3,
+        (Format::Ogg, Split::Single) => FileDialog::ExportOgg,
+        _ => FileDialog::ExportFolder,
+    };
+    let mut path = app.picker.as_mut()?(dialog)?;
+    // A name typed without an extension gets the format's, as a saved project gets its own: not
+    // every host's file dialog adds it.
+    if dialog != FileDialog::ExportFolder && std::path::Path::new(&path).extension().is_none() {
+        let extension = match format {
+            Format::Wav => "wav",
+            Format::Flac => "flac",
+            Format::Mp3 => "mp3",
+            Format::Ogg => "ogg",
+            Format::Midi => "mid",
+        };
+        path = format!("{path}.{extension}");
+    }
+    Some(path)
+}
+
+pub(crate) fn piano_score(app: &mut LoopcraftApp) {
+    if let Some(path) = pick_path(app, Format::Midi, Split::Single) {
+        app.exec("file.exportMidi", json!({"path": path, "what": "channel"}));
+    }
 }
 
 /// The rows of a dialog of options: a caption on the left, the control's rect on the right. Its
@@ -255,6 +266,10 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
         &mut o.master_fx,
         "Off exports without the effects on the master track",
     );
+    // A MIDI file's own choices, out of reach for sound.
+    let m = when(!audio);
+    rows.toggle(app, m, "expand", "As heard", &mut o.expand, "Write arpeggios, echoes, layers and swing as they play, not the notes as written");
+    rows.toggle(app, m, "oneTrack", "One track", &mut o.one_track, "All channels in one track (a format 0 file), for players that read only one");
 
     let estimate = estimate(app, o);
     let line = Rect::from_min_max(pos2(inner.left() + 2.0, panel.bottom() + 4.0), pos2(inner.right(), panel.bottom() + 28.0));
@@ -354,5 +369,23 @@ mod tests {
             assert!(exported(&mut app, &single) && asked.borrow().last() == Some(&dialog) && dir.join(name).is_file(), "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_midi_files_own_choices_are_in_the_dialog_and_out_of_reach_for_sound() {
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        let options = |rig: &crate::rig::Rig| rig.app().session.view.export.map(|o| (o.format, o.expand, o.one_track));
+        rig.h.state_mut().invoke("file.exportMidi");
+        rig.frames(2);
+        rig.click("export.expand");
+        rig.click("export.oneTrack");
+        assert_eq!(options(&rig), Some((Format::Midi, true, true)));
+        // The two rows sit under the others, inside the dialog, above its buttons.
+        let (above, last) = (rig.rect("export.masterFx"), rig.rect("export.oneTrack"));
+        assert!(rig.rect("export.expand").top() > above.bottom() && last.bottom() < rig.rect("export.go").top(), "{above:?} {last:?}");
+        // For sound they stay as set, and out of reach.
+        rig.click("export.format.wav");
+        rig.click("export.oneTrack");
+        assert_eq!(options(&rig), Some((Format::Wav, true, true)));
     }
 }

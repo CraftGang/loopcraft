@@ -1132,8 +1132,10 @@ fn context_of(t: &Transport, rate: f64) -> ProcessContext {
     let known = (flag::kTempoValid | flag::kTimeSigValid | flag::kProjectTimeMusicValid | flag::kBarPositionValid) as u32;
     #[allow(clippy::unnecessary_cast)]
     let playing = if t.playing { flag::kPlaying as u32 } else { 0 };
+    #[allow(clippy::unnecessary_cast)]
+    let cycling = if t.cycle.is_some() { (flag::kCycleActive | flag::kCycleValid) as u32 } else { 0 };
     ProcessContext {
-        state: known | playing,
+        state: known | playing | cycling,
         sampleRate: rate,
         // The render's own count of frames: one played is one more, however the seconds round.
         projectTimeSamples: t.samples.max(0),
@@ -1141,8 +1143,8 @@ fn context_of(t: &Transport, rate: f64) -> ProcessContext {
         continousTimeSamples: 0,
         projectTimeMusic: music(t.quarters),
         barPositionMusic: music(t.bar_start),
-        cycleStartMusic: 0.0,
-        cycleEndMusic: 0.0,
+        cycleStartMusic: t.cycle.map_or(0.0, |c| music(c.start)),
+        cycleEndMusic: t.cycle.map_or(0.0, |c| music(c.end)),
         tempo: if t.tempo.is_finite() && t.tempo > 0.0 { t.tempo } else { 120.0 },
         timeSigNumerator: i32::try_from(t.beats.max(1)).unwrap_or(i32::MAX),
         timeSigDenominator: i32::try_from(t.unit.max(1)).unwrap_or(i32::MAX),

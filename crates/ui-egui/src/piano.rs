@@ -168,6 +168,7 @@ enum Pick {
     /// A tool of [`pianotools::TOOLS`] whose dialog to open.
     Dialog(&'static str),
     Props,
+    ExportMidi,
     SelectAll,
     Invert,
 }
@@ -559,7 +560,14 @@ fn dialog_item(item: &mut impl FnMut(&mut Ui, &str, &str) -> bool, ui: &mut Ui, 
 /// ones work on `grid`; `scale` is the highlighted scale, as its root and name.
 fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
     let mut pick = None;
+    let can_export = app.picker.is_some();
     let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.menu", id, label, true);
+    if can_export {
+        if item(ui, "exportMidi", "Export score as MIDI…") {
+            pick = Some(Pick::ExportMidi);
+        }
+        ui.separator();
+    }
     // The submenus' own entries, registered once the items have let go of the app.
     let mut subs: Vec<(&str, &str, Response)> = Vec::new();
     let on_grid = json!({"grid": grid});
@@ -776,14 +784,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         crate::follow(&mut app.piano.scroll, app.transport.tick as f32, grid.width() / app.piano.px_per_tick, project.bar_ticks());
     }
     let (ppt, scroll, top_key) = (app.piano.px_per_tick, app.piano.scroll, app.piano.top_key);
+    // The piano roll's own snap, or the toolbar's while it follows that.
+    let grid_step = crate::snap_cell(set.snap.unwrap_or(app.session.view.snap), STEP, project.beat_ticks(), project.bar_ticks());
     // The grid the note tools work on: the snap grid, or steps when snap is off.
-    let tool_grid = match app.snap_grid(STEP, project.bar_ticks()) {
+    let tool_grid = match grid_step {
         1 => STEP,
         grid => grid,
     };
     let (ctrl, shift, alt) = ui.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
     // Alt places freely.
-    let grid_step = app.snap_grid(STEP, project.bar_ticks());
     let snap_with = |alt: bool| if alt { 1 } else { grid_step };
     let snap_to = snap_with(alt);
     let x_of = |tick: f32| grid.left() + (tick - scroll) * ppt;
@@ -838,6 +847,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let piano = &mut app.session.view.piano;
         (piano.porta, piano.slide) = (!set.porta, false);
     }
+    cell(8.0);
+    crate::snap_picker(app, ui, "piano.snap", cell(84.0), set.snap);
     cell(8.0);
     let names: Vec<&str> = project.channels.iter().map(|c| c.name.as_str()).collect();
     let hint = "The channel being edited: pick another to edit its notes without leaving the piano roll";
@@ -1730,6 +1741,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         // A dialog opens on the grid in use and on the level the lane shows, where its tool has those.
         Some(Pick::Dialog(id)) => pianotools::open(app, id, &json!({"grid": tool_grid, "len": tool_grid, "field": name})),
+        Some(Pick::ExportMidi) => crate::export::piano_score(app),
         Some(Pick::Props) => open_props(app, notes),
         // With a time selection, all is all of it.
         Some(Pick::SelectAll) => app.piano.set_selected(set.range.map_or_else(|| (0..notes.len()).collect(), |range| in_range(notes, range))),
@@ -1754,6 +1766,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use egui_kittest::Harness;
+    use loopcraft_engine::views::Snap;
     use loopcraft_engine::{Session, View};
 
     use super::*;
@@ -1917,6 +1930,29 @@ mod tests {
     }
 
     #[test]
+    fn the_piano_roll_snaps_to_its_own_grid_or_follows_the_toolbar() {
+        let mut h = harness();
+        h.state_mut().session.view.snap = Snap::Bar;
+        h.run_steps(2);
+        click_cell(&mut h, 411.0, 60, Modifiers::NONE);
+        assert_eq!(notes(&h).last().map(|n| n.0), Some(384), "following the toolbar: on the bar");
+        // Its own grid: a step after the bar line, while the toolbar stays on bars.
+        click(&mut h, "piano.snap");
+        click(&mut h, "piano.snap.2");
+        assert_eq!((h.state().session.view.piano.snap, h.state().session.view.snap), (Some(Snap::Step), Snap::Bar));
+        click_cell(&mut h, 411.0, 64, Modifiers::NONE);
+        assert_eq!(notes(&h).last().map(|n| n.0), Some(408));
+        // Back on Main, the toolbar's later changes reach it.
+        click(&mut h, "piano.snap");
+        click(&mut h, "piano.snap.0");
+        h.state_mut().session.view.snap = Snap::Beat;
+        h.run_steps(2);
+        assert_eq!(h.state().session.view.piano.snap, None);
+        click_cell(&mut h, 900.0, 67, Modifiers::NONE);
+        assert_eq!(notes(&h).last().map(|n| n.0), Some(864));
+    }
+
+    #[test]
     fn a_note_opens_its_properties_and_the_tools_keep_to_the_time_selection() {
         let mut h = harness();
         for start in [0, 96, 192, 288] {
@@ -1979,6 +2015,82 @@ mod tests {
         h.state_mut().exec("note.add", json!({"start": 960, "key": 72}));
         h.run_steps(1);
         assert!(notes(&h).len() == 3 && h.state().piano.selected.is_empty());
+    }
+
+    #[test]
+    fn score_export_is_hidden_without_a_file_picker() {
+        let mut h = harness();
+        click(&mut h, "piano.tools");
+        let visible = |id: &str| h.state().widgets.iter().any(|w| w.0 == id);
+        assert!(visible("piano.menu.quantize"));
+        assert!(!visible("piano.menu.exportMidi"));
+    }
+
+    #[test]
+    fn the_tools_menu_exports_the_displayed_score_with_its_leading_rest() {
+        let mut h = harness();
+        let app = h.state_mut();
+        app.exec("pattern.add", json!({})).unwrap();
+        let pattern = app.session.pattern;
+        app.session.execute("channel.add", &json!({"kind": "triple-osc", "name": "Melody"})).unwrap();
+        let melody = app.session.channel;
+        for (start, len, key, vel) in [(120, 96, 72, 90_u8), (144, 24, 72, 80), (240, 24, 76, 64)] {
+            app.exec("note.add", json!({"start": start, "len": len, "key": key, "vel": f32::from(vel) / 127.0})).unwrap();
+        }
+        app.session.execute("channel.add", &json!({"kind": "pluck", "name": "Bass"})).unwrap();
+        app.exec("note.add", json!({"start": 0, "key": 36})).unwrap();
+        let source = app.session.project.patterns[pattern].clone();
+        let path = std::env::temp_dir().join(format!("loopcraft-piano-score-{}", std::process::id()));
+        let name = path.to_str().unwrap().to_string();
+        app.picker = Some(Box::new(move |dialog| {
+            assert_eq!(dialog, crate::FileDialog::ExportMidi);
+            Some(name.clone())
+        }));
+        h.run_steps(2);
+        click(&mut h, "piano.channel");
+        click(&mut h, &format!("piano.channel.{melody}"));
+        h.state_mut().piano.selected = vec![1];
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.exportMidi");
+
+        let path = path.with_extension("mid");
+        let app = h.state_mut();
+        app.exec("pattern.add", json!({})).unwrap();
+        app.exec("file.importMidi", json!({"path": path, "mode": "intoPattern", "channel": melody})).unwrap();
+        let imported = &app.session.project.patterns[app.session.pattern].notes;
+        let id = app.session.project.channels[melody].id;
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[&id], source.notes[&id]);
+        assert_eq!(app.session.project.patterns[pattern], source);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn score_export_reports_omissions_and_preserves_the_file_when_no_notes_can_be_written() {
+        let mut h = harness();
+        let path = std::env::temp_dir().join(format!("loopcraft-score-omissions-{}.mid", std::process::id()));
+        let name = path.to_str().unwrap().to_string();
+        h.state_mut().picker = Some(Box::new(move |_| Some(name.clone())));
+        let app = h.state_mut();
+        app.exec("note.add", json!({"start": 0, "key": 60})).unwrap();
+        app.exec("note.add", json!({"start": 48, "key": 62})).unwrap();
+        app.exec("note.mute", json!({"indexes": [1]})).unwrap();
+        app.exec("note.add", json!({"start": 96, "key": 64, "slide": true})).unwrap();
+
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.exportMidi");
+        let hint = &h.state().status;
+        assert!(hint.contains("muted notes (1)") && hint.contains("slide notes (1)"), "{hint}");
+        assert_eq!(h.state_mut().exec("file.midiInfo", json!({"path": path})).unwrap()["notes"], 1);
+        let saved = std::fs::read(&path).unwrap();
+
+        h.state_mut().exec("note.mute", json!({"indexes": [0]})).unwrap();
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.exportMidi");
+        let hint = &h.state().status;
+        assert!(hint.contains("No exportable notes") && hint.contains("muted notes (2)") && hint.contains("slide notes (1)"), "{hint}");
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

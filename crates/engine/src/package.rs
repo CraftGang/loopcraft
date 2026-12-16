@@ -19,7 +19,8 @@ use crate::{Error, Result, Session};
 /// The parameters of every export command: `path` and the fields of [`RenderOptions`].
 pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|ogg|midi), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
      bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), split? (single|tracks|channels|lanes), \
-     include_master? (include the full mix with mixer tracks, default true), master_fx? (false bypasses the master effects), background? (true answers at once with {job}: see job.list)";
+     include_master? (include the full mix with mixer tracks, default true), master_fx? (false bypasses the master effects), \
+     expand? (MIDI: true writes what is heard), one_track? (MIDI: true writes one track for all channels), background? (true answers at once with {job}: see job.list)";
 
 pub const COMMANDS: &[Command] = &[
     cmd("file.exportFlac", "FLAC file…", "File/Export/FLAC file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Flac, Split::Single)),
@@ -114,6 +115,11 @@ pub struct RenderOptions {
     pub master_fx: bool,
     /// Include the full mix when exporting mixer tracks.
     pub include_master: bool,
+    /// A MIDI file holds what is heard (arpeggios, echoes, layers, swing played out) instead of
+    /// what is written; audio formats ignore it.
+    pub expand: bool,
+    /// A MIDI file holds one track for all channels (a format 0 file); audio formats ignore it.
+    pub one_track: bool,
 }
 
 impl Default for RenderOptions {
@@ -131,6 +137,8 @@ impl Default for RenderOptions {
             split: Split::Single,
             master_fx: true,
             include_master: true,
+            expand: false,
+            one_track: false,
         }
     }
 }
@@ -158,6 +166,8 @@ impl RenderOptions {
         self.dither = flag(p, "dither").unwrap_or(self.dither);
         self.include_master = choice(p, "include_master", self.include_master)?;
         self.master_fx = flag(p, "master_fx").unwrap_or(self.master_fx);
+        self.expand = flag(p, "expand").unwrap_or(self.expand);
+        self.one_track = flag(p, "one_track").unwrap_or(self.one_track);
         if let Some(v) = p.get("normalize").filter(|v| !v.is_null()) {
             let peak = v.as_f64().filter(|db| (-60.0..=0.0).contains(db));
             self.normalize = Some(peak.ok_or_else(|| Error::BadParam(format!("'normalize' must be -60 to 0 dBFS, not {v}")))? as f32);
@@ -270,7 +280,8 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
     if o.format == Format::Midi {
         let mode = if o.mode == Range::Auto { Value::Null } else { json!(o.mode) };
         // (A file's `split` is of mixer tracks and channels; a MIDI file's own is `file.exportMidi`'s.)
-        return crate::midiio::export_midi(s, &json!({"path": path, "mode": mode, "expand": p.get("expand")}));
+        let split = if o.one_track { "single" } else { "byChannel" };
+        return crate::midiio::export_midi(s, &json!({"path": path, "mode": mode, "expand": o.expand, "split": split}));
     }
     let (mode, span) = o.span(s)?;
     if o.split == Split::Lanes && !matches!(mode, PlayMode::Song) {
@@ -312,7 +323,7 @@ fn stems(project: &Project, o: &RenderOptions, path: &str) -> Vec<Part> {
             .tracks
             .iter()
             .enumerate()
-            .filter(|(i, track)| !track.muted && sounds(*i))
+            .filter(|(i, _)| project.track_audible(*i) && sounds(*i))
             .map(|(i, track)| {
                 let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
                 Part { file: file(i + 1, &name), lane: Some(i), ..Part::default() }

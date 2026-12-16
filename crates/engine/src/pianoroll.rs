@@ -24,6 +24,7 @@ macro_rules! addressed {
 }
 
 pub const COMMANDS: &[Command] = &[
+    cmd("piano.snap", "Piano roll snap", "", "", crate::arrange::SNAP_PARAMS, |s, p| crate::arrange::set_snap(&mut s.view.piano.snap, p)),
     cmd(
         "note.quantize",
         "Quantize notes",
@@ -951,6 +952,8 @@ pub struct State {
     pub slide: bool,
     /// The notes the draw and paint tools lay down are portamento notes ([`Note::porta`]).
     pub porta: bool,
+    /// What notes snap to here; `None` follows the toolbar's snap ([`crate::View::snap`]).
+    pub snap: Option<crate::views::Snap>,
 }
 
 impl Default for State {
@@ -969,6 +972,7 @@ impl Default for State {
             ghosts: true,
             slide: false,
             porta: false,
+            snap: None,
         }
     }
 }
@@ -1283,7 +1287,7 @@ mod tests {
     #[test]
     fn empty_selections_and_empty_patterns_change_nothing() {
         let params = |extra: Value| {
-            let mut p = json!({"kind": "major", "amount": 6, "axis": "time", "root": 0, "tick": 10, "velocity": 1, "timing": 9, "semitones": 3, "len": 7, "cents": 5, "every": 2, "rate": 1, "depth": 0.5, "key": 0, "scale": "major"});
+            let mut p = json!({"snap": "step", "kind": "major", "amount": 6, "axis": "time", "root": 0, "tick": 10, "velocity": 1, "timing": 9, "semitones": 3, "len": 7, "cents": 5, "every": 2, "rate": 1, "depth": 0.5, "key": 0, "scale": "major"});
             p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             p
         };

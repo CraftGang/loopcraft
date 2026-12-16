@@ -1903,6 +1903,26 @@ impl LoopcraftApp {
         chosen
     }
 
+    /// The user's own templates, under the starters in File ▸ New from template
+    /// (`menu.file.template.<n>`, in the order `file.templates` lists them). Returns the name of the
+    /// one chosen.
+    fn template_menu(&mut self, ui: &mut egui::Ui) -> Option<String> {
+        let yours = loopcraft_engine::bounce::templates();
+        if !yours.is_empty() {
+            ui.separator();
+        }
+        // However many there are, they scroll inside the window.
+        widgets::menu_scroll(ui, "menu.file.templates", |ui| {
+            let mut chosen = None;
+            for (n, name) in yours.into_iter().enumerate() {
+                if widgets::menu_entry(self, ui, "menu.file.template", &n.to_string(), &name, widgets::MenuRow::new(name.as_str()), true) {
+                    chosen = Some(name);
+                }
+            }
+            chosen
+        })
+    }
+
     /// The main menu: each bar entry is `menu.<name>`, a command in it `menu.<command id>`, a
     /// submenu `menu.<name>.sub.<submenu>`, an instrument of the Add menu `menu.add.<kind>` and a
     /// link of the Help menu `menu.<link id>`.
@@ -1911,12 +1931,13 @@ impl LoopcraftApp {
         let mut add_kind: Option<PluginKind> = None;
         let mut add_installed: Option<Value> = None;
         let mut recent = None;
+        let mut template = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (top, id) in MENUS {
-                // The Add menu scrolls: a click on its scroll bar must not close it (its entries
-                // close it themselves when chosen).
+                // The Add menu and File's list of templates scroll: a click on a scroll bar must
+                // not close them (their entries close them themselves when chosen).
                 let mut config = egui::containers::menu::MenuConfig::find(ui);
-                if top == "Add" {
+                if matches!(top, "Add" | "File") {
                     config = config.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
                 }
                 let button = egui::containers::menu::MenuButton::new(egui::RichText::new(top).font(t::font(t::BODY))).config(config);
@@ -1951,6 +1972,9 @@ impl LoopcraftApp {
                                     }
                                     if (top, sub) == ("Tools", "Scripts") {
                                         scripts::menu(self, ui);
+                                    }
+                                    if (top, sub) == ("File", "New from template") {
+                                        template = self.template_menu(ui).or(template.take());
                                     }
                                 });
                                 widgets::submenu(self, ui, &format!("{id}.sub.{}", widgets::menu_id(sub)), sub, &entry);
@@ -2008,6 +2032,10 @@ impl LoopcraftApp {
             // One that is gone is taken off the list, and the hint bar says so.
             Some((params, false)) => drop(self.exec("file.recent", params)),
             None => {}
+        }
+        // (It replaces the open project too, so unsaved work is asked about first.)
+        if let Some(name) = template {
+            self.invoke_with("file.newFromTemplate", json!({"template": name, "own": true}));
         }
     }
 
@@ -2562,6 +2590,13 @@ impl LoopcraftApp {
         for &tab in std::iter::once(&active).chain(tabs.iter().filter(|tab| **tab != active)) {
             let front = tab == active;
             let parts = if front { self.crumbs(tab) } else { vec![tab.title().to_string()] };
+            // Leave the other editor's tab visible when the active editor has a long title.
+            let mut tab_room = room;
+            if front && tabs.len() > 1 {
+                let name = p.layout_no_wrap(tab.title().to_string(), t::display(t::TITLE), t::TEXT()).size().x;
+                tab_room.max.x -= self.dock.title_min - name - 18.0;
+            }
+            let p = p.with_clip_rect(tab_room);
             let start = x;
             for part in &parts {
                 let galley = p.layout_no_wrap(part.clone(), t::display(t::TITLE), if front { t::TEXT() } else { t::TEXT_DIM() });
@@ -2576,7 +2611,8 @@ impl LoopcraftApp {
                     x += 6.0;
                 }
             }
-            let r = Rect::from_x_y_ranges(start - 4.0..=(x - 2.0).min(room.right()).max(start + widgets::MIN_HIT - 4.0), header.y_range());
+            x = x.min(tab_room.right()).max(start);
+            let r = Rect::from_x_y_ranges(start - 4.0..=(x - 2.0).max(start + widgets::MIN_HIT - 4.0), header.y_range());
             let hint = if tabs.len() > 1 {
                 "Show this window in front of the others docked with it"
             } else {
@@ -3056,6 +3092,21 @@ pub(crate) fn snap_cell(snap: Snap, auto: u32, beat: u32, bar: u32) -> u32 {
         Snap::Beat => beat,
         Snap::Bar => bar.max(1),
         Snap::None => 1,
+    }
+}
+
+/// The settings an editor's own snap picker offers after Main.
+const SNAPS: [Snap; 5] = [Snap::Auto, Snap::Step, Snap::Beat, Snap::Bar, Snap::None];
+
+/// An editor's own snap picker: `local` is its setting, `None` while it follows the toolbar's
+/// (Main). The picker and its command share an id.
+pub(crate) fn snap_picker(app: &mut LoopcraftApp, ui: &egui::Ui, id: &str, rect: Rect, local: Option<Snap>) {
+    let shown = local.map_or_else(|| format!("Main: {}", app.session.view.snap.label()), |snap| snap.label().to_string());
+    let options: Vec<&str> = std::iter::once("Main").chain(SNAPS.iter().map(|snap| snap.label())).collect();
+    let current = local.and_then(|snap| SNAPS.iter().position(|s| *s == snap)).map_or(0, |at| at + 1);
+    let hint = "Snap in this window: a grid of its own, or Main to follow the toolbar's";
+    if let Some(n) = widgets::dropdown(app, ui, id, rect, &shown, &options, Some(current), hint) {
+        app.exec(id, json!({"snap": n.checked_sub(1).and_then(|at| SNAPS.get(at))}));
     }
 }
 

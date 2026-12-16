@@ -49,7 +49,7 @@ pub const CORE: &[Command] = &[
         "Empty project",
         "File/New from template/Empty",
         "",
-        "template? (basic, empty, a starter or one of yours: see file.templates)",
+        "template? (basic, empty, a starter or one of yours: see file.templates), own? (true: only the one of yours whose file is named exactly that, as file.templates lists it, even basic or empty)",
         file_new_from_template,
     )),
     no_history(cmd("file.open", "Open…", "File/Open…", "Ctrl+O", "path", file_open)),
@@ -233,7 +233,14 @@ pub const CORE: &[Command] = &[
     cmd("automation.removePoint", "Delete automation point", "", "", "automation, index", automation_remove_point),
     cmd("automation.remove", "Delete automation clip", "", "", "automation", automation_remove),
     cmd("automation.favorite", "Star automation clip", "", "", "automation, on? (toggles when omitted)", automation_favorite),
-    cmd("mixer.set", "Mixer track settings", "", "", "insert?, name?, volume? (0–2, 1 = 0 dB), pan?, muted?, solo?, color?", mixer_set),
+    cmd(
+        "mixer.set",
+        "Mixer track settings",
+        "",
+        "",
+        "insert?, name?, volume? (0–2, 1 = 0 dB), pan?, invert? (reverse polarity), muted?, solo?, color?",
+        mixer_set,
+    ),
     cmd("mixer.select", "Select mixer track", "", "", "insert", mixer_select),
     cmd("mixer.addEffect", "Add effect", "", "", "insert?, kind (plugin id)", mixer_add_effect),
     cmd("mixer.removeEffect", "Remove effect", "", "", "insert?, slot", mixer_remove_effect),
@@ -904,7 +911,7 @@ fn playlist_track(s: &mut Session, p: &Value) -> Result<Value> {
         },
         None => None,
     };
-    let Track { name, color, muted, locked, height, insert } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
+    let Track { name, color, muted, locked, height, insert, .. } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
     set_common(p, name, color, muted)?;
     if let Some(lock) = flag(p, "locked") {
         *locked = lock;
@@ -914,6 +921,12 @@ fn playlist_track(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(link) = link {
         *insert = link;
+    }
+    // A mute set by hand ends a solo: the soloed track no longer plays through its group's mute.
+    if p.get("muted").is_some() {
+        for track in &mut s.edit().tracks {
+            track.soloed = false;
+        }
     }
     Ok(Value::Null)
 }
@@ -947,6 +960,9 @@ fn mixer_set(s: &mut Session, p: &Value) -> Result<Value> {
     set_f32(p, "pan", &mut ins.pan, -1.0, 1.0);
     if let Some(solo) = flag(p, "solo") {
         ins.solo = solo;
+    }
+    if let Some(invert) = flag(p, "invert") {
+        ins.invert = invert;
     }
     Ok(Value::Null)
 }
@@ -1030,7 +1046,17 @@ pub(crate) fn toggle(s: &mut Session, p: &Value, pick: fn(&mut View) -> &mut boo
 // ---- more file commands ----
 
 fn file_new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
-    let project = match text(p, "template").unwrap_or("empty") {
+    let name = text(p, "template").unwrap_or("empty");
+    // A template of the user's, as File ▸ New from template lists them: whatever its name, never a built-in one.
+    if flag(p, "own") == Some(true) {
+        let yours = crate::bounce::templates();
+        let project = crate::bounce::own_template(name).ok_or_else(|| {
+            Error::NotFound(format!("template of yours '{name}' (yours are: {})", if yours.is_empty() { "none".into() } else { yours.join(", ") }))
+        })?;
+        s.replace_project(project, None);
+        return Ok(Value::Null);
+    }
+    let project = match name {
         "basic" => prefs::new_project(),
         "empty" => Project { channels: Vec::new(), ..prefs::new_project() },
         // One of the user's own wins over a starter of the same name.
@@ -1163,8 +1189,9 @@ fn pattern_split(s: &mut Session, p: &Value) -> Result<Value> {
 fn playlist_reset_empty(s: &mut Session, _: &Value) -> Result<Value> {
     let used: Vec<usize> = s.project.clips.iter().map(|c| c.track).collect();
     for (i, track) in s.edit().tracks.iter_mut().enumerate() {
+        // (It stays in its group: one with tracks on either side would come apart.)
         if !used.contains(&i) {
-            *track = Track::default();
+            *track = Track { group: track.group, ..Track::default() };
         }
     }
     Ok(Value::Null)
