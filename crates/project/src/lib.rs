@@ -194,7 +194,7 @@ pub struct Clip {
     /// Clips that share a group (0 is none) are selected, moved, muted and deleted as one.
     #[serde(default)]
     pub group: u32,
-    /// Audio clips only: how the clip plays its sample.
+    /// Playback properties stored with this placement.
     #[serde(flatten)]
     pub audio: AudioProps,
 }
@@ -233,8 +233,7 @@ pub const CLIP_STRETCH: (f32, f32) = (0.25, 4.0);
 pub const CLIP_TRANSPOSE: f32 = 24.0;
 pub const CLIP_FINE: f32 = 100.0;
 
-/// What an audio clip does to the sample it plays; a pattern or automation clip keeps the
-/// defaults, but for `frozen`.
+/// How a clip plays its sample, plus placement properties for automation trims and frozen tracks.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioProps {
@@ -259,12 +258,27 @@ pub struct AudioProps {
     /// frozen). The clip of that channel carries it, and so do the clips it stands for, which
     /// stay in the project muted until the track is unfrozen ([`Clip::frozen_original`]).
     pub frozen: u32,
+    /// Whether this automation placement has its own length. Absent in older files and on other clip types.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automation_trimmed: Option<bool>,
 }
 
 impl Default for AudioProps {
     fn default() -> Self {
         let (curve_in, curve_out) = Default::default();
-        AudioProps { gain: 0.0, fade_in: 0, fade_out: 0, reversed: false, curve_in, curve_out, stretch: 1.0, transpose: 0.0, fine: 0.0, frozen: 0 }
+        AudioProps {
+            gain: 0.0,
+            fade_in: 0,
+            fade_out: 0,
+            reversed: false,
+            curve_in,
+            curve_out,
+            stretch: 1.0,
+            transpose: 0.0,
+            fine: 0.0,
+            frozen: 0,
+            automation_trimmed: None,
+        }
     }
 }
 
