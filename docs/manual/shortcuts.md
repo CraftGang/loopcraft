@@ -37,14 +37,17 @@ bound on your machine.
 Some keys belong to one window and are on that window's page: the piano roll's
 <kbd>Ctrl</kbd>+<kbd>Q</kbd> to quantise and <kbd>Ctrl</kbd>+<kbd>A</kbd> to select all, the arrow
 keys that transpose. They are not commands of their own, so they are not in the generated table
-and the shortcut editor does not list them.
+and the shortcut editor does not list them. The editing keys of the piano roll's grid cursor
+(`pianoRoll.addNote` and the rest) are commands, and are listed and rebound like any other; they
+run only while the grid has the keyboard (see [the piano roll](piano-roll.md#from-the-keyboard)).
 
 ## Known limits
 
 - On macOS, <kbd>Ctrl</kbd> in these tables is <kbd>Cmd</kbd>.
 - While the typing keyboard is on, letter keys without a modifier play notes.
 - A window's own keys cannot be changed, and neither can the keys that move the keyboard among
-  the controls (<kbd>Tab</kbd>, <kbd>F10</kbd>, the arrows).
+  the controls (<kbd>Tab</kbd>, <kbd>F10</kbd>, the arrows). Like the piano roll, the playlist has rebindable grid commands
+  (`playlist.cursor…`) for placing, moving, trimming and removing clips. Each grid has its own bindings.
 - Record is <kbd>Shift</kbd>+<kbd>R</kbd> and not <kbd>R</kbd> alone, which is a note of the
   typing keyboard. <kbd>Alt</kbd>+<kbd>T</kbd> is Add time marker, so it does not open the Tools
   menu: use <kbd>F10</kbd> and the arrows, or rebind the marker.

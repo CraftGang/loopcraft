@@ -209,12 +209,15 @@ fn found(p: &Value) -> Result<Found> {
 /// effect on the mixer track `insert`.
 fn add_installed(s: &mut Session, p: &Value) -> Result<Value> {
     let found = found(p)?;
+    if found.instrument {
+        crate::commands::room_in_rack(s, 1)?;
+    }
     let uid = s.project.fresh_uid();
     let hosted = Hosted { format: found.format, path: found.path, id: found.id, name: found.name.clone(), vendor: found.vendor, state: String::new(), uid };
     let plugin = Plugin::of_hosted(hosted, found.instrument);
     if found.instrument {
         let name = found.name.chars().take(64).collect();
-        let i = s.edit().add_channel(Channel { name, plugin, ..Channel::default() });
+        let i = s.edit().add_channel(Channel { name, plugin, ..Channel::default() }).ok_or_else(crate::commands::rack_full)?;
         s.channel = i;
         return Ok(json!({"channel": i, "id": s.project.channels.get(i).map(|c| c.id), "uid": uid}));
     }

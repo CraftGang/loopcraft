@@ -13,6 +13,11 @@ Right-click the control and choose **Create automation clip**:
 - any knob in an instrument or effect window;
 - the tempo display.
 
+An installed (CLAP or VST3) instrument or effect keeps its knobs in its own editor: in its window in
+LoopCraft, pick one of its parameters under **Automate a parameter…** instead. The list holds the
+parameters the plugin lets a host automate, and fills in once the plugin has loaded. The clip starts
+flat at the parameter's default, and its curve spans the parameter's whole range.
+
 The clip appears on the first free playlist track, as long as the song, flat at the control's
 present value. It is also listed under the patterns at the left of the playlist, from where you can
 place it again; right-click it there to delete it.
@@ -55,6 +60,9 @@ for the curve at full size.
 - **Select**: drag a box around points; drag the selection to move it as one.
   <kbd>Ctrl</kbd>+<kbd>A</kbd> selects every point, <kbd>Delete</kbd> removes the selected ones.
 - **Snap**: points land on the grid of the toolbar's snap setting.
+- **Slide**: dragging a point takes every point after it along, keeping their spacing and levels.
+  The switch also applies when you drag a single point with Select or in the Playlist.
+  Full-length Playlist clips follow the end of the curve. Trimmed clips keep their length.
 - The scale at the left reads in the target's units.
 
 Along the bottom: **Simplify** (drops points a straight line already covers, within the tolerance in
@@ -102,6 +110,9 @@ controller. From then on that controller moves the parameter. The hint bar says 
   heard.
 - **Multilink** (also **Options ▸ Multilink to controllers**): every control you tweak waits for a
   controller; move one for each, in the same order.
+- The sustain pedal and the pitch wheel link like any knob. Linked, with Remote control on, they
+  move their parameter instead of holding or bending the notes; unlinked, they keep playing the
+  selected channel.
 
 Links are saved with the project. Controller moves are not undo steps.
 
@@ -110,9 +121,14 @@ Links are saved with the project. Controller moves are not undo steps.
 - Instrument knobs, channel pitch and channel note settings under automation change from note to
   note, not inside a held note.
 - Automation is read once per audio block.
+- An installed plugin is sent its automated parameters as each audio block starts, while the song
+  plays, in the blocks it processes: switched off, or held by its editor, it is sent nothing. Where
+  no clip plays it keeps the value the last clip left. A MIDI controller or a control-surface control
+  cannot be linked to its parameters; a Peak or Envelope Controller can drive one.
 - A tempo curve moves the song and its export. An audio clip of a sampler stretched to tempo follows
   the curve; notes that play a stretched sampler, and a looping or reversed one, keep the stored tempo.
-- No envelope controllers. A [Peak Controller](effects.md#peak-controller) is an effect: it drives one
-  control from the level of its mixer track.
+- A [Peak Controller](effects.md#peak-controller) and an [Envelope Controller](effects.md#envelope-controller)
+  are effects: each drives one control, from the level of its mixer track or from an envelope its
+  notes start.
 - Recording automation was checked with a standing playhead only; controller links were checked
   with simulated controller messages, not hardware.

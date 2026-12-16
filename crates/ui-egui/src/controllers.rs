@@ -7,9 +7,9 @@
 //! frontend has to remember from one frame to the next.
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::controllers::{Switches, source_name, target_name};
+use loopcraft_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
-use loopcraft_project::{ClipSource, Project, ROOT_KEY};
+use loopcraft_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
 use serde_json::json;
 
 use crate::midi::MidiControl;
@@ -71,7 +71,7 @@ fn spans(project: &Project, song: bool, pattern: usize) -> Vec<Span> {
         }
     };
     if song {
-        for clip in project.clips.iter().filter(|c| !c.muted && !project.tracks.get(c.track).is_some_and(|track| track.muted)) {
+        for clip in project.clips.iter().filter(|c| !c.muted && project.track_audible(c.track)) {
             if let ClipSource::Pattern { index } = clip.source {
                 lay(index, f64::from(clip.start) - f64::from(clip.offset), (f64::from(clip.start), f64::from(clip.end())));
             }
@@ -164,6 +164,49 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
     }
 }
 
+/// Which controllers of one poll of the MIDI inputs remote control takes. The engine's learning
+/// runs on copies of its queue and links, message by message as [`moved`] hands them to
+/// `controller.input`, so a link learned or replaced earlier in the poll counts. Taken, the pitch
+/// wheel and the sustain pedal move what they are linked to instead of bending or holding the notes.
+pub(crate) struct Routing {
+    controllers: Controllers,
+    links: Vec<ControllerLink>,
+    /// How many parameters the poll has learned so far: the links only change when it grows.
+    pub(crate) learned: usize,
+}
+
+/// What `controller.input` does with one message, as [`Routing::route`] works it out.
+pub(crate) struct Route {
+    /// It goes to the engine: it moves a link, or a parameter waiting for a controller is learned
+    /// from it (even one that is then not linked).
+    pub(crate) sent: bool,
+    /// It moves a link, and so neither bends nor holds.
+    pub(crate) linked: bool,
+}
+
+impl Routing {
+    pub(crate) fn new(app: &LoopcraftApp) -> Self {
+        Routing { controllers: app.session.controllers.clone(), links: app.session.project.controllers.clone(), learned: 0 }
+    }
+
+    /// What `controller.input` does with `control`, after the messages routed before it.
+    pub(crate) fn route(&mut self, project: &Project, control: &MidiControl) -> Route {
+        let source = (control.channel, control.cc);
+        if !self.controllers.switches.midi_remote {
+            return Route { sent: false, linked: false };
+        }
+        let waiting = self.controllers.learning.len();
+        if let Some(link) = self.controllers.learn(project, source) {
+            // A link the engine refuses (too many) is refused here too.
+            let _ = relink(&mut self.links, link);
+        }
+        let learned = waiting != self.controllers.learning.len();
+        self.learned += usize::from(learned);
+        let linked = self.links.iter().any(|l| (l.channel, l.cc) == source);
+        Route { sent: learned || linked, linked }
+    }
+}
+
 /// What an external clock sent: with Follow external MIDI clock on the transport starts, stops and
 /// moves where it says, and takes the tempo worked out from when its clocks came.
 pub(crate) fn clocked(app: &mut LoopcraftApp, message: SyncMessage, micros: u64) {
@@ -211,7 +254,7 @@ fn window(
     frame: egui::Frame,
     body: impl FnOnce(&mut LoopcraftApp, &mut Ui),
 ) -> bool {
-    widgets::window(app, ctx, egui::Id::new(("controllers", title)), title, at, workspace, frame, body)
+    widgets::window(app, ctx, egui::Id::unique(("controllers", title)), title, at, workspace, frame, body)
 }
 
 pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
@@ -498,6 +541,17 @@ mod tests {
         sent.1.borrow_mut().1 += frames as f64 / 48_000.0;
         app.transport = Transport { playing, tick };
         app.midi_output();
+    }
+
+    #[test]
+    fn the_midi_output_leaves_out_a_muted_groups_tracks_as_a_muted_tracks() {
+        let mut s = Session::default();
+        s.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+        s.execute("playlist.addClip", &json!({"track": 2, "start": 0})).unwrap();
+        s.execute("playlist.groupTracks", &json!({"from": 1, "to": 2})).unwrap();
+        assert!(!super::spans(&s.project, true, 0).is_empty());
+        s.execute("playlist.trackGroup", &json!({"group": 1, "muted": true})).unwrap();
+        assert!(super::spans(&s.project, true, 0).is_empty());
     }
 
     #[test]

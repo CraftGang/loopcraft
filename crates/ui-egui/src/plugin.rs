@@ -12,9 +12,11 @@
 
 use std::sync::Arc;
 
-use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use loopcraft_dsp::{AudioBuffer, gain_to_db};
-use loopcraft_project::{ChannelSettings, Hosted, ParamDesc, Plugin, PluginKind, Project, analyser, loudness, parametric_eq as peq, sampler, soundfont, tuner};
+use loopcraft_project::{
+    ChannelSettings, Hosted, ParamDesc, Plugin, PluginKind, Project, analyser, envelope_controller, loudness, parametric_eq as peq, sampler, soundfont, tuner,
+};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -136,7 +138,7 @@ pub fn show_windows(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect
 
 /// The egui id of a plugin's editor window.
 pub(crate) fn window_id(target: PluginTarget) -> egui::Id {
-    egui::Id::new(("plugin", format!("{target:?}")))
+    egui::Id::unique(("plugin", format!("{target:?}")))
 }
 
 /// The command that sets a parameter of `target`, without the `param`/`value` fields.
@@ -144,6 +146,14 @@ fn param_command(target: Place) -> (&'static str, Value) {
     match target {
         Place::Channel(i) => ("channel.param", json!({"channel": i})),
         Place::Effect(i, s) => ("mixer.effect", json!({"insert": i, "slot": s})),
+    }
+}
+
+/// What an automation clip of the parameter `id` of the installed plugin in `target` drives.
+fn plugin_param_target(project: &Project, target: Place, id: u32) -> Value {
+    match target {
+        Place::Channel(i) => json!({"type": "channel-plugin-param", "channel": project.channels.get(i).map(|c| c.id), "id": id}),
+        Place::Effect(i, s) => json!({"type": "effect-plugin-param", "insert": i, "slot": s, "id": id}),
     }
 }
 
@@ -182,10 +192,10 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
         return installed(app, ui, target, hosted);
     }
     let params = plugin.kind.params();
-    let (filed, eq, measured) = (plugin.kind.takes_sample(), plugin.kind == PluginKind::ParametricEq, plugin.kind == PluginKind::Analyser);
+    let (filed, eq, measured) = (plugin.kind.takes_file(), plugin.kind == PluginKind::ParametricEq, plugin.kind == PluginKind::Analyser);
     let tag = format!("plugin.{target:?}");
     // The page in sight, of a plugin that has pages: which one is the window's own business.
-    let (pages, turned) = (plugin.kind.pages(), egui::Id::new((&tag, "page")));
+    let (pages, turned) = (plugin.kind.pages(), egui::Id::unique((&tag, "page")));
     let page = ui.data(|d| d.get_temp::<usize>(turned)).unwrap_or(0).min(pages.len().saturating_sub(1));
     // A kit shows one pad's knobs, the pad that was last touched, and its own.
     let kit = plugin.kind == PluginKind::DrumPads;
@@ -201,9 +211,9 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     // A page stands in the window its plugin's widest page makes.
     let columns = if pages.is_empty() { columns } else { COLUMNS };
     let metered = matches!(plugin.kind, PluginKind::Loudness | PluginKind::Tuner);
-    // A Peak Controller, where it is, and what it drives.
+    // A controller (Peak or Envelope), where it is, and what it drives.
     let link = match target {
-        Place::Effect(insert, slot) if plugin.kind == PluginKind::PeakController => {
+        Place::Effect(insert, slot) if plugin.kind.controller().is_some() => {
             Some(((insert, slot), project.mixer.get(insert).and_then(|m| m.effects.get(slot)?.link.as_ref())))
         }
         _ => None,
@@ -301,12 +311,32 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
 
     if filed {
         let wave = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, WAVE_H));
+        // A host without a file picker (the web app) has no files to give an effect.
+        let pickable = app.picker.is_some();
         let (what, a, tip) = match plugin.kind {
             PluginKind::SoundFont => ("SoundFont", "a SoundFont", "SoundFont: click to load an .sf2 file"),
+            PluginKind::Convolution if pickable => (
+                "Impulse response",
+                "an impulse response",
+                "Impulse response: click to load an audio file, or drop one from the browser; right-click to go back to the synthesised space",
+            ),
+            PluginKind::Convolution => (
+                "Impulse response",
+                "an impulse response",
+                "Impulse response: loading one from a file is in the desktop app; right-click to go back to the synthesised space",
+            ),
             _ => ("Sample", "a sample", "Sample: click to load an audio file"),
         };
         let resp = widgets::hit(app, ui, &format!("{tag}.sample"), wave, Sense::click(), tip);
         widgets::lcd(&p, wave, "", 10.0, t::TEXT(), Align2::LEFT_TOP);
+        // An audio file from the browser, let go over an effect's display, becomes its file.
+        if let Place::Effect(insert, slot) = target
+            && app.drag.is_some()
+            && ui.rect_contains_pointer(wave)
+            && app.offer_drop(|payload| payload.on_effect(plugin.kind, insert, slot))
+        {
+            p.rect_stroke(wave, 3.0, egui::Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
+        }
         let inner = wave.shrink(3.0);
         let shown = if plugin.kind == PluginKind::SoundFont {
             app.session.soundfont(&plugin.sample).map(|sf| {
@@ -316,25 +346,45 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
                 p.text(wave.center(), Align2::CENTER_CENTER, format!("{} / {}  {name}", index + 1, sf.presets.len()), t::display(13.0), t::TEXT());
             })
         } else {
-            app.session.sample(&plugin.sample).map(|buf| {
+            // A response the reverb cannot play is not drawn as if it played: the hint says so.
+            let playable = |buf: &&std::sync::Arc<AudioBuffer>| plugin.kind != PluginKind::Convolution || loopcraft_audio::unplayable_impulse(buf).is_none();
+            app.session.sample(&plugin.sample).filter(playable).map(|buf| {
                 waveform(&p, inner, buf);
                 match plugin.kind {
                     PluginKind::Sampler => sample_regions(&p, inner, plugin, buf.frames() as f32 / buf.sample_rate.max(1) as f32),
+                    PluginKind::Convolution => {}
                     _ => slice_marks(&p, inner, &app.session.slice_frames(plugin), buf.frames()),
                 }
             })
         };
         if shown.is_none() {
-            let hint = if plugin.sample.is_empty() { format!("Click to load {a}") } else { format!("{what} not found — click to replace") };
+            let hint = match (plugin.sample.is_empty(), target) {
+                (true, Place::Effect(..)) if pickable => format!("Synthesised space — click to load {a}"),
+                (true, Place::Effect(..)) => format!("Synthesised space — {a} loads from a file in the desktop app"),
+                (true, _) => format!("Click to load {a}"),
+                (false, Place::Effect(..)) if app.session.sample(&plugin.sample).is_some() => {
+                    format!("{what} cannot be played — the synthesised space plays")
+                }
+                (false, Place::Effect(..)) => format!("{what} not found — the synthesised space plays"),
+                (false, _) => format!("{what} not found — click to replace"),
+            };
             p.text(wave.center(), Align2::CENTER_CENTER, hint, font(11.0), t::TEXT_DIM());
         }
         let file = std::path::Path::new(&plugin.sample).file_name().and_then(|f| f.to_str()).unwrap_or("");
         p.text(wave.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, file, font(10.0), t::ACCENT());
-        if resp.clicked()
-            && let Place::Channel(i) = target
-            && let Some(path) = app.pick(FileDialog::ImportAudio)
-        {
-            app.exec("channel.sample", json!({"channel": i, "path": path}));
+        // An effect's file goes back to none with a right-click.
+        let picked = if resp.secondary_clicked() && matches!(target, Place::Effect(..)) {
+            Some(String::new())
+        } else if resp.clicked() {
+            app.pick(FileDialog::ImportAudio)
+        } else {
+            None
+        };
+        if let Some(path) = picked {
+            let _ = match target {
+                Place::Channel(i) => app.exec("channel.sample", json!({"channel": i, "path": path})),
+                Place::Effect(insert, slot) => app.exec("mixer.effect", json!({"insert": insert, "slot": slot, "sample": path})),
+            };
         }
         // The sampler's region, and its loop while it loops, are dragged by their handles.
         if let (PluginKind::Sampler, Some(())) = (plugin.kind, shown) {
@@ -403,10 +453,23 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     top += tabs;
 
     let cell_at = |column: usize, row: usize| Rect::from_min_size(pos2(rect.left() + 6.0 + CELL.x * column as f32, top + CELL.y * row as f32), CELL);
+    // The page in sight is a group to a screen reader, named as its tab is, its knobs within it.
+    let knobs = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, CELL.y * rows as f32));
+    let mut paged = pages.get(page).map(|(name, _)| widgets::group(app, ui, egui::Id::unique((&tag, "page", page)), knobs, || (*name).to_string()));
+    let knob_ui = match paged.as_mut() {
+        Some(page_ui) => page_ui,
+        None => &mut *ui,
+    };
     for (i, (column, row)) in shown.iter().copied().zip(cells.iter().copied()) {
         let Some(listed) = params.get(i) else { continue };
         let (id, d) = if kit { pads::knob(&tag, i, listed) } else { (format!("{tag}.{}", listed.id), *listed) };
-        if let Some(v) = control(app, ui, cell_at(column, row), &id, &d, plugin.get(i), false, Some(automation_target(project, target, i))) {
+        // An Envelope Controller's channel is picked from the rack by name, not turned to.
+        let picked = if plugin.kind == PluginKind::EnvelopeController && i == envelope_controller::CHANNEL {
+            channel_picker(app, knob_ui, cell_at(column, row), &id, &d, project, plugin.get(i), automation_target(project, target, i))
+        } else {
+            control(app, knob_ui, cell_at(column, row), &id, &d, plugin.get(i), false, Some(automation_target(project, target, i)))
+        };
+        if let Some(v) = picked {
             set_param(app, target, &id, listed.id, v);
         }
     }
@@ -450,15 +513,102 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     }
 }
 
+/// The channel an Envelope Controller listens to, in a cell of its grid: a selector that shows
+/// the channel's number in the rack and its name, and opens a scrolling menu of them all with
+/// None (0) at the top; right-click has the menu of what drives it (`driven`), as a knob's has.
+/// Returns the number picked.
+fn channel_picker(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamDesc, project: &Project, value: f32, driven: Value) -> Option<f32> {
+    let p = ui.painter().clone();
+    let number = if value.is_finite() { value.round().max(0.0) as usize } else { 0 };
+    let named = number.checked_sub(1).and_then(|row| project.channels.get(row)).map(|ch| format!("{number} {}", ch.name));
+    let text = named.unwrap_or_else(|| "None".to_string());
+    let selector = Rect::from_center_size(pos2(cell.center().x, cell.top() + 22.0), vec2(CELL.x - 8.0, 22.0));
+    let resp = widgets::hit(
+        app,
+        ui,
+        id,
+        selector,
+        Sense::click(),
+        "Channel: click to choose the channel whose notes start the envelope (with Trigger set to Channel), right-click to automate or link a controller",
+    );
+    mixer::target_menu(app, ui, id, driven);
+    widgets::access(app, ui, resp.id, |node| {
+        node.set_label(d.name);
+        node.set_value(text.as_str());
+    });
+    widgets::lcd(&p, selector, &text, 10.0, t::ACCENT(), Align2::LEFT_CENTER);
+    // (`{id}.menu` is the right-click menu, as on a knob.)
+    let (menu, mut picked) = (format!("{id}.list"), None);
+    // A popup of its own: the right-click menu has the control's.
+    egui::Popup::menu(&resp).id(egui::Id::unique((id, "list"))).show(|ui| {
+        // As tall as a mixer menu at most: a long rack scrolls, and only the rows in sight are
+        // made, however long it is. None is the first row, then each channel by its number.
+        let rows = 1 + project.channels.len().min(d.max as usize);
+        ui.set_min_width(CELL.x * 2.0);
+        // The keyboard goes along the whole list, not only the rows in sight: the row it is on
+        // (known by the rows laid out last frame) and the row it is going to are kept here.
+        let kept = egui::Id::unique((id, "list", "keyboard"));
+        let (laid, mut going): (Vec<(egui::Id, usize)>, Option<usize>) = ui.data(|d| d.get_temp(kept)).unwrap_or_default();
+        let focused = ui.memory(|m| m.focused());
+        let on = focused.and_then(|at| laid.iter().find(|(row, _)| *row == at)).map(|(_, number)| *number);
+        let spacing = ui.spacing().item_spacing.y;
+        egui::ScrollArea::vertical().max_height(320.0).show_rows(ui, widgets::MENU_ROW_H, rows, |ui, range| {
+            let last = rows.saturating_sub(1);
+            if let Some(on) = on {
+                let page = range.len().saturating_sub(1).max(1);
+                let keys = [Key::ArrowDown, Key::ArrowUp, Key::Home, Key::End, Key::PageDown, Key::PageUp];
+                if let Some(key) = ui.input_mut(|i| keys.into_iter().find(|key| i.consume_key(Modifiers::NONE, *key))) {
+                    going = Some(match key {
+                        Key::ArrowDown => (on + 1).min(last),
+                        Key::ArrowUp => on.saturating_sub(1),
+                        Key::Home => 0,
+                        Key::End => last,
+                        Key::PageDown => (on + page).min(last),
+                        _ => on.saturating_sub(page),
+                    });
+                    ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                }
+            }
+            // The row it goes to is brought into sight, laid out yet or not, and takes it once it is.
+            if let Some(to) = going {
+                let top = ui.max_rect().top() + (to as f32 - range.start as f32) * (widgets::MENU_ROW_H + spacing);
+                ui.scroll_to_rect(Rect::from_min_size(pos2(ui.max_rect().left(), top), vec2(1.0, widgets::MENU_ROW_H)), None);
+                ui.ctx().request_repaint();
+            }
+            let mut laid = Vec::with_capacity(range.len());
+            for number in range {
+                let ch = number.checked_sub(1).and_then(|row| project.channels.get(row));
+                let (item, label) = ch.map_or_else(|| ("none".to_string(), "None".to_string()), |ch| (format!("ch{number}"), format!("{number} {}", ch.name)));
+                let row = ui.push_id(number, |ui| widgets::list_item(app, ui, &menu, &item, &label)).inner;
+                if row.clicked() {
+                    picked = Some(number as f32);
+                }
+                // In sight from top to bottom: a long name may run past the side, and it is the
+                // row all the same.
+                let clip = ui.clip_rect();
+                if going == Some(number) && row.rect.top() >= clip.top() && row.rect.bottom() <= clip.bottom() {
+                    row.request_focus();
+                    going = None;
+                }
+                laid.push((row.id, number));
+            }
+            ui.data_mut(|d| d.insert_temp(kept, (laid, going)));
+        });
+    });
+    p.text(pos2(cell.center().x, cell.top() + 48.0), Align2::CENTER_CENTER, d.name, font(10.0), t::TEXT());
+    picked
+}
+
 /// One cell of a grid of parameters: a knob (for a stepped parameter, a selector) over its name
 /// and value. Returns the new value while it is being changed. `whole` values show and step as
 /// whole numbers; `driven` is what an automation clip of the parameter would drive, if it can
 /// have one.
-/// An installed plugin's window: what it is, whether it plays, and the button that shows its own
-/// editor, where its knobs are.
+/// An installed plugin's window: what it is, whether it plays, the parameters it lets automation
+/// drive (a pick makes a clip of one, on the playlist) and the button that shows its own editor,
+/// where its knobs are.
 fn installed(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, hosted: &Hosted) {
     let tag = format!("plugin.{target:?}");
-    let (rect, _) = ui.allocate_exact_size(vec2(CELL.x * 4.0 + 12.0, 112.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(CELL.x * 4.0 + 12.0, 146.0), Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
     let inner = rect.shrink(10.0);
@@ -468,15 +618,44 @@ fn installed(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, hosted: &Hosted
     // The copy the song plays, and what became of it.
     let hosts = app.session.with_renderer(|r| r.hosts());
     let handle = hosts.get(hosted.uid).and_then(|shared| shared.try_lock().ok().map(|plugin| plugin.handle())).filter(|handle| *handle != 0);
-    let host = app.plugin_host.as_ref();
     let status = match (handle, hosts.failure(hosted.uid)) {
-        (Some(handle), _) => host.and_then(|host| host.stopped(handle)).map_or_else(|| "Loaded".to_string(), |why| format!("Stopped after {why}")),
+        (Some(handle), _) => {
+            app.plugin_host.as_ref().and_then(|host| host.stopped(handle)).map_or_else(|| "Loaded".to_string(), |why| format!("Stopped after {why}"))
+        }
         (None, Some(why)) => why.to_string(),
         (None, None) => "Loading…".to_string(),
     };
     p.text(inner.left_top() + vec2(0.0, 40.0), Align2::LEFT_TOP, status, font(11.5), t::TEXT_DIM());
+    // Those of the copy of this very plugin: until it is loaded, none (not the parameters of one
+    // the channel or slot had before under the same uid).
+    let params = hosts.params_of(hosted).unwrap_or_default().iter().filter(|param| param.automatable);
+    let (ids, names): (Vec<u32>, Vec<&str>) = params.map(|param| (param.id, param.name.as_str())).unzip();
+    let automate = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 60.0), vec2(inner.width(), 26.0));
+    if names.is_empty() {
+        p.text(automate.left_center(), Align2::LEFT_CENTER, "No parameters to automate", font(11.5), t::TEXT_DIM());
+    } else {
+        // However many it lists, each can be reached: the list scrolls ([`widgets::menu_scroll`]).
+        let id = format!("{tag}.automate");
+        let resp = widgets::hit(app, ui, &id, automate, Sense::click(), "Make an automation clip of one of the plugin's parameters");
+        widgets::button_face(&p, automate, &resp, t::BUTTON(), false);
+        widgets::label(&p, automate, "Automate a parameter…", 12.5, t::TEXT());
+        let mut picked = None;
+        egui::Popup::menu(&resp).show(|ui| {
+            widgets::menu_scroll(ui, &id, |ui| {
+                for (n, name) in names.iter().enumerate() {
+                    if widgets::menu_item(app, ui, &id, &n.to_string(), name, true) {
+                        picked = Some(n);
+                    }
+                }
+            });
+        });
+        if let Some(&param) = picked.and_then(|n| ids.get(n)) {
+            let target = plugin_param_target(&app.session.project, target, param);
+            app.exec("automation.add", json!({"target": target, "place": true}));
+        }
+    }
     let button = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 26.0), vec2(inner.width(), 26.0));
-    let open = handle.is_some_and(|handle| host.is_some_and(|host| host.editor_open(handle)));
+    let open = handle.is_some_and(|handle| app.plugin_host.as_ref().is_some_and(|host| host.editor_open(handle)));
     let resp = widgets::hit(app, ui, &format!("{tag}.editor"), button, Sense::click(), "Show the plugin's own editor, where its controls are");
     widgets::button_face(&p, button, &resp, t::BUTTON(), open);
     widgets::label(&p, button, if open { "Editor shown" } else { "Show editor" }, 12.5, t::TEXT());
@@ -507,7 +686,7 @@ fn control(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamD
             mixer::target_menu(app, ui, id, driven);
         }
         let shown = if whole || value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") };
-        widgets::access(app, ui, egui::Id::new(id), |node| node.set_value(shown.as_str()));
+        widgets::access(app, ui, egui::Id::unique(id), |node| node.set_value(shown.as_str()));
         shown
     } else {
         let selector = Rect::from_center_size(pos2(cell.center().x, cell.top() + 22.0), vec2(CELL.x - 8.0, 22.0));
@@ -898,6 +1077,130 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_envelope_controllers_channel_is_picked_from_the_rack_by_name() {
+        use crate::rig::Rig;
+        let mut session = loopcraft_engine::Session::default();
+        session.execute("mixer.addEffect", &json!({"insert": 1, "kind": "envelope-controller"})).unwrap();
+        // A rack far longer than the window is tall, and than a thousand rows.
+        let project = Arc::make_mut(&mut session.project);
+        while project.channels.len() < 1005 {
+            let at = project.channels.len();
+            project.add_channel(loopcraft_project::Channel { name: format!("Extra {at}"), ..loopcraft_project::Channel::default() }).unwrap();
+        }
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.h.state_mut().open_plugin(PluginTarget::Effect(1, 0));
+        rig.frames(3);
+        let (picker, list) = ("plugin.Effect(1, 0).channel", "plugin.Effect(1, 0).channel.list");
+        let set = |rig: &Rig| rig.app().session.project.mixer[1].effects[0].plugin.get(envelope_controller::CHANNEL);
+        assert_eq!(set(&rig), 1.0);
+        // None, then the channels of the rack by number and name: only the rows in sight are made.
+        rig.click(picker);
+        assert!(rig.has(&format!("{list}.none")) && rig.has(&format!("{list}.ch1")));
+        let made = |rig: &Rig| rig.app().last_widgets.iter().filter(|(id, _)| id.starts_with(&format!("{list}."))).count();
+        assert!(made(&rig) < 40, "{} rows made", made(&rig));
+        assert!(!rig.has(&format!("{list}.ch1005")));
+        // The list scrolls to the last, and back. (A row is picked in a frame after the click.)
+        let over = rig.rect(&format!("{list}.ch3")).center();
+        let pick = |rig: &mut Rig, item: &str, dy: f32| {
+            if !rig.has(&format!("{list}.ch1")) && !rig.has(&format!("{list}.ch1000")) {
+                rig.click(picker);
+            }
+            for _ in 0..200 {
+                if rig.has(&format!("{list}.{item}")) {
+                    break;
+                }
+                rig.send("ui.scroll", json!({"x": over.x, "y": over.y, "dy": dy}));
+                rig.frames(2);
+            }
+            assert!(made(rig) < 40, "{} rows made", made(rig));
+            rig.click(&format!("{list}.{item}"));
+            rig.frames(3);
+        };
+        pick(&mut rig, "ch1005", -2000.0);
+        assert_eq!(set(&rig), 1005.0);
+        pick(&mut rig, "ch3", 2000.0);
+        assert_eq!(set(&rig), 3.0);
+        pick(&mut rig, "none", 2000.0);
+        assert_eq!(set(&rig), 0.0);
+        // Right-click has what every knob has: an automation clip of it, or a controller for it.
+        let at = rig.rect(picker).center();
+        rig.pick(at, &format!("{picker}.menu"), "createAutomationClip");
+        let clips = &rig.app().session.project.automation;
+        assert!(
+            clips.iter().any(|clip| clip.target == loopcraft_project::Target::EffectParam { insert: 1, slot: 0, param: envelope_controller::CHANNEL }),
+            "{}",
+            rig.app().status
+        );
+    }
+
+    #[test]
+    fn an_envelope_controllers_channel_is_picked_from_the_whole_rack_with_the_keyboard() {
+        use crate::rig::Rig;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut session = loopcraft_engine::Session::default();
+        session.execute("mixer.addEffect", &json!({"insert": 1, "kind": "envelope-controller"})).unwrap();
+        let project = Arc::make_mut(&mut session.project);
+        // Channel 1003 has a name far wider than the window: its row runs past the side of the list.
+        let long = format!("Extra 1002 {}", "with a very long name ".repeat(40));
+        while project.channels.len() < 1005 {
+            let at = project.channels.len();
+            let name = if at == 1002 { long.clone() } else { format!("Extra {at}") };
+            project.add_channel(loopcraft_project::Channel { name, ..loopcraft_project::Channel::default() }).unwrap();
+        }
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.h.state_mut().open_plugin(PluginTarget::Effect(1, 0));
+        rig.frames(3);
+        let set = |rig: &Rig| rig.app().session.project.mixer[1].effects[0].plugin.get(envelope_controller::CHANNEL);
+        // (A key, and the frames the list takes to scroll to where it sends the keyboard.)
+        let press = |rig: &mut Rig, key: Key| {
+            rig.h.key_press_modifiers(Modifiers::NONE, key);
+            rig.frames(40);
+        };
+        let focused = |rig: &Rig| {
+            rig.h
+                .query_by(|node| node.is_focused() && node.role() != egui::accesskit::Role::Window)
+                .and_then(|node| node.accesskit_node().label())
+                .unwrap_or_default()
+        };
+        // The selector opens its list with the keyboard on None.
+        rig.h.get_by_label("Channel").focus();
+        rig.frames(3);
+        press(&mut rig, Key::Enter);
+        assert_eq!(focused(&rig), "None");
+        // Down goes along the rack, End to its last channel far out of sight, Up back from there,
+        // Page Up a list's height up, and Home to None again.
+        press(&mut rig, Key::ArrowDown);
+        assert_eq!(focused(&rig), "1 Kick");
+        press(&mut rig, Key::End);
+        assert_eq!(focused(&rig), "1005 Extra 1004");
+        press(&mut rig, Key::ArrowUp);
+        assert_eq!(focused(&rig), "1004 Extra 1003");
+        press(&mut rig, Key::PageUp);
+        let paged = focused(&rig);
+        let number: usize = paged.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        assert!((980..1004).contains(&number), "{paged}");
+        press(&mut rig, Key::Home);
+        assert_eq!(focused(&rig), "None");
+        // Enter picks the row the keyboard is on.
+        press(&mut rig, Key::End);
+        press(&mut rig, Key::ArrowUp);
+        press(&mut rig, Key::Enter);
+        assert_eq!(set(&rig), 1004.0);
+        // The row whose name runs past the side takes the keyboard too, and is picked.
+        rig.h.get_by_label("Channel").focus();
+        rig.frames(3);
+        press(&mut rig, Key::Enter);
+        press(&mut rig, Key::End);
+        press(&mut rig, Key::ArrowUp);
+        press(&mut rig, Key::ArrowUp);
+        assert_eq!(focused(&rig), format!("1003 {long}"));
+        let row = rig.rect("plugin.Effect(1, 0).channel.list.ch1003");
+        assert!(row.width() > 1400.0, "wider than the window: {}", row.width());
+        press(&mut rig, Key::Enter);
+        assert_eq!(set(&rig), 1003.0);
+    }
+
+    #[test]
     fn a_window_follows_its_plugin_through_the_project_or_closes_with_it() {
         let mut s = loopcraft_engine::Session::default();
         // Runs a command and hands back the project as it was before.
@@ -934,6 +1237,19 @@ mod tests {
         assert_eq!(follow(&then, &s.project, clap), Some(clap));
         let then = run(&mut s, "channel.remove", json!({"channel": 3}));
         assert_eq!(follow(&then, &s.project, clap), None);
+    }
+
+    #[test]
+    fn an_impulse_response_that_cannot_be_played_is_reported_in_the_hint_bar() {
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        app.exec("mixer.addEffect", json!({"insert": 1, "kind": "convolution"}));
+        app.exec("mixer.effect", json!({"insert": 1, "slot": 0, "sample": "no/such/room.wav"}));
+        assert!(app.status.contains("room.wav"), "a missing file: {}", app.status);
+        app.session.add_sample("odd.wav", AudioBuffer { sample_rate: 1, channels: vec![vec![0.5; 10]] });
+        app.exec("mixer.effect", json!({"insert": 1, "slot": 0, "sample": "odd.wav"}));
+        assert!(app.status.contains("odd.wav") && app.status.contains("sample rate"), "a cached file it cannot play: {}", app.status);
+        app.exec("mixer.effect", json!({"insert": 1, "slot": 0, "sample": ""}));
+        assert!(app.status.is_empty(), "the synthesised space: {}", app.status);
     }
 
     #[test]
