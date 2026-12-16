@@ -325,6 +325,40 @@ fn a_right_button_drag_takes_the_clip_on_top_and_escape_leaves_the_release_no_cl
     rig.run("edit.undo", json!({}));
     assert_eq!(clips(&rig), all);
 
+    // A right-click between two sweeps that both end in one frame: all three take their clips.
+    frames(
+        &mut rig,
+        vec![
+            vec![moved(start), right(start, true)],
+            vec![
+                moved(a.center()),
+                right(a.center(), false),
+                moved(c.center()),
+                right(c.center(), true),
+                right(c.center(), false),
+                moved(next),
+                right(next, true),
+                moved(b.center()),
+                right(b.center(), false),
+            ],
+        ],
+    );
+    assert_eq!(clips(&rig), [(0, 0), (0, 64)], "{}", rig.app().status);
+    for _ in 0..3 {
+        rig.run("edit.undo", json!({}));
+    }
+    assert_eq!(clips(&rig), all);
+
+    // A sweep let go while the playlist is hidden is over: back open, a move across a clip with
+    // the button up takes nothing.
+    let before = history(&rig);
+    frames(&mut rig, vec![vec![moved(next), right(next, true)]]);
+    rig.run("view.playlist", json!({"open": false}));
+    frames(&mut rig, vec![vec![right(next, false)]]);
+    rig.run("view.playlist", json!({"open": true}));
+    frames(&mut rig, vec![vec![moved(b.center())]]);
+    assert_eq!((clips(&rig), history(&rig)), (all.to_vec(), before), "{}", rig.app().status);
+
     // A sweep let go and a click on a later clip's menu button in the same frame: the menu is that
     // clip's, at its place after the sweep (its Mute mutes it, not the clip after it).
     let button = rig.rect("playlist.clip3.menu").center();

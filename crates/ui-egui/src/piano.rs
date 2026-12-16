@@ -1066,11 +1066,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // click is acted on: a click its release makes was the sweep, and does nothing more.
     // Where notes overlap, the one on top is the one crossed. Each sweep goes by the notes as the
     // one before it in the frame left them.
-    let (mut swept_off, mut took) = (Vec::new(), false);
+    let (mut swept_off, mut releases, mut took) = (false, Vec::new(), false);
     for swept in app.piano.sweep.take(ui) {
-        if swept.done {
-            swept_off.push(swept.button);
-        }
+        swept_off |= swept.done;
+        releases.extend(swept.release);
         let now = app.session.project.clone();
         let rects: Vec<Rect> =
             now.patterns.get(pattern).and_then(|pat| pat.notes.get(&ch.id)).into_iter().flatten().map(|n| note_rect(n).intersect(grid)).collect();
@@ -1081,9 +1080,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.exec("note.removeMany", json!({"channel": channel, "indexes": gone, "drag": swept.key}));
         }
     }
-    let clicked = resp.clicked() && !swept_off.contains(&PointerButton::Primary);
-    let right_clicked = resp.secondary_clicked() && !swept_off.contains(&PointerButton::Secondary);
-    let swept_off = !swept_off.is_empty();
+    // A sweep's release is no click; another click of the same frame still is.
+    let clicked = resp.clicked() && widgets::released_at(ui, &resp, PointerButton::Primary, &releases).is_some();
+    let right_at = widgets::released_at(ui, &resp, PointerButton::Secondary, &releases).filter(|_| resp.secondary_clicked());
+    let right_clicked = right_at.is_some();
     // A click after a sweep in the same frame goes by the notes the sweep left, and the selection
     // it makes holds for them.
     let now = app.session.project.clone();
@@ -1272,7 +1272,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if resp.drag_stopped() {
         app.piano.drag = None;
     }
-    let on_note = widgets::released_at(ui, &resp, PointerButton::Secondary).filter(|_| right_clicked).and_then(note_at).map(|(i, _)| i);
+    let on_note = right_at.and_then(note_at).map(|(i, _)| i);
     if let Some(i) = on_note {
         // Right-clicking one of several selected notes deletes them all.
         let group = app.piano.group(i);
@@ -1803,6 +1803,40 @@ mod tests {
         h.state_mut().exec("edit.undo", json!({}));
         h.state_mut().exec("edit.undo", json!({}));
         assert_eq!(notes(&h), all);
+
+        // A right-click between two sweeps that both end in one frame: all three take their notes.
+        frame(&mut h, vec![moved(start), right(start, true)]);
+        frame(
+            &mut h,
+            vec![
+                moved(end),
+                right(end, false),
+                moved(on_last),
+                right(on_last, true),
+                right(on_last, false),
+                moved(next),
+                right(next, true),
+                moved(last),
+                right(last, false),
+            ],
+        );
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(0, 192, 60), (96, 192, 60)]);
+        for _ in 0..3 {
+            h.state_mut().exec("edit.undo", json!({}));
+        }
+        assert_eq!(notes(&h), all);
+
+        // A sweep let go while the piano roll is hidden is over: back open, a move across a note
+        // with the button up takes nothing.
+        let before = h.state().session.history().0.len();
+        frame(&mut h, vec![moved(next), right(next, true)]);
+        h.state_mut().exec("view.pianoRoll", json!({"open": false}));
+        frame(&mut h, vec![right(next, false)]);
+        h.state_mut().exec("view.pianoRoll", json!({"open": true}));
+        frame(&mut h, vec![moved(last)]);
+        h.run_steps(2);
+        assert_eq!((notes(&h), h.state().session.history().0.len()), (all.to_vec(), before));
 
         // Out of the window with the button held and back elsewhere: what lies between where the
         // pointer left and where it came back stays, and the delete cursor is gone while it is out.

@@ -1104,11 +1104,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let key = app.drag_key("erase");
         app.playlist.sweep.press(ui, press, key);
     }
-    let (mut swept_off, mut took) = (Vec::new(), false);
+    let (mut swept_off, mut releases, mut took) = (false, Vec::new(), false);
     for swept in app.playlist.sweep.take(ui) {
-        if swept.done {
-            swept_off.push(swept.button);
-        }
+        swept_off |= swept.done;
+        releases.extend(swept.release);
         // Only where the grid shows a clip: not behind the track headers, nor under a window over
         // the playlist, nor under a later clip drawn over it. Each sweep goes by the clips as the
         // one before it in the frame left them.
@@ -1121,9 +1120,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.exec("playlist.removeClips", json!({"clips": gone, "drag": swept.key}));
         }
     }
-    let clicked = resp.clicked() && !swept_off.contains(&PointerButton::Primary);
-    let right_clicked = resp.secondary_clicked() && !swept_off.contains(&PointerButton::Secondary);
-    let swept_off = !swept_off.is_empty();
+    // A sweep's release is no click; another click of the same frame still is.
+    let click_at = widgets::released_at(ui, &resp, PointerButton::Primary, &releases).filter(|_| resp.clicked());
+    let right_at = widgets::released_at(ui, &resp, PointerButton::Secondary, &releases).filter(|_| resp.secondary_clicked());
+    let (clicked, right_clicked) = (click_at.is_some(), right_at.is_some());
     // The controls drawn on the clips (menu buttons, fade and gain handles) name them by their
     // places before a sweep in this frame, and keep those names for it: what they do goes by
     // where each clip is now, and one it took has none.
@@ -1292,11 +1292,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.playlist.drag = None;
     }
     // A click with the delete tool takes the clip under it; its drags are swept with the right button's, below.
-    if let Some((i, ..)) = widgets::released_at(ui, &resp, PointerButton::Primary).filter(|_| deleting && clicked).and_then(clip_at) {
+    if let Some((i, ..)) = click_at.filter(|_| deleting).and_then(clip_at) {
         app.playlist.selected.clear();
         app.exec("playlist.removeClips", json!({"clips": [i]}));
     }
-    if let Some(pos) = widgets::released_at(ui, &resp, PointerButton::Primary).filter(|_| clicked && !menu_open) {
+    if let Some(pos) = click_at.filter(|_| !menu_open) {
         // A second click in quick succession (a third counts the click before the pair with it). Only
         // the click before it can have added the point it takes back.
         let twice = resp.double_clicked() || resp.triple_clicked();
@@ -1371,7 +1371,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     // The clip menu opens from a clip's menu button or with Alt+right-click.
     let (mut opened, mut point_menu) = (None, None);
-    if let Some(pos) = widgets::released_at(ui, &resp, PointerButton::Secondary).filter(|_| right_clicked) {
+    if let Some(pos) = right_at {
         if alt {
             opened = clip_at(pos).map(|(i, ..)| (i, nearest(pos.x)));
         } else if let Some((_, automation, hit)) = point_at(pos) {
