@@ -103,6 +103,14 @@ pub const COMMANDS: &[Command] = &[
         "clips (indexes), dstart? (ticks), dtrack? (tracks); the group keeps its shape. inSight? (as the playlist: a folded group's tracks are out of reach)",
         move_clips,
     ),
+    cmd(
+        "playlist.quantizeClips",
+        "Quantize clips",
+        "",
+        "",
+        "clips (indexes; each start goes to the playlist snap's nearest line by itself, keeping its length, offset and track)",
+        quantize_clips,
+    ),
     cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes)", remove_clips),
     cmd(
         "playlist.duplicateClips",
@@ -664,6 +672,39 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"dstart": dstart, "dtrack": dtrack}))
 }
 
+/// Starts each clip on the line of the playlist's snap nearest to it, each by itself, the lines
+/// counted from the bar the clip starts in. Answers how many moved.
+fn quantize_clips(s: &mut Session, p: &Value) -> Result<Value> {
+    let list = clip_list(s, p)?;
+    let bars = s.project.bars();
+    let mode = s.view.arrange.snap.unwrap_or(s.view.snap);
+    let line = |start: Tick| {
+        let at = bars.at(start);
+        let (bar, cell) = (at.floor(start), mode.cell(at.beat, at.beat, at.len));
+        let before = start - (start - bar) % cell;
+        // (A cell that does not divide the bar ends at the next bar line.)
+        let after = before.saturating_add(cell).min(bar.saturating_add(at.len));
+        if start - before < after - start { before } else { after.min(MAX_TICK) }
+    };
+    let moved: Vec<(usize, Tick)> = list
+        .iter()
+        .filter_map(|i| {
+            let start = s.project.clips.get(*i)?.start;
+            Some((*i, line(start))).filter(|(_, to)| *to != start)
+        })
+        .collect();
+    // Nothing to do is not an edit.
+    if !moved.is_empty() {
+        let clips = &mut s.edit().clips;
+        for (i, to) in &moved {
+            if let Some(clip) = clips.get_mut(*i) {
+                clip.start = *to;
+            }
+        }
+    }
+    Ok(json!({"quantized": moved.len()}))
+}
+
 fn remove_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = clip_list(s, p)?;
     let mut at = 0;
@@ -1135,6 +1176,53 @@ mod tests {
             }
         }
         assert_eq!(s.project, before, "a refused command changes nothing");
+    }
+
+    #[test]
+    fn quantize_starts_each_selected_clip_on_the_nearest_snap_line() {
+        use crate::views::Snap;
+        let mut s = Session::default();
+        for (track, start) in [(0, 22), (1, 50), (2, 70)] {
+            run(&mut s, "playlist.addClip", json!({"track": track, "start": start, "len": 96}));
+        }
+        s.edit().clips[1].offset = 12;
+        run(&mut s, "playlist.snap", json!({"snap": "step"}));
+        let before = s.project.clone();
+        let shape = |s: &Session| s.project.clips.iter().map(|c| (c.track, c.start, c.len, c.offset)).collect::<Vec<_>>();
+        // Early and late each go their own way; the unselected clip stays off the grid.
+        assert_eq!(run(&mut s, "playlist.quantizeClips", json!({"clips": [0, 1]}))["quantized"], 2);
+        assert_eq!(shape(&s), [(0, 24, 96, 0), (1, 48, 96, 12), (2, 70, 96, 0)]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project, before, "one undo step");
+
+        // Clips already on the grid are not an edit.
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [0, 1]}));
+        let revision = s.revision;
+        assert_eq!(run(&mut s, "playlist.quantizeClips", json!({"clips": [0, 1]}))["quantized"], 0);
+        assert_eq!(s.revision, revision);
+
+        // The playlist follows the toolbar's snap when it has none of its own: beats, then bars.
+        run(&mut s, "playlist.snap", json!({"snap": null}));
+        s.view.snap = Snap::Bar;
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [2]}));
+        assert_eq!(s.project.clips[2].start, 0);
+        s.edit().clips[2].start = 300;
+        s.view.snap = Snap::Auto;
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [2]}));
+        assert_eq!(s.project.clips[2].start, 288);
+        s.view.snap = Snap::None;
+        assert_eq!(run(&mut s, "playlist.quantizeClips", json!({"clips": [0, 1, 2]}))["quantized"], 0);
+
+        // In 3/4 from bar 2 (tick 384) the bar lines are 288 apart: 650 is nearer 672 than 384.
+        s.view.snap = Snap::Bar;
+        run(&mut s, "marker.signature", json!({"bar": 2, "numerator": 3}));
+        s.edit().clips[2].start = 650;
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [2]}));
+        assert_eq!(s.project.clips[2].start, 672);
+
+        for bad in [json!({}), json!({"clips": []}), json!({"clips": [9]}), json!({"clips": ["a"]})] {
+            assert!(s.execute("playlist.quantizeClips", &bad).is_err(), "{bad}");
+        }
     }
 
     /// A song with a clip across each edge of 192–576, one across both, one inside and one after:

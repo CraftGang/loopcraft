@@ -880,7 +880,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Alt takes edits off the grid, whose bars and beats are those of the signature in force at the place.
     // The playlist's own snap, or the toolbar's while it follows that.
     let mode = app.session.view.arrange.snap.unwrap_or(app.session.view.snap);
-    let cell = |s: &Section| if alt { 1 } else { crate::snap_cell(mode, s.beat, s.beat, s.len) };
+    let cell = |s: &Section| if alt { 1 } else { mode.cell(s.beat, s.beat, s.len) };
     let section = |tick: f32| bars.at(tick.max(0.0) as u32);
     // The least a clip is dragged to: a cell of the project's own signature.
     let snap_to = cell(&bars.base);
@@ -1373,7 +1373,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let keys = app.focus.canvas(ui, &resp, PLAYLIST_GRID);
     let distances = |tick| {
         let section = bars.at(tick);
-        let cell = crate::snap_cell(mode, section.beat, section.beat, section.len);
+        let cell = mode.cell(section.beat, section.beat, section.len);
         (if cell == 1 { section.beat } else { cell }, section.len)
     };
     if !keys.is_empty() {
@@ -1733,6 +1733,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if item(ui, "slice", if cut == Some(tick) { "Slice here" } else { "Slice at the playhead" }, cut.is_some()) {
             action = Some(("playlist.sliceClip", json!({"clip": i, "tick": cut})));
         }
+        if item(ui, "quantize", "Quantize start times", true) {
+            action = Some(("playlist.quantizeClips", json!({"clips": group, "inSight": true})));
+        }
         if item(ui, "split", "Split selected at the playhead", true) {
             action = Some(("playlist.split", json!({"clips": group, "tick": playhead, "inSight": true})));
         }
@@ -1867,7 +1870,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if !group.is_empty() && (pressed(Modifiers::COMMAND, Key::D) || pressed(Modifiers::COMMAND, Key::B)) {
             app.clip_command("playlist.duplicateClips", json!({"clips": group, "inSight": true}));
         }
-        // Ctrl+F crosses the selected clips over, Ctrl+E cuts them at the playhead.
+        // Ctrl+Q starts them on the snap grid, Ctrl+F crosses them over, Ctrl+E cuts them at the playhead.
+        if !group.is_empty() && pressed(Modifiers::COMMAND, Key::Q) {
+            app.clip_command("playlist.quantizeClips", json!({"clips": group, "inSight": true}));
+        }
         if !group.is_empty() && pressed(Modifiers::COMMAND, Key::F) {
             app.clip_command("playlist.crossfade", crossing(&group));
         }
