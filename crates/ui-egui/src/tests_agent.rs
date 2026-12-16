@@ -1022,6 +1022,36 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
 }
 
 #[test]
+fn the_arrangements_menu_appends_another_arrangement() {
+    let dir = sandbox("append");
+    let mut rig = rig(bare());
+    let bar = rig.app().session.project.bar_ticks();
+    rig.run("playlist.addClip", json!({"start": 0, "len": 4 * bar}));
+    rig.run("arrangement.add", json!({"name": "Bridge"}));
+    for (track, start) in [(1, 0), (3, 2 * bar)] {
+        rig.run("playlist.addClip", json!({"track": track, "start": start}));
+    }
+    choose(&mut rig, &["playlist.arrangement", "playlist.arrangement.0"]);
+    let before = rig.app().session.project.clone();
+    choose(&mut rig, &["playlist.arrangement", "playlist.arrangement.append"]);
+    assert!(!rig.has("playlist.arrangement.append.0"));
+    rig.click("playlist.arrangement.append.1");
+    let appended = rig.app().session.project.clone();
+    assert_eq!(appended.arrangement, 0);
+    assert_eq!(appended.clips.iter().map(|c| (c.track, c.start)).collect::<Vec<_>>(), [(0, 0), (1, 4 * bar), (3, 6 * bar)]);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("song.loopproj");
+    rig.run("file.saveAs", json!({"path": path}));
+    rig.run("edit.undo", json!({}));
+    assert_eq!(rig.app().session.project, before);
+    rig.run("file.open", json!({"path": path}));
+    assert_eq!(rig.app().session.project, appended);
+    choose(&mut rig, &["playlist.arrangement", "playlist.arrangement.1"]);
+    assert_eq!(rig.app().session.project.clips, before.arrangements[1].clips);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
     let dir = sandbox("jobs");
     std::fs::create_dir_all(&dir).unwrap();

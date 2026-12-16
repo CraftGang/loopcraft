@@ -65,7 +65,7 @@ fn append(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam("'arrangement' must name another arrangement".into()));
     }
     let source = s.project.arrangements.get(i).ok_or_else(|| missing("arrangement", i))?;
-    let at = s.project.song_len();
+    let at = s.project.clips.iter().map(Clip::end).fold(s.project.song_len(), Tick::max);
     if source.clips.is_empty() && source.markers.is_empty() {
         return Ok(json!({"arrangement": s.project.arrangement, "start": at, "clips": 0}));
     }
@@ -217,6 +217,7 @@ mod tests {
         let mut s = Session::default();
         let bar = s.project.bars().at(0).len;
         run(&mut s, "playlist.addClip", json!({"start": 0, "len": 4 * bar}));
+        run(&mut s, "marker.add", json!({"tick": 2 * bar, "kind": "end"}));
         let last = s.project.tracks.len();
         run(&mut s, "arrangement.add", json!({}));
         run(&mut s, "playlist.insertTrack", json!({}));
@@ -242,6 +243,7 @@ mod tests {
         }
         assert_eq!(opened.clips[1].group, opened.clips[2].group);
         assert_eq!((opened.markers[0].tick, opened.markers[0].to), (6 * bar, 4 * bar));
+        assert_eq!(opened.song_len(), 7 * bar);
         assert!(opened.switch_arrangement(1));
         assert_eq!(opened.arrangement_at(1).unwrap(), source);
         run(&mut s, "edit.undo", json!({}));

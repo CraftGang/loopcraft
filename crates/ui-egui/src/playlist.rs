@@ -633,6 +633,19 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
             }
         }
         ui.separator();
+        if count > 1 {
+            const APPEND: &str = "playlist.arrangement.append";
+            let entry = widgets::sub_menu(ui, "Append from", |ui| {
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for (n, arrangement) in project.arrangements.iter().enumerate().filter(|(n, _)| *n != current) {
+                        if widgets::menu_item(app, ui, APPEND, &n.to_string(), &arrangement.name, true) {
+                            app.exec("arrangement.append", json!({"arrangement": n}));
+                        }
+                    }
+                });
+            });
+            widgets::submenu(app, ui, APPEND, "Append from", &entry);
+        }
         let moves = [("left", "Move up", current.checked_sub(1)), ("right", "Move down", Some(current + 1).filter(|to| *to < count))];
         for (item, label, command, params, enabled) in [
             ("add", "New arrangement", "arrangement.add", json!({}), true),

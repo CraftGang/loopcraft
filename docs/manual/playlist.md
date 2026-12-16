@@ -217,8 +217,8 @@ Use it to save processor load on a finished track.
 
 - The original clips stay in the project, muted and hidden behind the frozen clip. They are saved
   with the project, so **Unfreeze** brings them back after a save and reload too, not only by undo.
-- **Unfreeze** removes the frozen clip and its channel and unmutes the originals. The WAV stays on
-  disk.
+- **Unfreeze** removes the frozen clip and unmutes the originals in the current arrangement. It
+  removes the rendered audio channel when the last clip using it is gone. The WAV stays on disk.
 - Clips that were muted when you froze the track are left alone.
 - While a track is frozen, edits to its channels and effects are not heard on it until you unfreeze
   and freeze again.
@@ -277,6 +277,8 @@ the same in all of them. The playlist shows one, and song mode plays and exports
 
 Click **ARR** in the tool strip for the list: pick one to show it, or **New arrangement** (an empty
 one), **Clone** (a copy of the one shown), **Move up**, **Move down**, **Delete** and **Rename…**.
+Choose **Append from** and pick another arrangement to copy its clips and markers to the end of
+the one shown. The clips keep their track positions and pattern references. The source stays available.
 Each is one step to undo. A pattern, channel or automation clip you delete goes from every
 arrangement; a project keeps one arrangement at least, and one from before there were several
 opens as one.
