@@ -316,6 +316,7 @@ fn search(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn preview(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
+    s.with_renderer(|r| r.preview(None));
     if kind_of(Path::new(path)) == "midi" {
         let (audio, info) = crate::midiio::preview(path)?;
         s.with_renderer(|r| r.preview(Some(std::sync::Arc::new(audio))));

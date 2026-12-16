@@ -1364,5 +1364,39 @@ fn a_previewed_file_plays_its_notes_at_its_timing_and_changes_nothing() {
     let mut block = frames(0.25);
     s.with_renderer(|r| r.render(&mut block));
     assert!(peak(&block) < 1e-6, "the old notes stopped");
+    std::fs::write(dir.join("bad.mid"), b"broken").unwrap();
+    assert!(s.execute("browser.preview", &json!({"path": dir.join("bad.mid")})).is_err());
+    assert!(s.with_renderer(|r| r.preview_pos()).is_none(), "a failed replacement leaves the preview stopped");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn preview_keeps_sub_project_tick_notes_and_tempo_changes() {
+    let dir = folder("preview-ppq");
+    let mut smf = Smf {
+        ppq: 960,
+        tempos: vec![Tempo { tick: 2, bpm: 60.0 }],
+        tracks: vec![Track { notes: vec![note(0, 120, 69, 100, 0)], ..Track::default() }],
+        ..Smf::default()
+    };
+    let (first, _) = preview(&saved(&dir, "first.mid", &smf)).unwrap();
+    smf.tracks[0].notes.push(note(4, 120, 81, 100, 0));
+    let (both, _) = preview(&saved(&dir, "both.mid", &smf)).unwrap();
+    // Two ticks at 120 BPM and two at 60. The second tone starts with a zero sample.
+    let onset = (3.0 / 960.0 * f64::from(PREVIEW_RATE)) as usize;
+    assert_eq!(&first.channels[0][..=onset], &both.channels[0][..=onset]);
+    assert_ne!(first.channels[0][onset + 1], both.channels[0][onset + 1]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn preview_reports_limits_that_affect_the_audition() {
+    let dir = folder("preview-limits");
+    let mut notes = vec![note(0, 384, 69, 100, 0)];
+    notes.extend((0..PREVIEW_NOTES as u32).map(|i| note(60_000 + i, 1, 81, 100, 0)));
+    let smf = Smf { ppq: 96, tracks: vec![Track { notes, ..Track::default() }], ..Smf::default() };
+    let result = run(&mut Session::default(), "browser.preview", json!({"path": saved(&dir, "limited.mid", &smf)}));
+    let summary = result["summary"].as_str().unwrap();
+    assert!(summary.contains("Partial preview (first 20000 notes, first 300 seconds, holds capped at 1 s)"), "{summary}");
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -936,9 +936,7 @@ fn preview(app: &mut LoopcraftApp, st: &mut State, path: &str) {
 fn file(app: &mut LoopcraftApp, st: &mut State, path: &str, kind: &str, act: Act) {
     match act {
         Act::Open | Act::Menu("Add as new channel" | "Import" | "Open") => {
-            if kind == "audio" || kind == "midi" {
-                app.exec("browser.stopPreview", json!({}));
-            }
+            app.exec("browser.stopPreview", json!({}));
             app.open_file(path, kind);
         }
         Act::Menu("Load into selected channel") => {
@@ -1359,6 +1357,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
             }
         }
     });
+    let selection = act.and_then(|(i, _)| nodes.get(i)).filter(|node| node.id != st.selected).or(selected.filter(|_| went_back));
+    if selection.is_some_and(|node| matches!(node.kind, Kind::File(..))) {
+        app.exec("browser.stopPreview", json!({}));
+        st.info = None;
+    }
     if let Some((i, act)) = act
         && let Some(node) = nodes.get(i)
     {

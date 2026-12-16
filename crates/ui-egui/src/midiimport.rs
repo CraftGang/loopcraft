@@ -333,6 +333,11 @@ mod tests {
 
         // In the browser, a click on the file says in the hint bar what it holds and plays it
         // through the preview tone, changing nothing; opening it stops that and offers the import.
+        std::fs::write(dir.join("keys.sf2"), b"RIFF").unwrap();
+        std::fs::write(dir.join("broken.wav"), b"broken").unwrap();
+        let mut held = Session::default();
+        held.execute("note.add", &json!({"channel": 0, "start": 0, "key": 69, "len": 384})).unwrap();
+        held.execute("file.exportMidi", &json!({"what": "pattern", "path": dir.join("held.mid")})).unwrap();
         let folder = dir.to_string_lossy().into_owned();
         let before = (rig.app().session.project.channels.len(), rig.app().session.project.patterns.len(), rig.app().session.can_undo());
         rig.run("browser.addFolder", json!({"path": folder}));
@@ -341,11 +346,19 @@ mod tests {
         let row =
             |rig: &Rig, tail: &str| rig.app().last_widgets.iter().find(|(id, _)| id.ends_with(tail)).unwrap_or_else(|| panic!("no row '…{tail}'")).0.clone();
         rig.click(&row(&rig, &format!("browser.dir.{folder}")));
+        rig.click(&row(&rig, "held.mid"));
+        assert!(rig.app().hint_shown.contains("Partial preview (holds capped at 1 s)"), "{}", rig.app().hint_shown);
         rig.click(&row(&rig, "tune.mid"));
         assert_eq!(rig.app().hint_shown, "tune.mid · 2 tracks · 4 notes · 0:02 · 130 BPM · 4/4");
         let session = &rig.app().session;
         assert!(session.with_renderer(|r| r.preview_pos()).is_some(), "the file plays");
         assert_eq!((session.project.channels.len(), session.project.patterns.len(), session.can_undo()), before);
+        for other in ["keys.sf2", "not.mid", "broken.wav"] {
+            rig.click(&row(&rig, other));
+            assert!(rig.app().session.with_renderer(|r| r.preview_pos()).is_none(), "selecting {other} stops the tune");
+            rig.click(&row(&rig, "tune.mid"));
+            assert!(rig.app().session.with_renderer(|r| r.preview_pos()).is_some());
+        }
         rig.h.key_press(egui::Key::Enter);
         rig.frames(3);
         assert!(rig.app().session.view.midi_import.is_some() && rig.app().session.with_renderer(|r| r.preview_pos()).is_none());
