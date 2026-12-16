@@ -11,7 +11,7 @@
 //! inside it to slide what it plays under it. Two that are crossed over show an X where they overlap.
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use loopcraft_engine::{Held, prefs};
+use loopcraft_engine::{Held, PLAYLIST_GRID, prefs};
 use loopcraft_project::{CLIP_GAIN_DB, Channel, ClipSource, FadeCurve, Project, Section, TRACK_H, TRACK_HEIGHTS, Track, TrackGroup};
 use serde_json::{Value, json};
 
@@ -202,56 +202,52 @@ impl LoopcraftApp {
     }
 }
 
+/// The second key of a grid command, while the command keeps its own shortcut: cleared or bound to
+/// another key, the command has only the key it is given.
+const ALIASES: [(&str, Key); 2] = [("playlist.cursorPlace", Key::Insert), ("playlist.cursorDelete", Key::Backspace)];
+
+/// Whether the command `id` has the shortcut it comes with.
+fn keeps_own(id: &str) -> bool {
+    loopcraft_engine::COMMANDS.iter().find(|c| c.id == id).is_some_and(|c| !c.shortcut.is_empty() && loopcraft_engine::prefs::shortcut_of(id) == c.shortcut)
+}
+
+pub(super) fn bindings() -> Vec<(egui::KeyboardShortcut, &'static str)> {
+    let mut bound = focus::bindings(PLAYLIST_GRID);
+    bound.extend(ALIASES.iter().filter(|(id, _)| keeps_own(id)).map(|(id, key)| (egui::KeyboardShortcut::new(Modifiers::NONE, *key), *id)));
+    bound
+}
+
 /// The keyboard on the grid ([`focus::Focus::canvas`]): a cursor a grid step (`step`) wide on one
-/// track. The arrows move it (Left and Right with Ctrl a `bar`). With Shift they select the clips
-/// between where it stood and where it goes; with Alt they take the selection, or the clips under
-/// the cursor, along. Enter and Insert place what the picker has chosen there (on a clip, they
-/// select it), Delete and Backspace take away the selection or what is under the cursor, + and −
-/// make those clips a grid step longer or shorter.
-fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32, u32)) {
+/// track. The plain arrows move it (Left and Right with Ctrl a `bar`); with Shift they select the
+/// clips between where it stood and where it goes. The rest are the grid's commands
+/// (`playlist.cursor…`, [`PLAYLIST_GRID`]), by the shortcuts the user has given them: as they come,
+/// Enter places what the picker has chosen (on a clip, selects it), Delete takes away the selection
+/// or what is under the cursor, Alt and the arrows move those clips and the cursor along, + and −
+/// move their end and Alt with + and − their start. While placing and deleting keep their own keys,
+/// Insert and Backspace are Enter and Delete too. Ctrl adds a bar to horizontal moves and trims ([`focus::resolve`]).
+fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], distances: impl Fn(u32) -> (u32, u32)) {
+    let bound = bindings();
     for &(modifiers, key) in keys {
         // (As the key before left them.)
-        let project = app.session.project.clone();
+        let project = &app.session.project;
         let hidden = |t: usize| project.group_of(t).is_some_and(|g| g.folded);
         // A cursor left on a track since folded away works from the nearest one in sight (below,
         // else above); with none in sight the keys do nothing to the grid, as nothing is shown.
         let (tick, at) = app.playlist.cursor;
         let Some(track) = (at..project.tracks.len()).chain((0..at.min(project.tracks.len())).rev()).find(|t| !hidden(*t)) else { continue };
         app.playlist.cursor.1 = track;
-        let clips = || project.clips.iter().enumerate().filter(|(_, clip)| !clip.frozen_original() && !hidden(clip.track));
-        let under: Vec<usize> = clips().filter(|(_, clip)| clip.track == track && (clip.start..clip.end()).contains(&tick)).map(|(i, _)| i).collect();
-        let under = loopcraft_engine::workspace::grouped(&project, under, true);
-        let group = if app.playlist.selected.is_empty() { under.clone() } else { app.playlist.selected.clone() };
+        let (step, bar) = distances(tick);
+        if let Some((id, by_bar)) = focus::resolve(&bound, modifiers, key) {
+            grid_command(app, id, if by_bar { bar } else { step });
+            continue;
+        }
         let across = i64::from(if modifiers.command { bar } else { step });
         let (dtick, dtrack) = match key {
             Key::ArrowLeft => (-across, 0),
             Key::ArrowRight => (across, 0),
             Key::ArrowUp => (0, -1),
             Key::ArrowDown => (0, 1),
-            Key::Enter | Key::Insert => {
-                app.playlist.selected = under;
-                if app.playlist.selected.is_empty() {
-                    app.place_clip(track, tick, None);
-                }
-                continue;
-            }
-            Key::Delete | Key::Backspace => {
-                app.playlist.selected.clear();
-                if !group.is_empty() {
-                    app.exec("playlist.removeClips", json!({"clips": group, "inSight": true}));
-                }
-                continue;
-            }
-            _ => {
-                // One press is one step to undo, however many clips it is for.
-                app.gesture += 1;
-                let (longer, drag) = (if key == Key::Minus { -i64::from(step) } else { i64::from(step) }, app.drag_key("clipLength"));
-                for (clip, len) in group.iter().filter_map(|i| Some((*i, project.clips.get(*i)?.len))) {
-                    let len = (i64::from(len) + longer).max(i64::from(step.min(len)));
-                    app.clip_command("playlist.setClip", json!({"clip": clip, "len": len, "drag": drag}));
-                }
-                continue;
-            }
+            _ => continue,
         };
         let last_track = project.tracks.len().saturating_sub(1) as i64;
         // Up and down step over the tracks of a folded group, which are out of sight.
@@ -261,22 +257,47 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32
         }
         let next = if (0..=last_track).contains(&next) { next } else { track as i64 };
         let to = ((i64::from(tick) + dtick).clamp(0, i64::from(loopcraft_project::MAX_TICK)) as u32, next as usize);
-        if modifiers.alt {
-            let by = json!({"clips": group, "dstart": i64::from(to.0) - i64::from(tick), "dtrack": to.1 as i64 - track as i64, "inSight": true});
-            // (Clips that cannot go there stay, and the cursor with them.)
-            if !group.is_empty() && app.clip_command("playlist.moveClips", by).is_none() {
-                continue;
-            }
-            app.playlist.selected = group;
-        } else if modifiers.shift {
+        if modifiers.shift {
+            let clips = || project.clips.iter().enumerate().filter(|(_, clip)| !clip.frozen_original() && !hidden(clip.track));
             let from = *app.playlist.anchor.get_or_insert((tick, track));
             let (first, last, tracks) = (from.0.min(to.0), from.0.max(to.0).saturating_add(step), from.1.min(to.1)..=from.1.max(to.1));
             let inside = clips().filter(|(_, clip)| tracks.contains(&clip.track) && clip.start < last && clip.end() > first).map(|(i, _)| i).collect();
-            app.playlist.selected = loopcraft_engine::workspace::grouped(&project, inside, true);
+            app.playlist.selected = loopcraft_engine::workspace::grouped(project, inside, true);
         } else if app.playlist.anchor.take().is_some() {
             app.playlist.selected.clear();
         }
         app.playlist.cursor = to;
+    }
+}
+
+/// Runs the grid command `id` at the cursor, a grid step being `step`: on the selection, if there
+/// is one, else on what is under the cursor. What it selects (or moves) is the selection after it,
+/// and the cursor goes where it says.
+fn grid_command(app: &mut LoopcraftApp, id: &str, step: u32) {
+    let (tick, track) = app.playlist.cursor;
+    let mut params = json!({"tick": tick, "track": track, "step": step, "inSight": true});
+    match id {
+        "playlist.cursorPlace" => {
+            // On a clip it is selected; else the picker's choice is placed, and nothing is selected.
+            app.playlist.selected.clear();
+            if let Some(automation) = app.playlist.source {
+                params["automation"] = json!(automation);
+            }
+        }
+        _ if !app.playlist.selected.is_empty() => params["clips"] = json!(app.playlist.selected),
+        _ => {}
+    }
+    if id == "playlist.cursorDelete" {
+        app.playlist.selected.clear();
+        app.exec(id, params);
+        return;
+    }
+    // (Clips that cannot go where they are asked to stay, and the cursor with them.)
+    let cursor = app.clip_command(id, params).map(|done| done["cursor"].clone());
+    if let Some([tick, track]) = cursor.as_ref().and_then(Value::as_array).map(Vec::as_slice)
+        && let (Some(tick), Some(track)) = (tick.as_u64(), track.as_u64())
+    {
+        app.playlist.cursor = (u32::try_from(tick).unwrap_or(loopcraft_project::MAX_TICK), track as usize);
     }
 }
 
@@ -652,17 +673,34 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     // The tools in the title bar (the one in hand is view state: `inspect` shows it), then the follow toggle.
     let strip = app.dock.bar;
-    let rect = full;
     let key_at = |slot: f32| Rect::from_center_size(pos2(strip.left() + 11.0 + 22.0 * slot, strip.center().y), vec2(21.0, 21.0));
+    // Keep the docked tabs and window keys clear. Continue the strip below them when it fills.
+    let mut right = strip.right() - app.dock.title_min - 4.0;
+    let mut title_end = strip.left();
+    let mut body_top = full.top();
+    let mut offset = egui::Vec2::ZERO;
+    let mut place = |key: Rect| {
+        if key.right() + offset.x > right {
+            offset = pos2(strip.left(), body_top + 2.0) - key.min;
+            body_top += key.height() + 4.0;
+            right = full.right() - 4.0;
+        }
+        let key = key.translate(offset);
+        if offset == egui::Vec2::ZERO {
+            title_end = key.right() + 4.0;
+        }
+        key
+    };
     for (slot, (tool, name, hint)) in TOOLS.into_iter().enumerate() {
         let active = app.session.view.arrange.tool == tool;
-        if widgets::strip_button(app, ui, &p, &format!("playlist.tool.{name}"), key_at(slot as f32), Some(widgets::tool_icon(tool)), active, hint).clicked() {
+        let key = place(key_at(slot as f32));
+        if widgets::strip_button(app, ui, &p, &format!("playlist.tool.{name}"), key, Some(widgets::tool_icon(tool)), active, hint).clicked() {
             app.session.view.arrange.tool = tool;
         }
     }
     let follow = app.session.record.auto_scroll;
     let hint = "Follow the playhead: scroll along while the song plays";
-    if widgets::strip_button(app, ui, &p, "playlist.follow", key_at(TOOLS.len() as f32 + 0.4), Some(Icon::Follow), follow, hint).clicked() {
+    if widgets::strip_button(app, ui, &p, "playlist.follow", place(key_at(TOOLS.len() as f32 + 0.4)), Some(Icon::Follow), follow, hint).clicked() {
         app.exec("options.autoScroll", json!({}));
     }
     // The zooms, then the switch of the tempo and signature lane: keys with a caption.
@@ -681,19 +719,21 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let keys = captioned.len() as f32;
     for (n, (id, caption, label, command, on)) in captioned.into_iter().enumerate() {
         let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * n as f32, 0.0), vec2(31.0, 21.0));
+        let key = place(key);
         let resp = widgets::strip_button(app, ui, &p, id, key, None, on, &widgets::shortcut_hint(label, command));
         p.text(key.center(), Align2::CENTER_CENTER, caption, font(10.5), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
         if resp.clicked() {
             app.exec(command, json!({"clips": app.playlist.selected, "inSight": true}));
         }
-        app.dock.tools_end(key.right() + 4.0, strip.right());
     }
-    let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * keys + 6.0, 0.0), vec2(44.0, 21.0));
-    // (Where the bar has room for it: the window keys come first.)
-    if key.right() <= strip.right() {
-        arrangements(app, ui, &p, key, &project);
-        app.dock.tools_end(key.right() + 4.0, strip.right());
-    }
+    let arrangement = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * keys + 6.0, 0.0), vec2(44.0, 21.0));
+    let key = Rect::from_min_size(arrangement.right_top() + vec2(6.0, 0.0), vec2(84.0, 21.0));
+    arrangements(app, ui, &p, place(arrangement), &project);
+    let key = place(key);
+    app.dock.tools_end(title_end, strip.right());
+    let rect = full.with_min_y(body_top);
+    let local = app.session.view.arrange.snap;
+    crate::snap_picker(app, ui, "playlist.snap", key, local);
     let tool = app.session.view.arrange.tool;
     let (ctrl, shift, alt) = ui.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
 
@@ -838,7 +878,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         (0..project.tracks.len()).find(|i| h_of(*i) > 0.0 && tops.get(*i).is_some_and(|top| (*top..top + h_of(*i)).contains(&at)))
     };
     // Alt takes edits off the grid, whose bars and beats are those of the signature in force at the place.
-    let mode = app.session.view.snap;
+    // The playlist's own snap, or the toolbar's while it follows that.
+    let mode = app.session.view.arrange.snap.unwrap_or(app.session.view.snap);
     let cell = |s: &Section| if alt { 1 } else { crate::snap_cell(mode, s.beat, s.beat, s.len) };
     let section = |tick: f32| bars.at(tick.max(0.0) as u32);
     // The least a clip is dragged to: a cell of the project's own signature.
@@ -1329,13 +1370,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     // The keyboard's cursor, while the grid has the keyboard: kept in sight, ringed in the focus
     // colour, and told to a screen reader as where it stands ("track 2, bar 2 beat 3").
-    let keys = app.focus.canvas(ui, &resp);
-    let cell = match app.snap_grid(project.beat_ticks(), bar) {
-        1 => project.beat_ticks(),
-        cell => cell,
+    let keys = app.focus.canvas(ui, &resp, PLAYLIST_GRID);
+    let distances = |tick| {
+        let section = bars.at(tick);
+        let cell = crate::snap_cell(mode, section.beat, section.beat, section.len);
+        (if cell == 1 { section.beat } else { cell }, section.len)
     };
     if !keys.is_empty() {
-        keyboard(app, &keys, (cell, bar));
+        keyboard(app, &keys, distances);
+        let (cell, _) = distances(app.playlist.cursor.0);
         let ((tick, track), view) = (app.playlist.cursor, &mut app.playlist);
         let (tick, top) = (tick as f32, tops.get(track).copied().unwrap_or(0.0));
         view.scroll = view.scroll.min(tick).max(tick + cell as f32 - grid.width() / ppt).max(0.0);
@@ -1344,9 +1387,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     if resp.has_focus() {
         let (tick, track) = app.playlist.cursor;
+        let (cell, _) = distances(tick);
         let at = Rect::from_min_max(pos2(x_of(tick as f32), y_of(track)), pos2(x_of(tick.saturating_add(cell) as f32), y_of(track) + h_of(track)));
         g.rect_stroke(at, 2.0, Stroke::new(2.0, t::FOCUS()), StrokeKind::Inside);
-        widgets::access(app, ui, resp.id, |node| node.set_value(format!("track {}, {}", track + 1, focus::beat_place(tick, project.beat_ticks(), bar))));
+        widgets::access(app, ui, resp.id, |node| {
+            let section = bars.at(tick);
+            let place = section.bar_of(tick).saturating_mul(section.len).saturating_add(section.offset(tick));
+            node.set_value(format!("track {}, {}", track + 1, focus::beat_place(place, section.beat, section.len)));
+        });
     }
     let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| shown(c) && clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
     // An automation clip is drawn in, not moved about: under the pencil the hint says how.
@@ -1803,6 +1851,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let group = app.playlist.selected.clone();
         let edits = [(Key::Delete, "remove", "delete"), (Key::Backspace, "remove", "delete"), (Key::X, "cut", "cut"), (Key::C, "copy", "copy")];
         for (key, clips, of_time) in edits {
+            if resp.has_focus() && matches!(key, Key::Delete | Key::Backspace) {
+                continue;
+            }
             if !pressed(if clips == "remove" { Modifiers::NONE } else { Modifiers::COMMAND }, key) {
                 continue;
             }
@@ -1984,6 +2035,74 @@ mod tests {
         app.exec("playlist.addClip", json!({"start": 1536}));
         h.step();
         assert!(h.state().session.project.clips.len() == 2 && h.state().playlist.selected.is_empty());
+    }
+
+    #[test]
+    fn the_playlist_snaps_to_its_own_grid_or_follows_the_toolbar() {
+        use loopcraft_engine::views::Snap;
+        let mut session = Session::default();
+        session.view.browser = false;
+        // The piano roll on a grid of its own leaves the playlist on the toolbar's bars.
+        (session.view.snap, session.view.piano.snap) = (Snap::Bar, Some(Snap::Step));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        h.run_steps(3);
+        type H<'a> = egui_kittest::Harness<'a, LoopcraftApp>;
+        let rect = |h: &H<'_>, id: &str| h.state().last_widgets.iter().rev().find(|w| w.0 == id).unwrap_or_else(|| panic!("no '{id}'")).1;
+        let press = |h: &mut H<'_>, at: Pos2| {
+            h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            }
+            h.run_steps(3);
+        };
+        let click = |h: &mut H<'_>, id: &str| press(h, rect(h, id).center());
+        // Draws a clip at `tick` on the first track: where it starts.
+        let draw_at = |h: &mut H<'_>, tick: f32| {
+            let (grid, view) = (rect(h, "playlist.grid"), &h.state().playlist);
+            let at = pos2(grid.left() + (tick - view.scroll) * view.px_per_tick + 1.0, grid.top() + 10.0);
+            press(h, at);
+            h.state().session.project.clips.last().map(|c| c.start)
+        };
+        assert_eq!(draw_at(&mut h, 411.0), Some(384));
+        // A grid of its own, then back on the toolbar's, which it follows as that changes.
+        click(&mut h, "playlist.snap");
+        click(&mut h, "playlist.snap.3");
+        assert_eq!(h.state().session.view.arrange.snap, Some(Snap::Beat));
+        assert_eq!(draw_at(&mut h, 1700.0), Some(1632));
+        click(&mut h, "playlist.snap");
+        click(&mut h, "playlist.snap.0");
+        h.state_mut().session.view.snap = Snap::Step;
+        h.run_steps(2);
+        assert_eq!((h.state().session.view.arrange.snap, draw_at(&mut h, 2340.0)), (None, Some(2328)));
+    }
+
+    #[test]
+    fn playlist_snap_remains_accessible_after_narrowing_the_tiled_window() {
+        use crate::rig::Rig;
+        use loopcraft_engine::views::Snap;
+        let mut rig = Rig::with(Session::default(), 0.1);
+        rig.click("playlist.snap");
+        rig.click("playlist.snap.2");
+        assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::Step));
+        rig.key("F7");
+        rig.click("panel.playlist.tab");
+        rig.h.set_size(vec2(1258.0, 768.0));
+        rig.frames(3);
+        let playlist = rig.rect("panel.playlist.tab");
+        let piano = rig.rect("panel.pianoRoll.tab");
+        assert!(playlist.right() <= piano.left() && piano.right() <= rig.rect("panel.playlist.float").left());
+        assert!(rig.rect("playlist.snap").top() >= playlist.bottom());
+        rig.click("playlist.snap");
+        rig.click("playlist.snap.3");
+        assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::Beat));
+        rig.click("panel.pianoRoll.tab");
+        assert!(rig.has("piano.snap"));
+        rig.click("panel.playlist.tab");
+        rig.h.set_size(vec2(1024.0, 768.0));
+        rig.frames(3);
+        rig.click("playlist.snap");
+        rig.click("playlist.snap.0");
+        assert_eq!(rig.app().session.view.arrange.snap, None);
     }
 
     /// An audio clip's own handles and drags, its keys, and the dialog its menu opens.

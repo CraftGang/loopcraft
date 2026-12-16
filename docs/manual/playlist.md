@@ -14,7 +14,8 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>) and **SEL** (zoom to the selected clips or time,
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>), **BPM**, which shows the
   [tempo and signature lane](#tempo-and-time-signature) under the ruler, and **ARR**, the
-  [arrangements](#arrangements). The title says which arrangement the playlist shows.
+  [arrangements](#arrangements), then the snap box: **Main** (the default) follows the toolbar's
+  snap, or pick a grid of the playlist's own for clips, which leaves the piano roll's as it is. In a narrow window the snap box moves below the title bar. The title says which arrangement the playlist shows.
 - **The list at the left**: the project's patterns, and under them its automation clips. Click one
   to select it (<kbd>Space</kbd> from the keyboard); the draw and paint tools then place it.
   Double-click a pattern, here or as a clip in the playlist, to open it for editing
@@ -340,11 +341,25 @@ Right-click the selected stretch of the ruler.
 ## From the keyboard
 
 With the keyboard on the grid, a cursor a snap step wide stands on one track. The arrows move it
-(<kbd>Ctrl</kbd>+<kbd>←</kbd> <kbd>→</kbd>: a bar), <kbd>Enter</kbd> or <kbd>Insert</kbd> places
-the selected pattern (or the automation clip picked in the list) there, <kbd>Delete</kbd> removes
-the clip under it, <kbd>Shift</kbd>+arrows select, <kbd>Alt</kbd>+arrows move the selection and
-<kbd>+</kbd> and <kbd>−</kbd> make it longer or shorter. The full table is under
-[Keyboard and screen readers](interface.md#keyboard-and-screen-readers).
+(<kbd>Ctrl</kbd>+<kbd>←</kbd> <kbd>→</kbd>: a bar) and <kbd>Shift</kbd>+arrows select. What is
+done there works on the selection, else on the clip under the cursor:
+
+1. <kbd>Enter</kbd> (or <kbd>Insert</kbd>) places the selected pattern (or the automation clip
+   picked in the list) at the cursor; on a clip, it selects it instead.
+2. <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> move it a snap step, <kbd>Alt</kbd>+<kbd>↑</kbd>
+   <kbd>↓</kbd> a track, and the cursor goes along.
+3. <kbd>+</kbd> and <kbd>−</kbd> move its end a snap step later or earlier; <kbd>Alt</kbd>+<kbd>+</kbd>
+   and <kbd>Alt</kbd>+<kbd>−</kbd> its start, as a drag of its left edge does: what it plays stays
+   where it is. Trimming the clip under the cursor keeps the cursor on it, so the next press
+   trims the same clip. A start goes no earlier than the start of the song.
+4. <kbd>Delete</kbd> (or <kbd>Backspace</kbd>) removes it.
+
+With <kbd>Ctrl</kbd> held as well, a horizontal move or a trim goes one bar in the time signature at the cursor. Each press is one step to undo.
+These are commands (`playlist.cursorPlace`, `playlist.cursorEarlier`, `playlist.cursorStartLater`
+and the rest, in the [generated table](_generated/shortcuts.md)), so **Options ▸ Keyboard
+shortcuts** can give them other keys. Their keys work on the grid only, so they may be keys that do
+something else elsewhere (<kbd>Alt</kbd>+<kbd>←</kbd> jumps to a marker off the grid). The full
+table is under [Keyboard and screen readers](interface.md#keyboard-and-screen-readers).
 
 ## Known limits
 
@@ -357,8 +372,9 @@ the clip under it, <kbd>Shift</kbd>+arrows select, <kbd>Alt</kbd>+arrows move th
   the two parts: the part that keeps the clip's end keeps the whole fade and stops where the fade
   had got to, and the other part fades over what was left of it, to or from silence. So the level
   dips at the cut instead of running on; drag the fade handles of the two parts to taste.
-- From the keyboard a clip is placed, moved, lengthened and removed; fades, gain, stretch and the
-  points of an automation clip are the pointer's (or the clip menu's and the automation editor's).
+- From the keyboard a clip is placed, selected, moved, trimmed at either end and removed; fades,
+  gain, stretch and the points of an automation clip are the pointer's (or the clip menu's and the
+  automation editor's).
 - A frozen clip stops at the end of the track's last clip unless the command is given a `tail`
   (`playlist.freezeTrack`); the track menu freezes without one.
 - Moving or deleting a frozen clip does not move or delete the hidden clips behind it.

@@ -14,6 +14,7 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 |---|---|
 | Six tool buttons | Draw, paint, delete, mute, select, slice |
 | **Slide**, **Porta** | The notes the draw and paint tools lay down are slide notes, or portamento notes (see [Portamento notes](#portamento-notes)). One at a time; with both off they lay down plain notes |
+| Snap box | The grid notes are drawn and moved on in the piano roll: **Main** (the default) follows the toolbar's snap and shows it, or pick a grid of its own (Line, Step, Beat, Bar or none) that leaves the toolbar and the playlist as they are |
 | Channel box | The channel being edited. Pick another without leaving the piano roll |
 | Root and scale boxes | The scale tinted on the keys and rows. Click for the next, right-click for the one before |
 | **Snap** | Notes drawn and moved land on the tinted scale |
@@ -31,7 +32,7 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 | Delete | Click or drag over notes to remove them |
 | Mute | Click a note to silence it or bring it back |
 | Select | Drag a box around notes; click one to pick it |
-| Slice | Click a note to cut it in two |
+| Slice | Click a note to cut it in two. Drag up or down across a chord to cut the notes in the visible pitch rows you cross. The cuts land at the same tick and undo together |
 
 With Draw, Paint or Select, the pointer over a note's right edge turns into a left-right arrow: drag
 it to change the note's length. The new length shows see-through, ending on the grid line nearest

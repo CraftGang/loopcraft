@@ -11,7 +11,7 @@ use crate::theme as t;
 use crate::widgets;
 use crate::{FileDialog, LoopcraftApp};
 
-const SIZE: egui::Vec2 = vec2(500.0, 436.0 + 2.0 * ROW);
+const SIZE: egui::Vec2 = vec2(500.0, 436.0 + 3.0 * ROW);
 const PAD: f32 = 12.0;
 const ROW: f32 = 30.0;
 const LABEL_W: f32 = 112.0;
@@ -258,6 +258,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
         &mut o.include_master,
         "Write the full mix alongside the mixer tracks",
     );
+    rows.toggle(app, u, "insertFx", "Insert effects", &mut o.insert_fx, "Off bypasses effects on every mixer track except the master for this export");
     rows.toggle(
         app,
         when(audio && (o.split != Split::Tracks || o.include_master)),
@@ -369,6 +370,24 @@ mod tests {
             assert!(exported(&mut app, &single) && asked.borrow().last() == Some(&dialog) && dir.join(name).is_file(), "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn insert_effects_can_be_toggled_independently_for_audio() {
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.h.state_mut().invoke("file.export");
+        rig.frames(2);
+        let effects = |rig: &crate::rig::Rig| rig.app().session.view.export.map(|o| (o.insert_fx, o.master_fx));
+        assert_eq!(effects(&rig), Some((true, true)));
+        rig.click("export.insertFx");
+        assert_eq!(effects(&rig), Some((false, true)));
+        rig.click("export.format.midi");
+        rig.click("export.insertFx");
+        assert_eq!(effects(&rig), Some((false, true)));
+        rig.click("export.format.wav");
+        rig.click("export.masterFx");
+        rig.click("export.insertFx");
+        assert_eq!(effects(&rig), Some((true, false)));
     }
 
     #[test]
