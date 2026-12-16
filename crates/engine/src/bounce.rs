@@ -335,7 +335,11 @@ fn freeze(s: &mut Session, p: &Value) -> Result<Value> {
 fn unfreeze(s: &mut Session, p: &Value) -> Result<Value> {
     let track = crate::arrange::track_at(s, p)?;
     let instance = |clip: &Clip| (clip.audio.frozen, clip.audio.freeze_instance);
-    let instances: BTreeSet<_> = s.project.clips.iter().filter(|c| c.track == track && c.audio.frozen != 0).map(instance).collect();
+    let on_lane = s.project.clips.iter().filter(|c| c.track == track && c.audio.frozen != 0);
+    let mut instances: BTreeSet<_> = on_lane.clone().filter(|c| !c.frozen_original()).map(instance).collect();
+    if instances.is_empty() {
+        instances.extend(on_lane.map(instance));
+    }
     if instances.is_empty() {
         return Err(Error::BadParam(format!("track {} is not frozen", track + 1)));
     }
@@ -525,22 +529,30 @@ mod tests {
         let audio = played(&s);
         assert!(audio.iter().any(|sample| sample.abs() > 1e-5));
         s.execute("arrangement.clone", &json!({})).unwrap();
-        s.execute("playlist.moveTrack", &json!({"track": 0, "to": 1})).unwrap();
         let source = s.project.clips.clone();
         s.execute("arrangement.select", &json!({"arrangement": 0})).unwrap();
         s.execute("arrangement.append", &json!({"arrangement": 1})).unwrap();
-        // Drag only the appended render. Its hidden original stays on lane 1.
+        // Both hidden originals stay on lane 0 when only the appended render moves.
         s.execute("playlist.moveClips", &json!({"clips": [3], "dtrack": 1})).unwrap();
-        assert_eq!((s.project.clips[2].track, s.project.clips[3].track), (1, 2));
+        assert_eq!((s.project.clips[2].track, s.project.clips[3].track), (0, 1));
         s.execute("file.save", &json!({})).unwrap();
         let path = s.path.clone().unwrap();
         s.execute("file.open", &json!({"path": path})).unwrap();
         let moved = s.project.clone();
-        assert_eq!(s.execute("playlist.unfreezeTrack", &json!({"track": 2})).unwrap()["restored"], 1);
+        s.execute("playlist.track", &json!({"track": 0, "muted": true})).unwrap();
+        let only_moved_render = s.project.clone();
+        assert_eq!(s.execute("playlist.unfreezeTrack", &json!({"track": 0})).unwrap()["restored"], 1);
+        assert_eq!(&s.project.clips[1..], &moved.clips[2..]);
+        assert!(played(&s).iter().any(|x| x.abs() > 1e-5), "the moved render still plays");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project, only_moved_render);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project, moved);
+        assert_eq!(s.execute("playlist.unfreezeTrack", &json!({"track": 1})).unwrap()["restored"], 1);
         assert_eq!(&s.project.clips[..2], &frozen);
         assert_eq!(s.project.clips.len(), 3);
         let thawed = &s.project.clips[2];
-        assert!(thawed.track == 1 && !thawed.muted && thawed.audio.frozen == 0 && thawed.audio.freeze_instance == 0);
+        assert!(thawed.track == 0 && !thawed.muted && thawed.audio.frozen == 0 && thawed.audio.freeze_instance == 0);
         assert!(played(&s)[..4096] == audio[..4096], "the first lane still plays its frozen audio");
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.project, moved);
@@ -550,7 +562,8 @@ mod tests {
         assert_eq!(s.project.clips, source);
         assert!(played(&s) == audio, "the source still plays its frozen audio");
         s.execute("playlist.moveClips", &json!({"clips": [1], "dtrack": 1})).unwrap();
-        assert_eq!(s.execute("playlist.unfreezeTrack", &json!({"track": 2})).unwrap()["restored"], 1);
+        // A lane with only hidden originals can still unfreeze its moved render.
+        assert_eq!(s.execute("playlist.unfreezeTrack", &json!({"track": 0})).unwrap()["restored"], 1);
         assert!(played(&s).iter().any(|sample| sample.abs() > 1e-5), "the restored original is audible");
         assert!(!s.project.channels.iter().any(|channel| channel.id == frozen[0].audio.frozen));
         std::fs::remove_dir_all(dir).unwrap();

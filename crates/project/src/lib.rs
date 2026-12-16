@@ -194,7 +194,7 @@ pub struct Clip {
     /// Clips that share a group (0 is none) are selected, moved, muted and deleted as one.
     #[serde(default)]
     pub group: u32,
-    /// Audio clips only: how the clip plays its sample.
+    /// Playback properties stored with this placement.
     #[serde(flatten)]
     pub audio: AudioProps,
 }
@@ -233,8 +233,7 @@ pub const CLIP_STRETCH: (f32, f32) = (0.25, 4.0);
 pub const CLIP_TRANSPOSE: f32 = 24.0;
 pub const CLIP_FINE: f32 = 100.0;
 
-/// What an audio clip does to the sample it plays; a pattern or automation clip keeps the
-/// defaults, apart from the freeze tags.
+/// How a clip plays its sample, plus placement properties for automation trims and freeze instances.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioProps {
@@ -263,6 +262,9 @@ pub struct AudioProps {
     /// Zero identifies the original freeze, including in projects saved before append.
     #[serde(skip_serializing_if = "is_zero")]
     pub freeze_instance: u32,
+    /// Whether this automation placement has its own length. Absent in older files and on other clip types.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automation_trimmed: Option<bool>,
 }
 
 impl Default for AudioProps {
@@ -280,6 +282,7 @@ impl Default for AudioProps {
             fine: 0.0,
             frozen: 0,
             freeze_instance: 0,
+            automation_trimmed: None,
         }
     }
 }
@@ -887,6 +890,8 @@ pub struct Insert {
     pub pan: f32,
     /// Reverses the polarity of both sides after the level and pan, to line up recordings that cancel.
     pub invert: bool,
+    /// Stereo width, before the level and pan: 0 = mono, 1 = as it comes, 2 = twice the side signal.
+    pub width: f32,
     pub muted: bool,
     pub solo: bool,
     pub effects: Vec<EffectSlot>,
@@ -903,6 +908,7 @@ impl Default for Insert {
             volume: 1.0,
             pan: 0.0,
             invert: false,
+            width: 1.0,
             muted: false,
             solo: false,
             effects: Vec::new(),
@@ -1201,7 +1207,7 @@ mod tests {
         let reopened = serde_json::from_str::<Project>(&json).unwrap();
         assert!(reopened.mixer[2].invert && !reopened.mixer[1].invert);
         let old: Insert = serde_json::from_str(r#"{"name": "Kick", "volume": 0.5}"#).unwrap();
-        assert!(!old.invert);
+        assert!(!old.invert && old.width == 1.0);
     }
 
     #[test]

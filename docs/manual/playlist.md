@@ -55,6 +55,12 @@ With any tool:
 - <kbd>Alt</kbd> while dragging leaves the grid.
 - <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>C</kbd>, <kbd>V</kbd> cut, copy and paste the selected clips;
   <kbd>Ctrl</kbd>+<kbd>B</kbd> duplicates them to the right; <kbd>Delete</kbd> removes them.
+  <kbd>Shift</kbd>+drag anywhere on the ruler to set the repeat spacing for the selected clips.
+  For example, select a one-bar clip at bar 3, mark four bars elsewhere on the ruler, then press
+  <kbd>Ctrl</kbd>+<kbd>B</kbd> twice. The copies start at bars 7 and 11.
+  <kbd>Shift</kbd>+click the ruler to clear the time selection. Copies then use the full span
+  of the selected clips, from their earliest start to their latest end. Select the original clip
+  and duplicate it again to place a copy at bar 4.
 - <kbd>Ctrl</kbd>+<kbd>E</kbd> splits the selected clips at the playhead; <kbd>Ctrl</kbd>+<kbd>F</kbd>
   crossfades the selected audio clips (see [Crossfades](#crossfades)). Both work while the pointer is
   over the playlist and clips are selected.
@@ -280,6 +286,7 @@ Click **ARR** in the tool strip for the list: pick one to show it, or **New arra
 one), **Clone** (a copy of the one shown), **Move up**, **Move down**, **Delete** and **Rename…**.
 Choose **Append from** and pick another arrangement to copy its clips and markers to the end of
 the one shown. The clips keep their track positions and pattern references. The source stays available.
+If the source starts in a different time signature, it begins on the next available bar line in its own meter.
 Each is one step to undo. A pattern, channel or automation clip you delete goes from every
 arrangement; a project keeps one arrangement at least, and one from before there were several
 opens as one.

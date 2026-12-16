@@ -2551,6 +2551,13 @@ impl Renderer {
             let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
             unstaged += u32::from(fx.process_at(&ins.effects, l, r, key, impulses, hosts, sent, transports, self.sample_rate, tempo, song));
+            if ins.width != 1.0 {
+                let w = ins.width.clamp(0.0, 2.0);
+                for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+                    let (mid, side) = ((*a + *b) * 0.5, (*a - *b) * 0.5 * w);
+                    (*a, *b) = (mid + side, mid - side);
+                }
+            }
             let (pl, pr) = pan_gains(ins.pan);
             let audible = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
             let gain = if ins.invert { -audible } else { audible };

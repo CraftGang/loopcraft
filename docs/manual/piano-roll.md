@@ -32,7 +32,7 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 | Delete | Click or drag over notes to remove them |
 | Mute | Click a note to silence it or bring it back |
 | Select | Drag a box around notes; click one to pick it |
-| Slice | Click a note to cut it in two |
+| Slice | Click a note to cut it in two. Drag up or down across a chord to cut the notes in the visible pitch rows you cross. The cuts land at the same tick and undo together |
 
 With Draw, Paint or Select, the pointer over a note's right edge turns into a left-right arrow: drag
 it to change the note's length. The new length shows see-through, ending on the grid line nearest
@@ -63,6 +63,18 @@ Undo clears the selection.
 Drag along the ruler to select a stretch of time. The note tools and Select all then act on the
 notes inside it. **View ▸ Clear the time selection** removes it. A click on the ruler places the
 step-edit cursor (see [Recording](recording.md)); the flag on the ruler marks the pattern's end.
+
+With a stretch selected on the ruler, open **Tools** and choose a time edit.
+
+- **Insert space** opens a gap as long as the selection. Notes starting at or after its left edge
+  move later. A note held across that edge keeps its length.
+- **Slice and insert space** also cuts each note held across the left edge and moves its tail
+  past the gap. The gap stays selected.
+- **Delete space** removes the selected time. Notes inside it disappear, notes crossing an edge
+  lose the part inside, and later notes move earlier to close the gap.
+
+Each edit affects only the displayed channel and takes one undo step. For automation, use
+`pianoRoll.insertSpace` (with `slice: true` to cut held notes) or `pianoRoll.deleteSpace`.
 
 ## Stamps and scales
 

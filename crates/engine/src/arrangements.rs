@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use loopcraft_project::{Arrangement, Clip, MAX_ARRANGEMENTS, MAX_TICK, MarkerKind, Tick, Track};
+use loopcraft_project::{Arrangement, Clip, MAX_ARRANGEMENTS, MAX_TICK, Marker, MarkerKind, Tick, Track};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, fits_track, index, missing, text};
@@ -72,6 +72,11 @@ fn append(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"arrangement": s.project.arrangement, "start": at, "clips": 0}));
     }
     let too_long = || Error::BadParam("the arrangement would extend past the timeline".into());
+    let destination = *s.project.bars().at(at);
+    let source_meter = s.project.bars_for(&source.markers).base;
+    let change_meter = (source_meter.beats, source_meter.unit) != (destination.beats, destination.unit);
+    // A new meter starts on a bar line. Keep the clips and their signature change at the same join.
+    let at = if change_meter { destination.ceil(at) } else { at };
     let shift = |tick: Tick| tick.checked_add(at).filter(|&t| t <= MAX_TICK).ok_or_else(too_long);
     let mut tracks = s.project.tracks.len();
     let mut clips = source.clips.clone();
@@ -98,6 +103,9 @@ fn append(s: &mut Session, p: &Value) -> Result<Value> {
         if marker.kind == MarkerKind::Jump {
             marker.to = shift(marker.to)?;
         }
+    }
+    if change_meter && !markers.iter().any(|m| m.kind == MarkerKind::Signature && m.tick == at) {
+        markers.push(Marker::signature(at, source_meter.beats, source_meter.unit));
     }
     // An explicit end would otherwise stop playback just as the copy starts.
     let end = markers.iter().find(|m| m.kind == MarkerKind::End && m.tick > at).map(|m| m.tick).or_else(|| clips.iter().map(Clip::end).max()).unwrap_or(at);
@@ -263,6 +271,27 @@ mod tests {
         assert_eq!(opened.arrangement_at(1).unwrap(), source);
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn append_starts_the_source_in_its_own_meter() {
+        for short_by in [0, 24] {
+            let mut s = Session::default();
+            run(&mut s, "marker.signature", json!({"bar": 2, "numerator": 3, "denominator": 4}));
+            let join = s.project.bars().bar_tick(4);
+            run(&mut s, "playlist.addClip", json!({"start": 0, "len": join - short_by}));
+            run(&mut s, "arrangement.add", json!({}));
+            let third_bar = s.project.bars().bar_tick(2);
+            for start in [0, third_bar] {
+                run(&mut s, "playlist.addClip", json!({"start": start}));
+            }
+            run(&mut s, "arrangement.select", json!({"arrangement": 0}));
+            assert_eq!(run(&mut s, "arrangement.append", json!({"arrangement": 1}))["start"], join);
+            let bars = s.project.bars();
+            assert_eq!((bars.at(join - 1).beats, bars.at(join).beats), (3, 4));
+            assert_eq!(bars.locate(s.project.clips[1].start), (4, 0, 0));
+            assert_eq!(bars.locate(s.project.clips[2].start), (6, 0, 0));
+        }
     }
 
     #[test]
