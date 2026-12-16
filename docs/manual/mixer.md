@@ -19,7 +19,8 @@ From top to bottom of a strip:
 |---|---|
 | Number and name | Click to select the track and see its effects. Double-click to rename it. Right-click for the track menu |
 | Light | Mute. Right-click to solo. <kbd>Ctrl</kbd>+click to solo this track alone |
-| Knob | Pan |
+| Upper knob | Pan |
+| Lower knob | Stereo width. Drag from 0% (mono) to 200%. Hold <kbd>Shift</kbd> for fine adjustment. Hover to read the value or double-click to reset to 100% |
 | Readout | The highest peak since the last reset, in dB. It turns red once the track has gone over 0 dB. Click to reset |
 | Fader and meter | Level. Drag; hold <kbd>Alt</kbd> for fine steps; double-click for 0 dB. Right-click for **Create automation clip**, **Link to controller…** and **Reset this track** |
 | Small knob and light at the foot | Routing from the selected track: see below |
@@ -110,7 +111,7 @@ with taller meters. **+** beside it adds a track after the selected one.
 
 <kbd>←</kbd> and <kbd>→</kbd> go from a control to the same control of the strip beside it, and
 the mixer scrolls along; <kbd>↑</kbd> and <kbd>↓</kbd> go along a strip, except on the pan knob,
-the fader and the send knob, which they turn (<kbd>Tab</kbd> steps off those). See
+stereo width knob, fader and send knob, which they turn (<kbd>Tab</kbd> steps off those). See
 [Keyboard and screen readers](interface.md#keyboard-and-screen-readers).
 
 ## Known limits

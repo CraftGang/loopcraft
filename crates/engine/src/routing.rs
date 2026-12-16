@@ -867,6 +867,7 @@ mod tests {
         assert_eq!(render(&reopened), neutral);
         reopened.execute("mixer.set", &json!({"insert": 1, "width": 9.0})).unwrap();
         assert_eq!(reopened.project.mixer[1].width, 2.0, "held to twice the width");
+        assert!(side(&render(&reopened)) > side(&neutral), "widening increases the difference between the channels");
 
         let mut same = session("both.wav", pulse.clone());
         let centred = render(&same);
