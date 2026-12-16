@@ -359,6 +359,23 @@ fn a_right_button_drag_takes_the_clip_on_top_and_escape_leaves_the_release_no_cl
     frames(&mut rig, vec![vec![moved(b.center())]]);
     assert_eq!((clips(&rig), history(&rig)), (all.to_vec(), before), "{}", rig.app().status);
 
+    // A right-click on the overlap, then in the same frame a sweep across only the end of the clip
+    // on top: the click took that clip, so the one under it stays.
+    let y = over.center().y;
+    let (overlap, from, to) =
+        (pos2((over.left() + under.right()) / 2.0, y), pos2(under.right() + (over.right() - under.right()) / 4.0, y), pos2(over.right() + 10.0, y));
+    frames(&mut rig, vec![vec![moved(overlap), right(overlap, true), right(overlap, false), moved(from), right(from, true), moved(to), right(to, false)]]);
+    assert_eq!((clips(&rig), history(&rig)), (vec![(0, 0), (1, 768), (1, 1536), (1, 2304)], before + 1), "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig), all);
+
+    // The window losing focus ends a sweep (its release goes elsewhere): back in focus, a move
+    // across a clip takes nothing.
+    let focus = egui::Event::WindowFocused;
+    frames(&mut rig, vec![vec![moved(next), right(next, true)], vec![focus(false)], vec![focus(true)], vec![moved(b.center())]]);
+    assert_eq!((clips(&rig), history(&rig)), (all.to_vec(), before), "{}", rig.app().status);
+    frames(&mut rig, vec![vec![right(b.center(), false)]]);
+
     // A sweep let go and a click on a later clip's menu button in the same frame: the menu is that
     // clip's, at its place after the sweep (its Mute mutes it, not the clip after it).
     let button = rig.rect("playlist.clip3.menu").center();

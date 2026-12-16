@@ -1104,10 +1104,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let key = app.drag_key("erase");
         app.playlist.sweep.press(ui, press, key);
     }
-    let (mut swept_off, mut releases, mut took) = (false, Vec::new(), false);
-    for swept in app.playlist.sweep.take(ui) {
+    // A sweep's release is no click; another click of the same frame still is, and goes by the
+    // clips as they were when it was let go.
+    let (all_swept, click_at, right_at) = app.playlist.sweep.take(ui, &resp);
+    let (mut swept_off, mut took) = (false, false);
+    for swept in all_swept {
         swept_off |= swept.done;
-        releases.extend(swept.release);
         // Only where the grid shows a clip: not behind the track headers, nor under a window over
         // the playlist, nor under a later clip drawn over it. Each sweep goes by the clips as the
         // one before it in the frame left them.
@@ -1120,9 +1122,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.exec("playlist.removeClips", json!({"clips": gone, "drag": swept.key}));
         }
     }
-    // A sweep's release is no click; another click of the same frame still is.
-    let click_at = widgets::released_at(ui, &resp, PointerButton::Primary, &releases).filter(|_| resp.clicked());
-    let right_at = widgets::released_at(ui, &resp, PointerButton::Secondary, &releases).filter(|_| resp.secondary_clicked());
     let (clicked, right_clicked) = (click_at.is_some(), right_at.is_some());
     // The controls drawn on the clips (menu buttons, fade and gain handles) name them by their
     // places before a sweep in this frame, and keep those names for it: what they do goes by

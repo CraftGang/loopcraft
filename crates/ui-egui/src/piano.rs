@@ -1066,10 +1066,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // click is acted on: a click its release makes was the sweep, and does nothing more.
     // Where notes overlap, the one on top is the one crossed. Each sweep goes by the notes as the
     // one before it in the frame left them.
-    let (mut swept_off, mut releases, mut took) = (false, Vec::new(), false);
-    for swept in app.piano.sweep.take(ui) {
+    // A sweep's release is no click; another click of the same frame still is, and goes by the
+    // notes as they were when it was let go.
+    let (all_swept, click_at, right_at) = app.piano.sweep.take(ui, &resp);
+    let (mut swept_off, mut took) = (false, false);
+    for swept in all_swept {
         swept_off |= swept.done;
-        releases.extend(swept.release);
         let now = app.session.project.clone();
         let rects: Vec<Rect> =
             now.patterns.get(pattern).and_then(|pat| pat.notes.get(&ch.id)).into_iter().flatten().map(|n| note_rect(n).intersect(grid)).collect();
@@ -1080,10 +1082,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.exec("note.removeMany", json!({"channel": channel, "indexes": gone, "drag": swept.key}));
         }
     }
-    // A sweep's release is no click; another click of the same frame still is.
-    let clicked = resp.clicked() && widgets::released_at(ui, &resp, PointerButton::Primary, &releases).is_some();
-    let right_at = widgets::released_at(ui, &resp, PointerButton::Secondary, &releases).filter(|_| resp.secondary_clicked());
-    let right_clicked = right_at.is_some();
+    let (clicked, right_clicked) = (click_at.is_some(), right_at.is_some());
     // A click after a sweep in the same frame goes by the notes the sweep left, and the selection
     // it makes holds for them.
     let now = app.session.project.clone();
@@ -1852,6 +1851,27 @@ mod tests {
         frame(&mut h, vec![moved(end), right(end, false)]);
         h.run_steps(2);
         assert_eq!((notes(&h), h.state().session.history().0.len()), (all.to_vec(), before));
+
+        // A right-click on the overlap, then in the same frame a sweep across only the end of the
+        // note on top: the click took that note, so the one under it stays.
+        let (overlap, from, to) = (cell(&h, 150.0, 60), cell(&h, 240.0, 60), cell(&h, 330.0, 60));
+        frame(&mut h, vec![moved(overlap), right(overlap, true), right(overlap, false), moved(from), right(from, true), moved(to), right(to, false)]);
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(0, 192, 60), (300, 48, 62), (500, 48, 60), (700, 48, 60)]);
+        assert_eq!(h.state().session.history().0.len(), before + 1);
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), all);
+
+        // The window losing focus ends a sweep (its release goes elsewhere): back in focus, a move
+        // across a note takes nothing.
+        let focus = egui::Event::WindowFocused;
+        frame(&mut h, vec![moved(next), right(next, true)]);
+        frame(&mut h, vec![focus(false)]);
+        frame(&mut h, vec![focus(true)]);
+        frame(&mut h, vec![moved(last)]);
+        h.run_steps(2);
+        assert_eq!((notes(&h), h.state().session.history().0.len()), (all.to_vec(), before));
+        assert_eq!(h.state().piano.sweep.at(), None);
     }
 
     #[test]
