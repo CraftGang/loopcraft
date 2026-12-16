@@ -614,6 +614,10 @@ fn zoom_selection(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The `clips` parameter: the clips it names and the rest of their groups, each once, in ascending order.
 pub(crate) fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
+    Ok(crate::workspace::grouped(&s.project, named_clips(s, p)?, in_sight(p)))
+}
+
+fn named_clips(s: &Session, p: &Value) -> Result<Vec<usize>> {
     let list = p.get("clips").and_then(Value::as_array).filter(|l| !l.is_empty());
     let list = list.ok_or_else(|| Error::BadParam("'clips' (a list of clip indexes, at least one) is required".into()))?;
     let mut clips = list
@@ -625,7 +629,7 @@ pub(crate) fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
         .collect::<Result<Vec<_>>>()?;
     clips.sort_unstable();
     clips.dedup();
-    Ok(crate::workspace::grouped(&s.project, clips, in_sight(p)))
+    Ok(clips)
 }
 
 /// `inSight`: the command acts as the playlist shows the tracks. A member of a clip group on a
@@ -672,18 +676,13 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"dstart": dstart, "dtrack": dtrack}))
 }
 
-/// Starts each clip on the line of the playlist's snap nearest to it, each by itself, the lines
-/// counted from the bar the clip starts in. Answers how many moved.
+/// Snaps each named clip independently to the nearest Playlist grid line.
 fn quantize_clips(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = clip_list(s, p)?;
+    let list = named_clips(s, p)?;
     let bars = s.project.bars();
     let mode = s.view.arrange.snap.unwrap_or(s.view.snap);
     let line = |start: Tick| {
-        let at = bars.at(start);
-        let (bar, cell) = (at.floor(start), mode.cell(at.beat, at.beat, at.len));
-        let before = start - (start - bar) % cell;
-        // (A cell that does not divide the bar ends at the next bar line.)
-        let after = before.saturating_add(cell).min(bar.saturating_add(at.len));
+        let (before, after) = bars.grid_lines(start, |s| mode.cell(s.beat, s.beat, s.len));
         if start - before < after - start { before } else { after.min(MAX_TICK) }
     };
     let moved: Vec<(usize, Tick)> = list
@@ -1223,6 +1222,24 @@ mod tests {
         for bad in [json!({}), json!({"clips": []}), json!({"clips": [9]}), json!({"clips": ["a"]})] {
             assert!(s.execute("playlist.quantizeClips", &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn quantize_steps_continue_across_short_bars() {
+        let mut s = Session::default();
+        run(&mut s, "pattern.timeSignature", json!({"numerator": 3, "denominator": 32}));
+        s.view.snap = crate::views::Snap::Step;
+        for start in [48, 44] {
+            run(&mut s, "playlist.addClip", json!({"start": start}));
+        }
+        assert_eq!(run(&mut s, "playlist.quantizeClips", json!({"clips": [0, 1]}))["quantized"], 1);
+        assert_eq!((s.project.clips[0].start, s.project.clips[1].start), (48, 48));
+
+        // A new signature at tick 36 ends the preceding cell early and starts a new Step grid.
+        run(&mut s, "marker.signature", json!({"bar": 2, "numerator": 4, "denominator": 4}));
+        run(&mut s, "playlist.addClip", json!({"start": 33}));
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [0, 2]}));
+        assert_eq!((s.project.clips[0].start, s.project.clips[2].start), (60, 36));
     }
 
     /// A song with a clip across each edge of 192–576, one across both, one inside and one after:

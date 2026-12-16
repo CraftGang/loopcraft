@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
 use crate::widgets::{self, Icon};
-use crate::{LoopcraftApp, autocurve, focus, markerlane, overview, rack, snap, tempolane};
+use crate::{LoopcraftApp, autocurve, focus, markerlane, overview, rack, tempolane};
 
 /// The pattern picker's width, and the least it gives way to in a narrow playlist.
 const PICK_W: f32 = 160.0;
@@ -881,12 +881,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The playlist's own snap, or the toolbar's while it follows that.
     let mode = app.session.view.arrange.snap.unwrap_or(app.session.view.snap);
     let cell = |s: &Section| if alt { 1 } else { mode.cell(s.beat, s.beat, s.len) };
-    let section = |tick: f32| bars.at(tick.max(0.0) as u32);
     // The least a clip is dragged to: a cell of the project's own signature.
     let snap_to = cell(&bars.base);
     // The grid line at or before a song position, and the one nearest a pointer position.
-    let on_grid = |tick: f32| section(tick).tick + snap(tick - section(tick).tick as f32, cell(section(tick)));
-    let nearest = |x: f32| on_grid(tick_of(x) + cell(section(tick_of(x))) as f32 / 2.0);
+    let on_grid = |tick: f32| bars.grid_lines(tick as u32, cell).0;
+    let nearest = |x: f32| {
+        let tick = f64::from(tick_of(x));
+        let (before, after) = bars.grid_lines(tick as u32, cell);
+        if tick - f64::from(before) < f64::from(after) - tick { before } else { after }
+    };
 
     // Grid.
     let g = p.with_clip_rect(grid);
@@ -1734,7 +1737,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             action = Some(("playlist.sliceClip", json!({"clip": i, "tick": cut})));
         }
         if item(ui, "quantize", "Quantize start times", true) {
-            action = Some(("playlist.quantizeClips", json!({"clips": group, "inSight": true})));
+            action = Some(("playlist.quantizeClips", json!({"clips": group})));
         }
         if item(ui, "split", "Split selected at the playhead", true) {
             action = Some(("playlist.split", json!({"clips": group, "tick": playhead, "inSight": true})));
@@ -1870,9 +1873,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if !group.is_empty() && (pressed(Modifiers::COMMAND, Key::D) || pressed(Modifiers::COMMAND, Key::B)) {
             app.clip_command("playlist.duplicateClips", json!({"clips": group, "inSight": true}));
         }
-        // Ctrl+Q starts them on the snap grid, Ctrl+F crosses them over, Ctrl+E cuts them at the playhead.
-        if !group.is_empty() && pressed(Modifiers::COMMAND, Key::Q) {
-            app.clip_command("playlist.quantizeClips", json!({"clips": group, "inSight": true}));
+        // Shift+Q starts them on the snap grid, Ctrl+F crosses them over, Ctrl+E cuts them at the playhead.
+        if !group.is_empty() && pressed(Modifiers::SHIFT, Key::Q) {
+            app.clip_command("playlist.quantizeClips", json!({"clips": group}));
         }
         if !group.is_empty() && pressed(Modifiers::COMMAND, Key::F) {
             app.clip_command("playlist.crossfade", crossing(&group));
@@ -2041,6 +2044,26 @@ mod tests {
         app.exec("playlist.addClip", json!({"start": 1536}));
         h.step();
         assert!(h.state().session.project.clips.len() == 2 && h.state().playlist.selected.is_empty());
+    }
+
+    #[test]
+    fn shift_q_quantizes_only_selected_group_members() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.1);
+        for (track, start) in [(0, 22), (1, 50)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.group", json!({"clips": [0, 1]}));
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        rig.click("playlist.tool.select");
+        rig.click("playlist.clip0");
+        let starts = |rig: &crate::rig::Rig| rig.app().session.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+        rig.send("ui.key", json!({"key": "Q", "shift": true}));
+        assert_eq!(starts(&rig), [24, 48]);
+        rig.run("edit.undo", json!({}));
+        rig.click("playlist.clip0");
+        rig.send("ui.click", json!({"id": "playlist.clip1", "shift": true}));
+        rig.send("ui.key", json!({"key": "Q", "shift": true}));
+        assert_eq!(starts(&rig), [24, 50]);
     }
 
     #[test]
