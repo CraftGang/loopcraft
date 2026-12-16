@@ -284,7 +284,8 @@ pub trait SystemSettingsHost {
 /// Installed plugins' own editors, supplied by hosts that load plugins
 /// ([`loopcraft_engine::hosting`]). A copy is named by its handle ([`loopcraft_audio::hosted::Plugin::handle`]).
 pub trait PluginHost {
-    /// Does what the plugins left for the interface's thread. Called every frame.
+    /// Does what the plugins left for the interface's thread. Called every frame, and when woken
+    /// while the window is hidden and nothing is drawn.
     fn idle(&mut self);
     /// Shows the editor of the copy `handle`, its window titled `title`.
     fn open_editor(&mut self, handle: u64, title: &str) -> Result<(), String>;
@@ -1767,9 +1768,6 @@ impl LoopcraftApp {
             self.typing_keyboard(ctx);
         }
         self.midi_input();
-        if let Some(host) = self.plugin_host.as_mut() {
-            host.idle();
-        }
     }
 
     /// The computer keyboard as a two-octave piano for the selected channel: Z S X D C… from C5,
@@ -3051,6 +3049,11 @@ impl eframe::App for LoopcraftApp {
             return;
         }
         self.begin_frame(ctx);
+        // Here rather than in `ui`, which does not run while the window is hidden: a plugin's
+        // editor that covers it whole still needs its timers and events.
+        if let Some(host) = self.plugin_host.as_mut() {
+            host.idle();
+        }
         self.drain_control(ctx);
         self.collect_screenshots(ctx);
         if !self.synthetic.is_empty() {
@@ -3222,6 +3225,38 @@ mod tests {
         let mut notes: Vec<_> = project.patterns[0].notes.get(&project.channels[0].id).into_iter().flatten().map(|n| (n.start, n.key, n.len)).collect();
         notes.sort_unstable();
         notes
+    }
+
+    /// A plugin host that counts how often it is given the interface's thread.
+    struct Idles(std::rc::Rc<std::cell::Cell<usize>>);
+
+    impl PluginHost for Idles {
+        fn idle(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+
+        fn open_editor(&mut self, _handle: u64, _title: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn editor_open(&self, _handle: u64) -> bool {
+            false
+        }
+
+        fn stopped(&self, _handle: u64) -> Option<String> {
+            None
+        }
+    }
+
+    #[test]
+    fn plugins_keep_running_while_the_window_is_hidden() {
+        let idles = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut app = LoopcraftApp::new(Session::default()).with_plugin_host(Box::new(Idles(idles.clone())));
+        // What eframe runs for a window that is covered or minimised: `logic`, and no `ui`.
+        let _ = egui::Context::default().run_logic(&egui::RawInput::default(), |ctx| {
+            eframe::App::logic(&mut app, ctx, &mut eframe::Frame::_new_kittest());
+        });
+        assert!(idles.get() > 0);
     }
 
     #[test]
