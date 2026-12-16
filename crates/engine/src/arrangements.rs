@@ -2,6 +2,8 @@
 //! markers of its own over the patterns, channels and mixer they share. The playlist shows the
 //! current one, and song playback and export play it ([`loopcraft_project::Arrangement`]).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use loopcraft_project::{Arrangement, Clip, MAX_ARRANGEMENTS, MAX_TICK, MarkerKind, Tick, Track};
 use serde_json::{Value, json};
 
@@ -73,10 +75,18 @@ fn append(s: &mut Session, p: &Value) -> Result<Value> {
     let shift = |tick: Tick| tick.checked_add(at).filter(|&t| t <= MAX_TICK).ok_or_else(too_long);
     let mut tracks = s.project.tracks.len();
     let mut clips = source.clips.clone();
+    let used: BTreeSet<_> = s.project.clips.iter().filter(|c| c.audio.frozen != 0).map(|c| c.audio.freeze_instance).collect();
+    let mut available = (1..=u32::MAX).filter(|id| !used.contains(id));
+    let mut instances = BTreeMap::new();
     for clip in &mut clips {
         fits_track(&s.project, clip.track, &clip.source)?;
         clip.start = shift(clip.start)?;
         tracks = tracks.max(clip.track + 1);
+        if clip.audio.frozen != 0 {
+            // Keep each render with its originals, even when another copy uses the same channel.
+            let instance = instances.entry(clip.audio.freeze_instance).or_insert_with(|| available.next());
+            clip.audio.freeze_instance = instance.ok_or_else(|| Error::BadParam("no freeze instance available".into()))?;
+        }
     }
     let mut markers = source.markers.clone();
     for marker in &mut markers {
@@ -99,7 +109,7 @@ fn append(s: &mut Session, p: &Value) -> Result<Value> {
     let from = project.clips.len();
     project.clips.extend(clips);
     crate::workspace::fresh_groups(&mut project.clips, from);
-    let mut moved_ends = std::collections::BTreeSet::new();
+    let mut moved_ends = BTreeSet::new();
     for marker in &mut project.markers {
         if marker.kind == MarkerKind::End && marker.tick > 0 && marker.tick < end {
             moved_ends.insert(marker.tick);

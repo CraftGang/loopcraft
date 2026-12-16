@@ -1,6 +1,7 @@
 //! Turning what plays into audio that can be arranged: rendering a pattern to a file and placing
 //! it as an audio clip. Also project templates and the project's own notes.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use loopcraft_audio::PlayMode;
@@ -333,25 +334,26 @@ fn freeze(s: &mut Session, p: &Value) -> Result<Value> {
 /// can keep playing the same audio channel. The file stays in the recordings folder.
 fn unfreeze(s: &mut Session, p: &Value) -> Result<Value> {
     let track = crate::arrange::track_at(s, p)?;
-    let mut ids: Vec<u32> = s.project.clips.iter().filter(|c| c.track == track && c.audio.frozen != 0).map(|c| c.audio.frozen).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    if ids.is_empty() {
+    let instance = |clip: &Clip| (clip.audio.frozen, clip.audio.freeze_instance);
+    let instances: BTreeSet<_> = s.project.clips.iter().filter(|c| c.track == track && c.audio.frozen != 0).map(instance).collect();
+    if instances.is_empty() {
         return Err(Error::BadParam(format!("track {} is not frozen", track + 1)));
     }
     let mut restored = 0;
     let project = s.edit();
     project.clips.retain_mut(|clip| {
-        if clip.track != track || clip.audio.frozen == 0 {
+        if !instances.contains(&instance(clip)) {
             return true;
         }
         if !clip.frozen_original() {
             return false;
         }
-        (clip.muted, clip.audio.frozen) = (false, 0);
+        (clip.muted, clip.audio.frozen, clip.audio.freeze_instance) = (false, 0, 0);
         restored += 1;
         true
     });
+    let mut ids: Vec<_> = instances.into_iter().map(|(channel, _)| channel).collect();
+    ids.dedup();
     ids.retain(|&id| !project.all_clips().any(|clip| clip.audio.frozen == id || clip.source == ClipSource::Audio { channel: id }));
     if !ids.is_empty() {
         crate::commands::remove_channels(s, &ids);
@@ -527,17 +529,29 @@ mod tests {
         let source = s.project.clips.clone();
         s.execute("arrangement.select", &json!({"arrangement": 0})).unwrap();
         s.execute("arrangement.append", &json!({"arrangement": 1})).unwrap();
-        assert_eq!(s.execute("playlist.unfreezeTrack", &json!({"track": 1})).unwrap()["restored"], 1);
+        // Drag only the appended render. Its hidden original stays on lane 1.
+        s.execute("playlist.moveClips", &json!({"clips": [3], "dtrack": 1})).unwrap();
+        assert_eq!((s.project.clips[2].track, s.project.clips[3].track), (1, 2));
+        s.execute("file.save", &json!({})).unwrap();
+        let path = s.path.clone().unwrap();
+        s.execute("file.open", &json!({"path": path})).unwrap();
+        let moved = s.project.clone();
+        assert_eq!(s.execute("playlist.unfreezeTrack", &json!({"track": 2})).unwrap()["restored"], 1);
         assert_eq!(&s.project.clips[..2], &frozen);
         assert_eq!(s.project.clips.len(), 3);
         let thawed = &s.project.clips[2];
-        assert!(thawed.track == 1 && !thawed.muted && thawed.audio.frozen == 0);
+        assert!(thawed.track == 1 && !thawed.muted && thawed.audio.frozen == 0 && thawed.audio.freeze_instance == 0);
         assert!(played(&s)[..4096] == audio[..4096], "the first lane still plays its frozen audio");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project, moved);
+        s.execute("edit.redo", &json!({})).unwrap();
         s.execute("playlist.unfreezeTrack", &json!({"track": 0})).unwrap();
         s.execute("arrangement.select", &json!({"arrangement": 1})).unwrap();
         assert_eq!(s.project.clips, source);
         assert!(played(&s) == audio, "the source still plays its frozen audio");
-        s.execute("playlist.unfreezeTrack", &json!({"track": 1})).unwrap();
+        s.execute("playlist.moveClips", &json!({"clips": [1], "dtrack": 1})).unwrap();
+        assert_eq!(s.execute("playlist.unfreezeTrack", &json!({"track": 2})).unwrap()["restored"], 1);
+        assert!(played(&s).iter().any(|sample| sample.abs() > 1e-5), "the restored original is audible");
         assert!(!s.project.channels.iter().any(|channel| channel.id == frozen[0].audio.frozen));
         std::fs::remove_dir_all(dir).unwrap();
     }

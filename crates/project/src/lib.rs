@@ -234,7 +234,7 @@ pub const CLIP_TRANSPOSE: f32 = 24.0;
 pub const CLIP_FINE: f32 = 100.0;
 
 /// What an audio clip does to the sample it plays; a pattern or automation clip keeps the
-/// defaults, but for `frozen`.
+/// defaults, apart from the freeze tags.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioProps {
@@ -259,12 +259,28 @@ pub struct AudioProps {
     /// frozen). The clip of that channel carries it, and so do the clips it stands for, which
     /// stay in the project muted until the track is unfrozen ([`Clip::frozen_original`]).
     pub frozen: u32,
+    /// Distinguishes appended copies that share a frozen audio channel in one arrangement.
+    /// Zero identifies the original freeze, including in projects saved before append.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub freeze_instance: u32,
 }
 
 impl Default for AudioProps {
     fn default() -> Self {
         let (curve_in, curve_out) = Default::default();
-        AudioProps { gain: 0.0, fade_in: 0, fade_out: 0, reversed: false, curve_in, curve_out, stretch: 1.0, transpose: 0.0, fine: 0.0, frozen: 0 }
+        AudioProps {
+            gain: 0.0,
+            fade_in: 0,
+            fade_out: 0,
+            reversed: false,
+            curve_in,
+            curve_out,
+            stretch: 1.0,
+            transpose: 0.0,
+            fine: 0.0,
+            frozen: 0,
+            freeze_instance: 0,
+        }
     }
 }
 
