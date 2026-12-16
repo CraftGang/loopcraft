@@ -625,10 +625,8 @@ pub struct LoopcraftApp {
     last_clipped: Vec<usize>,
     /// A copy or cut this frame took something ([`Self::clipboard_keys`]).
     copied: bool,
-    /// What was held as the last frame ended, and the rest of a batch from a copy, cut or paste
-    /// that waits for the next frame ([`Self::clipboard_input`]).
+    /// What was held as the last frame ended ([`Self::clipboard_input`]).
     clipboard_held: egui::Modifiers,
-    clipboard_waiting: Vec<egui::Event>,
     /// Which of them (by place) are painted controls that show nothing in the hint bar.
     unhinted: Vec<usize>,
     last_unhinted: Vec<usize>,
@@ -748,7 +746,6 @@ impl LoopcraftApp {
             last_clipped: Vec::new(),
             copied: false,
             clipboard_held: egui::Modifiers::NONE,
-            clipboard_waiting: Vec::new(),
             unhinted: Vec::new(),
             last_unhinted: Vec::new(),
             reveal: None,
@@ -1005,12 +1002,11 @@ impl LoopcraftApp {
     /// its key, when it sent one) if pointer input or Tab (which may move the keyboard into a
     /// field) comes before it, else up to the pointer input, Tab or gesture after it; the rest
     /// waits for the next frame, where it is looked at afresh (a text field the keyboard came to
-    /// then takes the copy, cut and paste as they came).
+    /// then takes the copy, cut and paste as they came). `events` is a frame's paced input
+    /// ([`Self::pace_input`]), so all pointer input before a gesture is in it or already taken; the
+    /// rest goes back to the front of the input that waits.
     pub fn clipboard_input(&mut self, ctx: &egui::Context, events: &mut Vec<egui::Event>) {
         use egui::Event;
-        let mut batch = std::mem::take(&mut self.clipboard_waiting);
-        batch.append(events);
-        *events = batch;
         if ctx.text_edit_focused() || self.settings.capture.is_some() {
             return;
         }
@@ -1024,7 +1020,8 @@ impl LoopcraftApp {
             moved.into_iter().chain(next).min()
         };
         if let Some(split) = split {
-            self.clipboard_waiting = events.split_off(split);
+            let rest = events.split_off(split);
+            self.waiting_input.splice(0..0, rest);
             ctx.request_repaint();
         }
         let keys = clipboard_keys(events, self.clipboard_held);
@@ -1038,7 +1035,7 @@ impl LoopcraftApp {
             ctx.copy_text(CLIPBOARD_TEXT.into());
         }
         self.clipboard_held = ctx.input(|i| i.modifiers);
-        if !self.clipboard_waiting.is_empty() {
+        if self.input_waits() {
             ctx.request_repaint();
         }
     }
@@ -3070,10 +3067,11 @@ impl eframe::App for LoopcraftApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        self.clipboard_input(ctx, &mut raw_input.events);
         let mut events = std::mem::take(&mut raw_input.events);
         events.extend(self.take_synthetic_input());
-        raw_input.events = self.pace_input(events);
+        let mut events = self.pace_input(events);
+        self.clipboard_input(ctx, &mut events);
+        raw_input.events = events;
         if self.input_waits() {
             ctx.request_repaint();
         }

@@ -173,8 +173,9 @@ fn a_right_button_drag_deletes_every_clip_it_crosses_in_one_undo_step() {
     assert_eq!(clips(&rig).len(), 5);
 }
 
-#[test]
-fn a_right_button_drag_leaves_the_clips_a_window_over_the_playlist_covers() {
+/// Three clips along the first track, the floating mixer over the last of them: the rig and the
+/// first and last clips' rects.
+fn last_clip_under_the_mixer() -> (Rig, egui::Rect, egui::Rect) {
     let mut rig = Rig::with(Session::default(), STEP);
     for start in [0, 384, 1152] {
         rig.run("playlist.addClip", json!({"track": 0, "start": start}));
@@ -193,12 +194,30 @@ fn a_right_button_drag_leaves_the_clips_a_window_over_the_playlist_covers() {
     assert_eq!(rig.h.ctx.layer_id_at(covered.center()), Some(layer), "the last clip is under the mixer");
     let playlist = rig.h.ctx.layer_id_at(first.center());
     assert!(playlist.is_some() && playlist != Some(layer), "the first clip shows");
+    (rig, first, covered)
+}
 
+#[test]
+fn a_right_button_drag_leaves_the_clips_a_window_over_the_playlist_covers() {
+    let (mut rig, first, covered) = last_clip_under_the_mixer();
     // From the first clip on along the track, into the mixer and across the clip it covers.
     let (from, end) = (first.left_center() + vec2(4.0, 0.0), covered.right_center() - vec2(4.0, 0.0));
     rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [end.x, end.y], "steps": 16, "button": "secondary"}));
     let clips: Vec<_> = rig.app().session.project.clips.iter().map(|c| (c.track, c.start)).collect();
     assert_eq!(clips, [(0, 1152)], "{}", rig.app().status);
+}
+
+/// A right-button drag takes the clips it crossed and no others: not the rest of their clip
+/// group, here one a window covers.
+#[test]
+fn a_right_button_drag_leaves_a_covered_clip_of_the_group_it_crosses() {
+    let (mut rig, first, _) = last_clip_under_the_mixer();
+    rig.run("options.groups", json!({"on": true}));
+    rig.run("playlist.group", json!({"clips": [0, 2]}));
+    let (from, end) = (first.left_center() + vec2(4.0, 0.0), first.right_center() - vec2(4.0, 0.0));
+    rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [end.x, end.y], "steps": 8, "button": "secondary"}));
+    let clips: Vec<_> = rig.app().session.project.clips.iter().map(|c| (c.track, c.start)).collect();
+    assert_eq!(clips, [(0, 384), (0, 1152)], "{}", rig.app().status);
 }
 
 /// A batch of input as a window hands it over, each click and drag in it taken in turn; before

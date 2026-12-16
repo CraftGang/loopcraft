@@ -103,7 +103,7 @@ pub const COMMANDS: &[Command] = &[
         "clips (indexes), dstart? (ticks), dtrack? (tracks); the group keeps its shape. inSight? (as the playlist: a folded group's tracks are out of reach)",
         move_clips,
     ),
-    cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes)", remove_clips),
+    cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes); alone? (only these, not the rest of their clip groups)", remove_clips),
     cmd(
         "playlist.duplicateClips",
         "Duplicate clips",
@@ -619,6 +619,11 @@ fn zoom_selection(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The `clips` parameter: the clips it names and the rest of their groups, each once, in ascending order.
 pub(crate) fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
+    Ok(crate::workspace::grouped(&s.project, named_clips(s, p)?, in_sight(p)))
+}
+
+/// The clips `clips` names, in order, without the rest of their groups.
+fn named_clips(s: &Session, p: &Value) -> Result<Vec<usize>> {
     let list = p.get("clips").and_then(Value::as_array).filter(|l| !l.is_empty());
     let list = list.ok_or_else(|| Error::BadParam("'clips' (a list of clip indexes, at least one) is required".into()))?;
     let mut clips = list
@@ -630,7 +635,7 @@ pub(crate) fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
         .collect::<Result<Vec<_>>>()?;
     clips.sort_unstable();
     clips.dedup();
-    Ok(crate::workspace::grouped(&s.project, clips, in_sight(p)))
+    Ok(clips)
 }
 
 /// `inSight`: the command acts as the playlist shows the tracks. A member of a clip group on a
@@ -678,7 +683,7 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove_clips(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = clip_list(s, p)?;
+    let list = if flag(p, "alone") == Some(true) { named_clips(s, p)? } else { clip_list(s, p)? };
     let mut at = 0;
     s.edit().clips.retain(|_| {
         at += 1;

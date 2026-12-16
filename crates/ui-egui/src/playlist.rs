@@ -1430,14 +1430,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         swept_off |= swept.done;
         // Only where the grid shows a clip: not behind the track headers, nor under a window over
         // the playlist, nor under a later clip drawn over it. Each sweep goes by the clips as the
-        // one before it in the frame left them.
+        // one before it in the frame left them. It takes those alone, not the rest of their groups.
         let now = app.session.project.clone();
         let rects: Vec<Rect> = now.clips.iter().map(|c| if shown(c) { clip_rect(c).intersect(grid) } else { Rect::NOTHING }).collect();
         let gone = widgets::swept_over(ui.ctx(), resp.layer_id, &swept.path, &rects);
         if !gone.is_empty() {
             took = true;
             app.playlist.selected.clear();
-            app.exec("playlist.removeClips", json!({"clips": gone, "drag": swept.key, "inSight": true}));
+            app.exec("playlist.removeClips", json!({"clips": gone, "drag": swept.key, "alone": true}));
         }
     }
     let (clicked, right_clicked) = (click_at.is_some(), right_at.is_some());
