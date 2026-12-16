@@ -69,9 +69,13 @@ Click the small triangle at a clip's top right corner, or <kbd>Alt</kbd>+right-c
 | Slice at the playhead | Cuts the clip where the playhead is, when it is inside the clip |
 | Split selected at the playhead | Cuts every selected clip the playhead lies inside (<kbd>Ctrl</kbd>+<kbd>E</kbd>) |
 | Make unique | Gives a pattern clip its own copy of the pattern, or an audio clip its own sampler channel. Both samplers use the original WAV, so you can retune one placement independently. Unfreeze a frozen track first. |
+| Replace with full pattern | Choose another pattern. This clip stays in place and plays the replacement from its beginning for its full length. |
+| Replace pattern and keep trim | Choose another pattern. This clip keeps its position, source offset and length. A clip trimmed to its second bar plays the replacement's second bar. |
 | Group, Ungroup | With two or more clips selected: they then move, mute and delete as one while **Options ▸ Enable groups** is on |
 | Consolidate selected clips to audio… | Bounces the clip, or the selected clips, in place: see below |
 | Select all of this source | Selects every clip of the same pattern or sound |
+
+Undo after either replacement restores the clip's original pattern and trim.
 
 ### Consolidating clips to audio
 
