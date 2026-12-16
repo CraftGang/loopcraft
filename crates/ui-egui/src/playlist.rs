@@ -1714,7 +1714,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // A tool that asks for numbers first: its dialog, and what it opens on.
     let mut dialog: Option<(&str, Value)> = None;
     let mut alike = None;
-    egui::Popup::context_menu(&resp).open_memory(open).show(|ui| {
+    // A click on a pattern chooser's scroll bar must not close it: its entries close it when chosen.
+    egui::Popup::context_menu(&resp).open_memory(open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         if let Some((automation, index)) = point_menu {
             return autocurve::point_menu(app, ui, "playlist.point", automation, index);
         }
