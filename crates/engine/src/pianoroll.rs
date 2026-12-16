@@ -1,5 +1,6 @@
 //! Piano-roll tools: quantize, legato, chords, arpeggios, strumming, humanising, flipping, scale
-//! snapping, slicing, chopping, thinning and gluing, the claw machine and flams, the level tools (scale levels, an LFO over
+//! snapping, slicing, chopping, thinning and gluing, inserting and deleting space in a channel's score, the claw machine and
+//! flams, the level tools (scale levels, an LFO over
 //! velocity, pan, fine pitch, filter cutoff or resonance) and the per-note switches and amounts (mute, slide, portamento, fine pitch,
 //! transpose, length, and all of them at once in `note.props`). Each addresses `channel?`,
 //! `pattern?` and `indexes?` (every note when omitted) like `note.edit`; `note.stamp` lays down a
@@ -135,6 +136,22 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd("note.slice", "Slice notes", "", "", addressed!(", tick"), slice),
     cmd("note.glue", "Glue notes", "", "", addressed!(""), glue),
+    cmd(
+        "pianoRoll.insertSpace",
+        "Insert space in the score",
+        "",
+        "",
+        "channel?, pattern?, start?, end? (ticks; the piano roll's time selection when omitted), slice? (a note across start is cut there and its second part moves too; else it stays as it is): the channel's notes from start on move later by the range's length",
+        insert_space,
+    ),
+    cmd(
+        "pianoRoll.deleteSpace",
+        "Delete space in the score",
+        "",
+        "",
+        "channel?, pattern?, start?, end? (ticks; the piano roll's time selection when omitted): the channel's notes in the range go, a note across an edge loses what lies inside, and later notes move earlier to close the gap",
+        delete_space,
+    ),
     cmd("note.mute", "Mute notes", "", "", addressed!(", muted? (each note toggles when omitted)"), |s, p| switch(s, p, "muted", |n| &mut n.muted)),
     cmd("note.slide", "Slide notes", "", "", addressed!(", on? (each note toggles when omitted)"), |s, p| switch(s, p, "on", |n| &mut n.slide)),
     cmd("note.porta", "Portamento notes", "", "", addressed!(", on? (each note toggles when omitted)"), |s, p| switch(s, p, "on", |n| &mut n.porta)),
@@ -804,6 +821,53 @@ fn glue(s: &mut Session, p: &Value) -> Result<Value> {
     gone.sort_unstable();
     remove(notes, &gone);
     Ok(json!({"removed": gone.len()}))
+}
+
+/// The range a time edit of the score works on: the one it is given, else the time selection.
+fn time_range(s: &Session, p: &Value) -> Result<(Tick, Tick)> {
+    let none = || bad("no time is selected: select some on the piano roll's ruler or pass 'start' and 'end' (ticks)".into());
+    crate::arrange::range(p)?.or(s.view.piano.range).ok_or_else(none)
+}
+
+/// Opens a gap the length of the range at its start in one channel's notes; the other channels
+/// of the pattern keep their timing.
+fn insert_space(s: &mut Session, p: &Value) -> Result<Value> {
+    let (from, to) = time_range(s, p)?;
+    let slice = flag(p, "slice").unwrap_or(false);
+    let later = |t: u32| to_tick(i64::from(t) + i64::from(to - from));
+    let notes = notes_mut(s, p)?;
+    let mut tails = Vec::new();
+    for n in notes.iter_mut() {
+        let stop = n.start.saturating_add(n.len);
+        if n.start >= from {
+            n.start = later(n.start);
+        } else if slice && stop > from {
+            n.len = from - n.start;
+            tails.push(Note { start: later(from), len: stop - from, ..n.clone() });
+        }
+    }
+    let made = notes.len();
+    notes.extend(tails);
+    Ok(json!({"start": from, "end": to, "indexes": new_indexes(made, notes)}))
+}
+
+/// Takes the range out of one channel's notes and closes the gap; the other channels of the
+/// pattern keep their timing.
+fn delete_space(s: &mut Session, p: &Value) -> Result<Value> {
+    let (from, to) = time_range(s, p)?;
+    // Where a moment of the score lands once the range is gone.
+    let land = |t: u32| if t <= from { t } else { t.saturating_sub(to - from).max(from) };
+    let notes = notes_mut(s, p)?;
+    let before = notes.len();
+    notes.retain_mut(|n| {
+        let stop = n.start.saturating_add(n.len);
+        let inside = from <= n.start && n.start < to && stop <= to;
+        (n.start, n.len) = (land(n.start), land(stop) - land(n.start));
+        !inside
+    });
+    let removed = before - notes.len();
+    s.view.piano.range = None;
+    Ok(json!({"start": from, "end": to, "removed": removed}))
 }
 
 /// A switch parameter: on, off, or left out.
@@ -1537,6 +1601,51 @@ mod tests {
         run(&mut s, "view.closeAll", json!({}));
         assert_eq!(s.view.piano, State { stamp: "major".into(), key_height: 20.0, ..State::default() });
         assert_eq!(s.inspect()["view"]["piano"]["stamp"], "major", "inspect shows them");
+    }
+
+    #[test]
+    fn inserting_and_deleting_space_moves_one_channels_score() {
+        let mut s = session(&[(0, 192, 60), (192, 24, 64), (48, 24, 67)]);
+        let mine = s.channel;
+        let other = run(&mut s, "channel.add", json!({"kind": "pluck"}))["channel"].as_u64().unwrap() as usize;
+        run(&mut s, "note.add", json!({"channel": other, "start": 192, "len": 24, "key": 50}));
+        s.channel = mine;
+        let theirs = |s: &Session| s.project.patterns[0].notes[&s.project.channels[other].id].clone();
+        let (before, kept) = (s.project.clone(), theirs(&s));
+        // One beat selected through the sustained note: its second half and what follows move a beat later.
+        s.view.piano.range = Some((96, 192));
+        assert_eq!(run(&mut s, "pianoRoll.insertSpace", json!({"slice": true}))["indexes"], json!([3]));
+        assert_eq!(notes(&s), [(0, 96, 60), (288, 24, 64), (48, 24, 67), (192, 96, 60)]);
+        assert_eq!((theirs(&s), s.view.piano.range), (kept.clone(), Some((96, 192))), "other channels keep their timing");
+        // The empty beat goes and the gap closes.
+        assert_eq!(run(&mut s, "pianoRoll.deleteSpace", json!({}))["removed"], 0);
+        assert_eq!(notes(&s), [(0, 96, 60), (192, 24, 64), (48, 24, 67), (96, 96, 60)]);
+        assert_eq!((theirs(&s), s.view.piano.range), (kept, None));
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project, before, "one undo step each");
+        // Without slicing, a note across the start stays as it is.
+        run(&mut s, "pianoRoll.insertSpace", json!({"start": 96, "end": 120}));
+        assert_eq!(notes(&s), [(0, 192, 60), (216, 24, 64), (48, 24, 67)]);
+    }
+
+    #[test]
+    fn deleting_space_cuts_the_notes_across_its_edges() {
+        let mut s = session(&[(0, 96, 60), (40, 10, 62), (30, 40, 64), (60, 40, 65), (100, 4, 67), (55, 10, 69)]);
+        // 50–80 goes, with the note inside it; the notes across its edges lose what lay inside.
+        assert_eq!(run(&mut s, "pianoRoll.deleteSpace", json!({"start": 50, "end": 80}))["removed"], 1);
+        assert_eq!(notes(&s), [(0, 66, 60), (40, 10, 62), (30, 20, 64), (50, 20, 65), (70, 4, 67)]);
+        assert_eq!(run(&mut s, "pianoRoll.deleteSpace", json!({"start": 39, "end": 50}))["removed"], 1);
+        assert_eq!(notes(&s), [(0, 55, 60), (30, 9, 64), (39, 20, 65), (59, 4, 67)]);
+        for bad in [json!({}), json!({"start": 10}), json!({"start": 20, "end": 20}), json!({"start": 30, "end": 10})] {
+            for id in ["pianoRoll.insertSpace", "pianoRoll.deleteSpace"] {
+                assert!(matches!(s.execute(id, &bad), Err(Error::BadParam(_))), "{id} {bad}");
+            }
+        }
+        // Nothing lands past the end of time.
+        let end = loopcraft_project::MAX_TICK;
+        run(&mut s, "pianoRoll.insertSpace", json!({"start": 0, "end": end}));
+        assert!(notes(&s).iter().all(|n| n.0 == end));
     }
 
     #[test]

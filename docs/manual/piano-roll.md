@@ -63,6 +63,13 @@ Drag along the ruler to select a stretch of time. The note tools and Select all 
 notes inside it. **View ▸ Clear the time selection** removes it. A click on the ruler places the
 step-edit cursor (see [Recording](recording.md)); the flag on the ruler marks the pattern's end.
 
+`pianoRoll.insertSpace` opens a gap as long as the time selection at its start: the channel's notes
+from there on move later. With `slice` on, a note held across the start is cut there and its second
+part moves too; without it, that note stays as it is. `pianoRoll.deleteSpace` takes the selected
+time out: the notes inside it go, a note across an edge loses the part inside, and later notes move
+earlier to close the gap. Both act on the piano roll's channel only (the pattern's other channels
+keep their timing), and each is one undo step.
+
 ## Stamps and scales
 
 Choose a chord from **Stamp**, and the draw tool lays the whole chord down from the key you click.
