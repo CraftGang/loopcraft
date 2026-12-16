@@ -286,7 +286,8 @@ Click **ARR** in the tool strip for the list: pick one to show it, or **New arra
 one), **Clone** (a copy of the one shown), **Move up**, **Move down**, **Delete** and **Rename…**.
 Choose **Append from** and pick another arrangement to copy its clips and markers to the end of
 the one shown. The clips keep their track positions and pattern references. The source stays available.
-If the source starts in a different time signature, it begins on the next available bar line in its own meter.
+If the source starts in a different time signature or changes signature later, it begins on the next available
+bar line, so its own meter and bar lines carry over.
 Each is one step to undo. A pattern, channel or automation clip you delete goes from every
 arrangement; a project keeps one arrangement at least, and one from before there were several
 opens as one.

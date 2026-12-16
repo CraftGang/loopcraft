@@ -75,8 +75,10 @@ fn append(s: &mut Session, p: &Value) -> Result<Value> {
     let destination = *s.project.bars().at(at);
     let source_meter = s.project.bars_for(&source.markers).base;
     let change_meter = (source_meter.beats, source_meter.unit) != (destination.beats, destination.unit);
-    // A new meter starts on a bar line. Keep the clips and their signature change at the same join.
-    let at = if change_meter { destination.ceil(at) } else { at };
+    // A signature change starts on a bar line: joining on one keeps the copied changes and the clips
+    // after them on the source's bar lines.
+    let has_signatures = source.markers.iter().any(|m| m.kind == MarkerKind::Signature);
+    let at = if change_meter || has_signatures { destination.ceil(at) } else { at };
     let shift = |tick: Tick| tick.checked_add(at).filter(|&t| t <= MAX_TICK).ok_or_else(too_long);
     let mut tracks = s.project.tracks.len();
     let mut clips = source.clips.clone();
@@ -292,6 +294,24 @@ mod tests {
             assert_eq!(bars.locate(s.project.clips[1].start), (4, 0, 0));
             assert_eq!(bars.locate(s.project.clips[2].start), (6, 0, 0));
         }
+    }
+
+    #[test]
+    fn append_keeps_later_signature_changes_on_bar_lines() {
+        let mut s = Session::default();
+        let join = s.project.bars().bar_tick(4);
+        run(&mut s, "playlist.addClip", json!({"start": 0, "len": join - 96}));
+        run(&mut s, "arrangement.add", json!({}));
+        run(&mut s, "marker.signature", json!({"bar": 2, "numerator": 3, "denominator": 4}));
+        run(&mut s, "playlist.addClip", json!({"start": s.project.bars().bar_tick(2)}));
+        run(&mut s, "arrangement.select", json!({"arrangement": 0}));
+        assert_eq!(run(&mut s, "arrangement.append", json!({"arrangement": 1}))["start"], join);
+        let mut opened: Project = serde_json::from_str(&serde_json::to_string(&*s.project).unwrap()).unwrap();
+        assert!(opened.sanitise().is_empty());
+        let bars = opened.bars();
+        let signature = opened.markers.iter().find(|m| m.kind == MarkerKind::Signature).map(|m| m.tick);
+        assert_eq!(signature.map(|t| bars.locate(t)), Some((5, 0, 0)));
+        assert_eq!((bars.at(join + bars.at(join).len).beats, bars.locate(opened.clips[1].start)), (3, (6, 0, 0)));
     }
 
     #[test]
