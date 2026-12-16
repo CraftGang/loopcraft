@@ -21,7 +21,8 @@ Work down the list.
    why. While the output is not playing (the sound server was not up when LoopCraft started, or
    the device was unplugged), LoopCraft tries to open it again every 2 seconds, on the system
    default device if the chosen one is gone, and the status line says "Audio output back" when it
-   is. To use a device you have just plugged in, pick it as the output device; press
+   is. If it comes back at another sample rate, installed plugins are loaded again, which may wait
+   until the window is shown. To use a device you have just plugged in, pick it as the output device; press
    **Rescan devices** if it is not listed. **Test tone** plays a short note on the selected
    channel.
 7. **Crackle?** Raise the buffer size on the same tab. Smaller is more immediate, larger is safer.
