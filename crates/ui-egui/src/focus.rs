@@ -182,7 +182,12 @@ pub fn same_held(pattern: Modifiers, held: Modifiers) -> bool {
 /// ([`loopcraft_engine::Command::scope`]), as the user has bound them; none for no scope.
 pub fn bindings(scope: &str) -> Vec<(egui::KeyboardShortcut, &'static str)> {
     let own = loopcraft_engine::COMMANDS.iter().filter(|c| !scope.is_empty() && c.scope == scope);
-    own.filter_map(|c| Some((crate::control::parse_shortcut(&loopcraft_engine::prefs::shortcut_of(c.id))?, c.id))).collect()
+    own.filter_map(|c| {
+        let keys = loopcraft_engine::prefs::shortcut_of(c.id);
+        let shortcut = crate::control::parse_shortcut(&keys).filter(|_| loopcraft_engine::gridkeys::reserved(&keys).is_none())?;
+        Some((shortcut, c.id))
+    })
+    .collect()
 }
 
 /// Whether the key `key`, pressed with `modifiers`, is the combination `shortcut`. Ctrl and Alt are
@@ -2016,6 +2021,42 @@ mod tests {
         rig.run("options.resetShortcuts", json!({}));
         press(&mut rig, none, Key::Insert);
         assert_eq!(clips(&rig).len(), 2, "on a clip, Insert selects it");
+    }
+
+    #[test]
+    fn the_focused_playlist_only_deletes_with_its_bound_key_even_under_the_pointer() {
+        let mut rig = rig();
+        rig.run("options.shortcut", json!({"command": "playlist.cursorDelete", "shortcut": "D"}));
+        rig.h.get_by_label_contains("Playlist,").focus();
+        rig.h.event(Event::PointerMoved(rig.rect("playlist.grid").center()));
+        rig.frames(3);
+        press(&mut rig, Modifiers::NONE, Key::Enter);
+        press(&mut rig, Modifiers::NONE, Key::Enter);
+        assert!(rig.app().playlist.hovered);
+        assert_eq!(rig.app().playlist.selected, [0]);
+        let before = rig.app().session.project.clone();
+        for key in [Key::Delete, Key::Backspace] {
+            press(&mut rig, Modifiers::NONE, key);
+            assert_eq!(rig.app().session.project, before);
+        }
+        press(&mut rig, Modifiers::NONE, Key::D);
+        assert!(rig.app().session.project.clips.is_empty());
+        rig.run("options.resetShortcuts", json!({}));
+    }
+
+    #[test]
+    fn a_saved_tab_binding_cannot_edit_clips_on_leaving_the_playlist() {
+        let mut rig = rig();
+        rig.run("options.set", json!({"shortcuts": {"playlist.cursorDelete": "Tab"}}));
+        rig.h.get_by_label_contains("Playlist,").focus();
+        rig.frames(3);
+        press(&mut rig, Modifiers::NONE, Key::Enter);
+        assert_eq!(rig.app().session.project.clips.len(), 1);
+        assert!(crate::playlist::bindings().iter().all(|(_, id)| *id != "playlist.cursorDelete"));
+        press(&mut rig, Modifiers::NONE, Key::Tab);
+        assert_ne!(at(&rig), "playlist.grid");
+        assert_eq!(rig.app().session.project.clips.len(), 1);
+        rig.run("options.resetShortcuts", json!({}));
     }
 
     #[test]

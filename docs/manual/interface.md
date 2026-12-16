@@ -336,10 +336,10 @@ keeps playing. While you type in a text field, only shortcuts with <kbd>Ctrl</kb
 stops again.
 
 Two things take more while they have the keyboard. An open menu takes the letters, to jump to its
-entries. The grid of the piano roll or the playlist takes the keys of its cursor (the table above;
-the playlist's with whatever is held with them, the piano roll's arrows likewise and its editing
-keys as they are bound), so <kbd>Alt</kbd>+<kbd>←</kbd> moves notes there instead of jumping to a
-marker; it leaves <kbd>Space</kbd> to the transport.
+entries. Both grids take their cursor arrows with any modifiers and their editing keys with the
+modifiers bound to them. On the playlist, adding <kbd>Ctrl</kbd> to a horizontal move or trim
+changes its distance to a bar. The grid treats <kbd>=</kbd> as <kbd>+</kbd> and ignores
+<kbd>Shift</kbd> for <kbd>+</kbd> and <kbd>−</kbd>. By default, <kbd>Space</kbd> plays the transport.
 
 ### Screen readers
 

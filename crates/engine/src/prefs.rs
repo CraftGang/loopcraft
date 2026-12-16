@@ -849,11 +849,11 @@ fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
         Some(given) => given.and_then(spelled).ok_or_else(|| Error::BadParam(format!("{} is not a shortcut: write it like Ctrl+Shift+K", p["shortcut"])))?,
     };
     let grid = id.is_some_and(gridkeys::on_grid);
-    if let Some(why) = gridkeys::reserved(&wanted).filter(|_| grid) {
-        return Err(Error::BadParam(format!("{wanted} cannot run a piano roll grid command: {why}")));
+    let scope = id.and_then(|id| ALL.iter().find(|c| c.id == id)).map_or("", |c| c.scope);
+    if let Some(why) = gridkeys::reserved(&wanted).filter(|_| grid || scope == crate::PLAYLIST_GRID) {
+        return Err(Error::BadParam(format!("{wanted} cannot run a grid command: {why}")));
     }
     let mut prefs = s.prefs();
-    let scope = id.and_then(|id| ALL.iter().find(|c| c.id == id)).map_or("", |c| c.scope);
     let taken = |keys: &str| !wanted.is_empty() && if scope.is_empty() { keys == wanted } else { scoped_keys(keys) == scoped_keys(&wanted) };
     let unbound: Vec<&str> = ALL
         .iter()
@@ -995,10 +995,12 @@ pub(crate) mod tests {
         // A name for no key the keyboard has is refused: it could be another name for one that is taken.
         assert!(matches!(bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": "Ctrl+Hyperspace"})), Err(Error::BadParam(_))));
         for tab in ["Tab", "Shift+Tab", "Escape", "Esc"] {
-            let Err(Error::BadParam(why)) = bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": tab})) else { panic!("{tab} was accepted") };
-            assert!(why.contains("grid"), "{why}");
+            for id in ["pianoRoll.deleteNotes", "playlist.cursorDelete"] {
+                let Err(Error::BadParam(why)) = bind(s, json!({"command": id, "shortcut": tab})) else { panic!("{id} accepted {tab}") };
+                assert!(why.contains("grid"), "{why}");
+                assert_eq!(shortcut_of(id), "Delete");
+            }
         }
-        assert_eq!(shortcut_of("pianoRoll.deleteNotes"), "Delete");
         assert_eq!((shortcut_of("pianoRoll.moveLeft"), shortcut_of("marker.prev")), ("Alt+Left".into(), "Alt+Left".into()));
 
         // '' unbinds; leaving the shortcut out gives the command its own back, taking it from its holder.

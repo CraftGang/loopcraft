@@ -1851,6 +1851,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let group = app.playlist.selected.clone();
         let edits = [(Key::Delete, "remove", "delete"), (Key::Backspace, "remove", "delete"), (Key::X, "cut", "cut"), (Key::C, "copy", "copy")];
         for (key, clips, of_time) in edits {
+            if resp.has_focus() && matches!(key, Key::Delete | Key::Backspace) {
+                continue;
+            }
             if !pressed(if clips == "remove" { Modifiers::NONE } else { Modifiers::COMMAND }, key) {
                 continue;
             }

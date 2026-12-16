@@ -67,8 +67,8 @@ fn chosen(s: &Session, p: &Value, at: (Tick, usize)) -> Result<Vec<usize>> {
 }
 
 /// A grid step in ticks: the one asked for, else a beat.
-fn step(s: &Session, p: &Value) -> Tick {
-    tick(p, "step").filter(|step| *step > 0).unwrap_or_else(|| s.project.beat_ticks().max(1))
+fn step(s: &Session, p: &Value, at: Tick) -> Tick {
+    tick(p, "step").filter(|step| *step > 0).unwrap_or_else(|| s.project.bars().at(at).beat)
 }
 
 fn place(s: &mut Session, p: &Value) -> Result<Value> {
@@ -110,10 +110,11 @@ fn nudge(s: &mut Session, p: &Value, steps: i64, tracks: i64) -> Result<Value> {
     } else {
         tracks
     };
+    let by = steps * i64::from(step(s, p, at));
     let (dstart, dtrack) = if clips.is_empty() {
-        (steps * i64::from(step(s, p)), tracks)
+        (by, tracks)
     } else {
-        let moved = sub(s, "playlist.moveClips", &json!({"clips": clips, "dstart": steps * i64::from(step(s, p)), "dtrack": tracks, "inSight": in_sight(p)}))?;
+        let moved = sub(s, "playlist.moveClips", &json!({"clips": clips, "dstart": by, "dtrack": tracks, "inSight": in_sight(p)}))?;
         (moved["dstart"].as_i64().unwrap_or(0), moved["dtrack"].as_i64().unwrap_or(0))
     };
     let last = s.project.tracks.len().saturating_sub(1) as i64;
@@ -136,7 +137,7 @@ enum Edge {
 fn trim(s: &mut Session, p: &Value, edge: Edge, way: i64) -> Result<Value> {
     let (at, track) = cursor(s, p)?;
     let clips = chosen(s, p, (at, track))?;
-    let (step, follow) = (i64::from(step(s, p)), !given(p));
+    let (step, follow) = (i64::from(step(s, p, at)), !given(p));
     let by = way * step;
     let (mut trimmed, mut to) = (Vec::new(), i64::from(at));
     for i in clips {
@@ -176,6 +177,17 @@ mod tests {
 
     fn spans(s: &Session) -> Vec<(usize, Tick, Tick, Tick)> {
         s.project.clips.iter().map(|c| (c.track, c.start, c.len, c.offset)).collect()
+    }
+
+    #[test]
+    fn omitted_step_uses_the_beat_at_the_cursor() {
+        let mut s = Session::default();
+        run(&mut s, "marker.signature", json!({"bar": 2, "name": "7/8"}));
+        run(&mut s, "playlist.addClip", json!({"track": 0, "start": 384, "len": 96}));
+        run(&mut s, "playlist.cursorLater", json!({"tick": 384, "track": 0}));
+        assert_eq!(spans(&s), [(0, 432, 96, 0)]);
+        run(&mut s, "playlist.cursorEndEarlier", json!({"tick": 432, "track": 0}));
+        assert_eq!(spans(&s), [(0, 432, 48, 0)]);
     }
 
     #[test]
