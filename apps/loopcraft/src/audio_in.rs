@@ -219,7 +219,8 @@ impl CpalIn {
         CpalIn { device, waker: None, open: None, taking: false, monitoring: false, last: None, probe: None, clock: Arc::default() }
     }
 
-    /// Leaves out of a take what it captured while the song stood still, which the output notes in `clock`.
+    /// Leaves out of a take what it captured while the song stood still, and puts silence where the song
+    /// played on without it: the output notes in `clock` how far the song is.
     pub fn with_clock(mut self, clock: Arc<SongClock>) -> Self {
         self.clock = clock;
         self
@@ -282,13 +283,13 @@ impl AudioRecorder for CpalIn {
         }
         let open = self.open.as_ref().ok_or("the audio input stopped unexpectedly")?;
         open.shared.taking.store(false, Ordering::Relaxed);
-        let paused = self.clock.end(open.rate);
+        let gaps = self.clock.end(open.rate);
         let (reply, taken) = mpsc::channel();
         let sent = open.tx.send(Msg::End(reply)).is_ok();
         // (The thread writes what is still queued before it answers.)
         let mut file = taken.recv_timeout(Duration::from_secs(5)).ok().filter(|_| sent).flatten();
         if let Some(file) = file.as_mut() {
-            paused.into_iter().for_each(|frames| file.leave_out(frames));
+            gaps.into_iter().for_each(|gap| file.leave_out(gap.frames, gap.silence));
         }
         if !self.monitoring {
             self.close();

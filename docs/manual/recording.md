@@ -153,7 +153,8 @@ it; a take that clipped says so in the hint bar.
 
 The song stands still until the output is back, then goes on from there. The take goes on too: what
 the input heard in between is left out, so what you play after it lands where you played it, give or
-take a few milliseconds. The cut can be heard if something was sounding. If you stop while the output is
+take a few milliseconds. If the input comes back after the output, the take is silent for as long as
+the song played without it. The cut can be heard if something was sounding. If you stop while the output is
 still gone, what you played since it went is kept.
 
 ### Long takes
