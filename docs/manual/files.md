@@ -196,6 +196,7 @@ A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.
 | Tail | Cut at the end, Ring out, Wrap to the start | What happens to sound past the last bar. Wrap mixes it into the start for a seamless loop |
 | Longest tail | 1, 2, 4, 8, 16 s | A ringing tail ends at silence, or after this long |
 | Normalise | Off, 0, -0.3, -1, -3 dB | Brings the peak to that level |
+| Insert effects | on, off | On by default. Turn off to bypass effects on all mixer inserts for this audio export. Master effects and live playback keep their own settings |
 | Master effects | on, off | Off bypasses the effects on the master |
 | As heard | on, off | MIDI only: write what is heard instead of what is written (see [What a MIDI file holds](#what-a-midi-file-holds)) |
 | One track | on, off | MIDI only: one track for all channels, a format 0 file |

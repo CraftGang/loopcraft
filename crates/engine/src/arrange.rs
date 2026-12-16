@@ -104,7 +104,14 @@ pub const COMMANDS: &[Command] = &[
         move_clips,
     ),
     cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes)", remove_clips),
-    cmd("playlist.duplicateClips", "Duplicate clips", "", "", "clips (indexes; the copies follow the group's span)", duplicate_clips),
+    cmd(
+        "playlist.duplicateClips",
+        "Duplicate clips",
+        "",
+        "",
+        "clips (indexes; the copies land the time selection's length later, else just after the group's span)",
+        duplicate_clips,
+    ),
     cmd("playlist.muteClips", "Mute clips", "", "", "clips (indexes), muted? (toggles when omitted)", mute_clips),
     cmd("playlist.makeUnique", "Make clip unique", "", "", "clip (it gets its own copy of its pattern, or of its audio channel)", make_unique),
     cmd("playlist.soloTrack", "Solo playlist track", "", "", "track (mutes every other track; again unmutes them all)", solo_track),
@@ -209,6 +216,7 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd("channel.moveUp", "Move channel up", "", "Alt+Up", MANY, |s, p| each(s, p, false, |s, p| nudge_channel(s, p, true))),
     cmd("channel.moveDown", "Move channel down", "", "Alt+Down", MANY, |s, p| each(s, p, true, |s, p| nudge_channel(s, p, false))),
+    cmd("channel.sort", "Sort channels", "", "", "by (name: then by mixer track | insert: ties keep their order)", sort_channels),
     cmd("channel.fillSteps", "Fill steps", "", "", "channel?, pattern?, every (steps: 2, 4, 8…), offset? (steps)", fill_steps),
     cmd("channel.routeToFree", "Route to free mixer track", "", "", MANY, |s, p| each(s, p, false, route_to_free)),
     cmd("options.project", "Project settings", "", "", "title? (or name), beats_per_bar? (1–32)", project_settings),
@@ -273,6 +281,11 @@ pub(crate) fn cut(project: &mut Project, i: usize, cuts: &[Tick]) -> Vec<usize> 
 pub(crate) fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
     let (start, end) = (clip.start.max(from), clip.end().min(to));
     let audio = AudioProps {
+        automation_trimmed: if matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end()) {
+            Some(true)
+        } else {
+            clip.audio.automation_trimmed
+        },
         fade_in: clip.audio.fade_in.saturating_sub(start - clip.start),
         fade_out: clip.audio.fade_out.saturating_sub(clip.end().saturating_sub(end)),
         ..clip.audio
@@ -661,12 +674,16 @@ fn remove_clips(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"removed": list.len()}))
 }
 
-/// Copies a group of clips to just after the span it covers, so repeating it tiles the song.
+/// Copies a group of clips later by the length of the time selection, else to just after the span
+/// the group covers, so repeating it tiles the song.
 fn duplicate_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = clip_list(s, p)?;
     let chosen: Vec<Clip> = list.iter().filter_map(|i| s.project.clips.get(*i).cloned()).collect();
     let from = chosen.iter().map(|c| c.start).min().unwrap_or(0);
-    let span = chosen.iter().map(Clip::end).max().unwrap_or(0).saturating_sub(from);
+    let span = match s.view.arrange.time {
+        Some((start, end)) => end.saturating_sub(start),
+        None => chosen.iter().map(Clip::end).max().unwrap_or(0).saturating_sub(from),
+    };
     let clips = &mut s.edit().clips;
     let first = clips.len();
     clips.extend(chosen.into_iter().map(|c| Clip { start: c.start.saturating_add(span).min(MAX_TICK), ..c }));
@@ -883,6 +900,28 @@ fn nudge_channel(s: &mut Session, p: &Value, up: bool) -> Result<Value> {
     Ok(json!({"channel": to}))
 }
 
+/// Reorders the whole rack; every channel keeps its notes, instrument and mixer track, and the
+/// focused channel stays focused.
+fn sort_channels(s: &mut Session, p: &Value) -> Result<Value> {
+    let by_name = match text(p, "by") {
+        Some("name") => true,
+        Some("insert") => false,
+        _ => return Err(Error::BadParam("by is name or insert".into())),
+    };
+    let was = channel_ids(s);
+    let focused = was.get(s.channel).copied();
+    let project = s.edit();
+    // Stable, so channels that tie keep the order they had.
+    if by_name {
+        project.channels.sort_by_cached_key(|c| (c.name.to_lowercase(), c.insert));
+    } else {
+        project.channels.sort_by_key(|c| c.insert);
+    }
+    project.follow_channels(&was);
+    s.channel = focused.and_then(|id| s.project.channels.iter().position(|c| c.id == id)).unwrap_or(s.channel);
+    Ok(json!({"channel": s.channel}))
+}
+
 /// Replaces the channel's steps in the first bar with one every `every` steps.
 fn fill_steps(s: &mut Session, p: &Value) -> Result<Value> {
     let every = need(p, "every")?.clamp(1.0, 64.0) as u32;
@@ -1061,6 +1100,23 @@ mod tests {
         // The copies follow the group's span (0 to 768) and are reported.
         assert_eq!(run(&mut s, "playlist.duplicateClips", json!({"clips": [0, 1]}))["clips"], json!([3, 4]));
         assert_eq!(spans(&s)[3..], [(0, 768), (1, 1152)]);
+
+        // A time selection spaces the copies by its length, wherever it lies: a one-bar clip at
+        // bar 3 with four bars selected repeats at bars 7 and 11.
+        let bar = 4 * loopcraft_project::PPQ;
+        let at = s.project.clips.len();
+        let fill = Clip { start: 2 * bar, len: bar, group: 0, ..s.project.clips[0].clone() };
+        s.edit().clips.push(fill);
+        run(&mut s, "playlist.selectTime", json!({"start": 20 * bar, "end": 24 * bar}));
+        let first = run(&mut s, "playlist.duplicateClips", json!({"clips": [at]}))["clips"][0].as_u64().unwrap_or_default();
+        run(&mut s, "playlist.duplicateClips", json!({"clips": [first]}));
+        let starts = |s: &Session| s.project.clips[at..].iter().map(|c| c.start).collect::<Vec<_>>();
+        assert_eq!(starts(&s), [2 * bar, 6 * bar, 10 * bar]);
+        // With the selection cleared the copies follow the clip's own span again.
+        run(&mut s, "playlist.selectTime", json!({}));
+        run(&mut s, "playlist.duplicateClips", json!({"clips": [at]}));
+        assert_eq!(starts(&s), [2 * bar, 6 * bar, 10 * bar, 3 * bar]);
+        s.edit().clips.truncate(at);
 
         assert_eq!(run(&mut s, "playlist.muteClips", json!({"clips": [0, 3]}))["muted"], true);
         assert_eq!(run(&mut s, "playlist.muteClips", json!({"clips": [0, 1]}))["muted"], true, "a mixed group mutes");
@@ -1578,6 +1634,54 @@ mod tests {
         let extra = run(&mut s, "channel.add", json!({"kind": "pluck", "name": "Harp"}))["channel"].as_u64().unwrap();
         assert_eq!(run(&mut s, "channel.routeToFree", json!({"channel": extra}))["insert"], 5);
         assert_eq!((s.project.mixer[5].name.as_str(), s.insert), ("Harp", 5));
+    }
+
+    #[test]
+    fn sorting_the_rack_reorders_rows_and_nothing_else() {
+        use loopcraft_audio::{Offline, PlayMode};
+        let mut s = Session::default();
+        for (i, (name, insert)) in [("Kick", 3), ("hats", 1), ("Bass", 2), ("Kick", 1)].into_iter().enumerate() {
+            run(&mut s, "channel.set", json!({"channel": i, "name": name, "insert": insert}));
+            run(&mut s, "note.add", json!({"channel": i, "start": i * 96, "key": 60 + i}));
+        }
+        run(&mut s, "channel.select", json!({"channel": 0}));
+        let ids = channel_ids(&s);
+        let project = s.project.clone();
+        let render = |s: &Session, insert| Offline::span_output(s.project.clone(), s.bank(), 22050, PlayMode::Pattern(0), None, 0.2, insert).run().0;
+        let stems = [1, 2, 3].map(|insert| (insert, render(&s, insert)));
+        let check_stems = |s: &Session| {
+            for (insert, expected) in &stems {
+                assert!(expected.peak() > 0.01, "insert {insert} must carry a note");
+                let actual = render(s, *insert);
+                assert!(actual.channels == expected.channels, "audio changed on insert {insert}");
+            }
+        };
+        let rows = |s: &Session| s.project.channels.iter().map(|c| (c.name.clone(), c.insert)).collect::<Vec<_>>();
+        let row = |name: &str, insert| (name.to_string(), insert);
+
+        let undo = s.undo.len();
+        assert_eq!(run(&mut s, "channel.sort", json!({"by": "name"}))["channel"], 3, "the focused channel stays focused");
+        assert_eq!(rows(&s), [row("Bass", 2), row("hats", 1), row("Kick", 1), row("Kick", 3)], "alphabetical, then by mixer track");
+        check_stems(&s);
+        assert_eq!(s.undo.len(), undo + 1, "one step");
+        let named = channel_ids(&s);
+        run(&mut s, "channel.sort", json!({"by": "insert"}));
+        assert_eq!(rows(&s), [row("hats", 1), row("Kick", 1), row("Bass", 2), row("Kick", 3)], "a tie keeps its order");
+        check_stems(&s);
+        assert_eq!(s.channel, 3);
+
+        // Each channel keeps its instrument, notes and mixer track, so the pattern sounds the same.
+        for id in ids {
+            let (was, now) = (project.channels.iter().find(|c| c.id == id), s.project.channels.iter().find(|c| c.id == id));
+            assert_eq!(was, now);
+            assert_eq!(project.patterns[0].notes.get(&id), s.project.patterns[0].notes.get(&id));
+        }
+
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(channel_ids(&s), named, "one undo brings the alphabetical order back");
+        for bad in [json!({}), json!({"by": "colour"})] {
+            assert!(matches!(s.execute("channel.sort", &bad), Err(Error::BadParam(_))), "{bad}");
+        }
     }
 
     #[test]

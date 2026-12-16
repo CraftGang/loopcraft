@@ -1255,11 +1255,14 @@ fn place(project: &mut Project, (parts, feeds): (Vec<Part>, &Feeds), file: &Sour
     // from where the file lands, on a playlist track that plays it and is free there
     // ([`playing_track`]); false when no track takes it.
     let steps = |project: &mut Project, name: String, target: Target, levels: Vec<(u32, f32)>, length: &dyn Fn(u32) -> u32| {
-        let length = length(levels.last().map_or(0, |(tick, _)| *tick)).clamp(1, MAX_TICK);
+        let curve_end = levels.last().map_or(0, |(tick, _)| *tick);
+        let length = length(curve_end).clamp(1, MAX_TICK);
         let Some(lane) = playing_track(project, at, at.saturating_add(length)) else { return false };
         let points = levels.into_iter().map(|(tick, level)| AutoPoint { mode: CurveMode::Hold, ..AutoPoint::at(tick, level) }).collect();
         project.automation.push(AutomationClip { name, target, points, ..AutomationClip::default() });
-        project.clips.push(clip(lane, at, length, ClipSource::Automation { index: project.automation.len() - 1 }));
+        let mut placement = clip(lane, at, length, ClipSource::Automation { index: project.automation.len() - 1 });
+        placement.audio.automation_trimmed = Some(length != curve_end.max(project.bars().at(at).len));
+        project.clips.push(placement);
         true
     };
 
