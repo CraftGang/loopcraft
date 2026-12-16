@@ -11,7 +11,8 @@
 //! is back in place to within the jitter of the callbacks. That holds for an input that ran on. One
 //! that stood still as well (both streams of one device, a sound server that went) captured less than
 //! the time that passed, and the time would cut into what came after: its lag has grown, and then no
-//! more is cut than it had captured by the time the output was back.
+//! more is cut than it had captured by the time the output was back. Nor does one that captured its
+//! first frame only during the pause, or after it, lose more than it captured in it.
 //!
 //! An output still gone as the take ends costs the take nothing: nothing follows that has to be in
 //! place.
@@ -62,7 +63,10 @@ impl Pause {
         let frames = |time: u64| (time as f64 * f64::from(rate) / 1e6).round() as u64;
         // The frames captured by a time, those of a block that is still to be handed over too.
         let by = |time: u64, lag: i64| frames(u64::try_from(signed(time).saturating_sub(lag)).unwrap_or(0));
-        let (from, time) = (by(self.from, before), self.to.saturating_sub(self.from));
+        // An input that captured nothing until some time into the pause (its lag is when that was) lost
+        // only what came from there on, and nothing if that was after it.
+        let start = self.from.max(u64::try_from(before).unwrap_or(0));
+        let (from, time) = (by(start, before), self.to.saturating_sub(start));
         let half_block = (input_block as f64 * 5e5 / f64::from(rate.max(1))) as u64;
         let slack = JITTER.min(half_block).saturating_add(time / DRIFT);
         let ran_on = after.is_some_and(|after| after.saturating_sub(before) <= signed(slack));
@@ -178,9 +182,10 @@ impl SongClock {
             }
         }
         let (block, first) = (self.input_block.load(Relaxed), self.first_lag.load(Relaxed));
-        // (A song that stopped before the take's first block was handed over: that block tells the lag.)
-        let before = |pause: &Pause| if pause.lag == UNKNOWN { first } else { pause.lag };
-        pauses.into_iter().map(|(pause, after)| pause.cut(before(&pause), after, rate, block)).filter(|range| !range.is_empty()).collect()
+        // (A song that stopped before the take's first block was handed over: that block tells the lag,
+        // or those after the pause if it came late.)
+        let before = |pause: &Pause, after: Option<i64>| if pause.lag == UNKNOWN { first.min(after.unwrap_or(first)) } else { pause.lag };
+        pauses.into_iter().map(|(pause, after)| pause.cut(before(&pause, after), after, rate, block)).filter(|range| !range.is_empty()).collect()
     }
 }
 
@@ -343,5 +348,50 @@ mod tests {
                 assert_eq!(unequal(output, input, late, 3000, 2495), one(48000..48000 + 505 * 48), "{blocks}: the input is back first");
             }
         }
+    }
+
+    /// A take begins with the output gone until 2 s, and the input (blocks of `input` ms, the first
+    /// `late` ms late) captures from `input_back` (ms) on.
+    fn nothing_before(output: u64, input: u64, late: u64, input_back: u64) -> Vec<Range<u64>> {
+        let clock = SongClock::default();
+        clock.begin(ms(0));
+        let mut calls: Vec<(u64, bool)> = (2000..4000).step_by(output as usize).map(|at| (at, false)).collect();
+        let first = input_back + input;
+        calls.extend((first..4000).step_by(input as usize).map(|at| (if at == first { at + late } else { at }, true)));
+        calls.sort();
+        for (at, is_input) in calls {
+            if is_input {
+                clock.capture(ms(at), (input * 48) as usize, 48000.0);
+            } else {
+                clock.render(ms(at), output as f64 / 1000.0, at == 2000);
+            }
+        }
+        clock.end(48000)
+    }
+
+    #[test]
+    fn an_input_first_heard_after_the_song_stopped_loses_only_what_it_captured_before_the_song_was_back() {
+        for (output, input) in [(10, 40), (40, 10), (10, 10), (20, 50), (50, 20)] {
+            for late in [0, 8] {
+                // Back with the output or after it, shortly before it, a second before it, and there all along.
+                for (input_back, cut) in [(2000, 0), (2500, 0), (1995, 5), (1000, 1000), (0, 2000)] {
+                    let cuts = nothing_before(output, input, late, input_back);
+                    let expected: Vec<_> = Some(0..cut * 48).into_iter().filter(|cut| !cut.is_empty()).collect();
+                    assert_eq!(cuts, expected, "output {output} ms, input {input} ms from {input_back} ms, the first block {late} ms late");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_input_first_heard_in_a_second_outage_is_cut_for_that_one_only() {
+        let clock = SongClock::default();
+        clock.begin(ms(0));
+        // The song plays from 1 s to 1.1 s with no input yet, which is back at 2 s, and the output at 3 s.
+        (0..10).for_each(|n| clock.render(ms(1000 + n * 10), 0.01, n == 0));
+        input_alone(&clock, 2010, 99);
+        both(&clock, 3000, 4000);
+        let cut = clock.end(48000);
+        assert!(cut.len() == 1 && cut[0] == (0..48000), "{cut:?}");
     }
 }
