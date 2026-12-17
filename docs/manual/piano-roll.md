@@ -116,6 +116,11 @@ With neither selection active, they edit every note.
 A dialog shows the tool's settings with small buttons to step each value, says what it will act on,
 and has **Apply** (<kbd>Enter</kbd>) and **Close** (<kbd>Esc</kbd>). Apply is one undo step.
 
+**Strum** delays each note of a chord a little more than the one before it. A positive amount
+plays the chord from low to high, a negative amount from high to low. With **Alternate** on,
+each chord goes the other way from the chord before it. Single notes are not chords, so they keep
+their timing and do not change the direction.
+
 ![The Arpeggiate dialog](images/piano-roll-dialog.png)
 
 ## Note properties
