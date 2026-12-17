@@ -55,7 +55,8 @@ A click on the piano roll's ruler places the cursor. Nothing has to be playing.
 ## Recording notes
 
 1. Pattern mode, select the channel, arm **Record** (<kbd>Shift</kbd>+<kbd>R</kbd>), press Play.
-2. Play. The notes land in the looping pattern, on the grid.
+2. Play. The notes land in the looping pattern: as played when the toolbar's Snap is Line, on its
+   grid when it is Step, Beat or Bar.
 3. Stop. The take is one undo step. **Tools ▸ Macros ▸ Cancel recording** throws the take away
    instead.
 

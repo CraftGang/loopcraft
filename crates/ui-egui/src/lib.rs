@@ -1667,7 +1667,8 @@ impl LoopcraftApp {
     }
 
     /// A key going down or up as [`Self::play`] has it, the pedal aside. With Record armed and a
-    /// pattern playing, what is played is written into that pattern, snapped to the grid; what
+    /// pattern playing, what is played is written into that pattern, snapped to the grid (as
+    /// played under Line); what
     /// else a key does while recording (starting a song that waits for input, step edit) is the
     /// engine's `record.key`.
     fn sound(&mut self, note: u8, on: bool, vel: Option<f32>) {
@@ -1690,6 +1691,8 @@ impl LoopcraftApp {
                     }
                     // A note held across the loop point ends at the pattern's end.
                     let end = if tick < start { f64::from(self.session.project.pattern_len(self.session.pattern)) } else { tick };
+                    // Line snaps edits to the editor's lines but leaves played timing as it was played.
+                    let grid = if self.session.view.snap == Snap::Auto { 1 } else { grid };
                     let begin = snap(start as f32 + grid as f32 / 2.0, grid);
                     let len = (snap((end - start) as f32 + grid as f32 / 2.0, grid)).max(grid);
                     self.record(json!({"channel": channel, "start": begin, "key": note, "len": len, "vel": vel}));
@@ -3421,6 +3424,29 @@ mod tests {
         app.play(72, true, None);
         app.play(72, false, None);
         assert_eq!(notes(&app).last(), Some(&(3 * BEAT, 72, BEAT)));
+    }
+
+    #[test]
+    fn a_take_keeps_its_played_timing_under_line_and_follows_the_step_grid_under_step() {
+        let (mut app, _) = app("line-take");
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        // One tick is 250 frames: press at tick 10, let go at tick 41.
+        let take = |app: &mut LoopcraftApp, key: u8| {
+            advance(app, 2500);
+            app.play(key, true, None);
+            advance(app, 7750);
+            app.play(key, false, None);
+            advance(app, 96000 - 10250);
+        };
+        assert_eq!(app.session.view.snap, Snap::Auto);
+        take(&mut app, 60);
+        assert_eq!(notes(&app), [(10, 60, 31)], "Line leaves the take as played");
+        assert_eq!(app.snap_grid(STEP, app.session.project.bar_ticks()), STEP, "edits under Line still snap to the editor's lines");
+
+        app.session.view.snap = Snap::Step;
+        take(&mut app, 62);
+        assert!(notes(&app).contains(&(0, 62, STEP)), "Step rounds the take to steps: {:?}", notes(&app));
     }
 
     #[test]
