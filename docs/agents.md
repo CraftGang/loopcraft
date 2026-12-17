@@ -138,7 +138,7 @@ An audio clip's own fields are part of the clip in `engine.inspect` (`project.cl
 
 | Command | Parameters |
 |---|---|
-| `playlist.clipProps` | `clip`, and any of `gain` (dB), `fade_in`, `fade_out` (ticks), `curve_in`, `curve_out`, `reversed`, `transpose` (semitones, ±24), `fine` (cents, ±100), and one of `stretch` (0.25 to 4), `len` (ticks to stretch the clip to) or `bars`. A new stretch scales the clip's `len`, `offset` and fades; the answer has the `audio` fields and `len` |
+| `playlist.clipProps` | `clip`, or `clips` (a list, with the rest of their groups; `inSight`; clips that are not audio are passed over), and any of `gain` (dB), `gain_by` (dB added to each clip's gain, held to −48 to 24), `fade_in`, `fade_out` (ticks), `curve_in`, `curve_out`, `reversed`, `transpose` (semitones, ±24), `fine` (cents, ±100), and one of `stretch` (0.25 to 4), `len` (ticks to stretch the clip to) or `bars`. One undo step for all the clips. A new stretch scales the clip's `len`, `offset` and fades; the answer has the `audio` fields and `len`, or for `clips` the audio clips changed (`clips`) |
 | `playlist.crossfade` | `clips` (those of them that overlap or meet) or `clip` (with its neighbours), `curve?` (`equalPower`), `len?` (ticks two clips that only meet are made to overlap by; 24). Answers `crossfades`: `[{from, to, len}]`. An error when nothing can be crossed |
 | `playlist.split` | `clips`, `tick?` (the playhead). Cuts those the tick lies inside; answers `clips`, the new parts last |
 | `playlist.chop` | `clip`, `sensitivity?` (0 to 1; 0.5). Answers `clips`: the clip and the parts after it |
@@ -465,7 +465,7 @@ Menus and lists are controls while they are open:
 | The handles of an audio clip: its fades and its gain | `playlist.clip<n>.fadeIn`, `playlist.clip<n>.fadeOut` (drag along the clip; with `alt`, up or down by more than 6 pixels picks the curve), `playlist.clip<n>.gain` (drag up or down, 4 pixels a decibel; a double-click is 0 dB) |
 | The dialog of a clip tool that takes numbers (`playlist.menu.consolidate`, `.pitch`, `.fitBars`, `.chop`, `.stripSilence`) | `piano.dialog.<param>` with `.less` and `.more`, `piano.dialog.go`, `piano.dialog.cancel`: the piano roll's tool dialog, on a clip. Its settings are in `view.piano.dialog` |
 | The piano roll's Tools menu (also a right-click on empty space), and its View menu | `piano.menu.<item>`, `piano.view.<item>` |
-| The submenus of those menus, which open on a click | `piano.menu.chord`, `piano.menu.flip`, `piano.menu.transpose` (entries `piano.menu.<submenu>.<item>`: `piano.menu.transpose.octaveUp`); a clip's `playlist.menu.gain` (entries `playlist.menu.gain<dB>`: `playlist.menu.gain-6`) and `playlist.menu.fadeCurve` (`playlist.menu.curveLinear`, `curveEqualPower`, `curveSCurve`); a track's `playlist.track<n>.menu.height` |
+| The submenus of those menus, which open on a click | `piano.menu.chord`, `piano.menu.flip`, `piano.menu.transpose` (entries `piano.menu.<submenu>.<item>`: `piano.menu.transpose.octaveUp`); a clip's `playlist.menu.gain` (entries `playlist.menu.gain<dB>`: `playlist.menu.gain-6`, and `playlist.menu.gainUp`, `playlist.menu.gainDown`) and `playlist.menu.fadeCurve` (`playlist.menu.curveLinear`, `curveEqualPower`, `curveSCurve`); a track's `playlist.track<n>.menu.height` |
 
 `<item>` is the entry's label in camel case (`Rotate left` is `rotateLeft`) or the id of what it
 stands for (a plugin kind, `color<n>`).

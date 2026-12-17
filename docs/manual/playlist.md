@@ -118,7 +118,7 @@ Its menu adds:
 |---|---|
 | Edit sample… | Opens the [audio editor](audio-editor.md) |
 | Reverse / Play forwards | |
-| Gain | The clip's own level |
+| Gain | The clip's own level. With several clips selected it sets each audio clip of the selection to the level chosen, or moves each up or down 1 dB from where it is, as one undo step |
 | Remove fades | |
 | Fade curve | Straight, equal power or S-curve, for both fades |
 | Crossfade | Fades the clip into its neighbours: see [Crossfades](#crossfades) |

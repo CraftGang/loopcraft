@@ -20,11 +20,13 @@ use loopcraft_audiofile::WavFormat;
 use loopcraft_dsp::edit::{self, CURVES, Curve, Edit, MAX_REPAIR, RATES};
 use loopcraft_dsp::{AudioBuffer, Quality};
 use loopcraft_project::{
-    CLIP_FINE, CLIP_STRETCH, CLIP_TRANSPOSE, Channel, ClipSource, EffectSlot, MAX_TICK, Plugin, PluginKind, Tick, drum_pads, sampler, slicer,
+    AudioProps, CLIP_FINE, CLIP_STRETCH, CLIP_TRANSPOSE, Channel, Clip, ClipSource, EffectSlot, FadeCurve, MAX_TICK, Plugin, PluginKind, Tick, drum_pads,
+    sampler, slicer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::arrange::{clip_at, clip_list};
 use crate::audiochain::{BatchJob, EffectJob, MAX_BATCH, Marks, Op, Work};
 use crate::commands::{Command, cmd, flag, index, missing, need, no_history, num, set_f32, text, tick, whole};
 use crate::{Error, Result, Session, jobs};
@@ -137,7 +139,7 @@ pub const COMMANDS: &[Command] = &[
         "Audio clip properties",
         "",
         "",
-        "clip (an audio clip), gain? (dB, -48–24), fade_in?, fade_out? (ticks), curve_in?, curve_out? (linear|equalPower|sCurve), reversed?, transpose? (semitones, -24–24), fine? (cents, -100–100), stretch? (0.25–4 times as long at the same pitch; 1 = none) | len? (ticks the clip is stretched to last) | bars? (likewise, in bars)",
+        "clip (an audio clip) | clips (several, with the rest of their groups; those not audio are passed over), inSight?, gain? (dB, -48–24), gain_by? (dB added to each clip's gain), fade_in?, fade_out? (ticks), curve_in?, curve_out? (linear|equalPower|sCurve), reversed?, transpose? (semitones, -24–24), fine? (cents, -100–100), stretch? (0.25–4 times as long at the same pitch; 1 = none) | len? (ticks the clip is stretched to last) | bars? (likewise, in bars)",
         clip_props,
     ),
 ];
@@ -1105,14 +1107,50 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(value)
 }
 
+/// Sets the properties of one audio clip (`clip`), or of each audio clip of several (`clips`), as one undo step.
 fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = need(p, "clip")? as usize;
-    let clip = s.project.clips.get(i).ok_or_else(|| missing("clip", i))?;
-    if !matches!(clip.source, ClipSource::Audio { .. }) {
-        return Err(Error::BadParam(format!("clip {i} is not an audio clip")));
+    let many = p.get("clips").is_some();
+    let chosen = if many { clip_list(s, p)? } else { vec![clip_at(s, p)?.0] };
+    let (curve_in, curve_out) = (crate::clips::curve(p, "curve_in")?, crate::clips::curve(p, "curve_out")?);
+    let mut changes = Vec::new();
+    let mut audio_clips = Vec::new();
+    for i in chosen {
+        let Some(clip) = s.project.clips.get(i).filter(|c| matches!(c.source, ClipSource::Audio { .. })) else {
+            // A selection may hold pattern and automation clips too: those are passed over.
+            if many {
+                continue;
+            }
+            return Err(Error::BadParam(format!("clip {i} is not an audio clip")));
+        };
+        let (audio, len, offset) = clip_change(s, p, clip, curve_in, curve_out);
+        if (audio, len, offset) != (clip.audio, clip.len, clip.offset) {
+            changes.push((i, audio, len, offset));
+        }
+        audio_clips.push((i, audio, len));
     }
+    let Some(&(i, audio, len)) = audio_clips.first() else {
+        return Err(Error::BadParam("none of the clips is an audio clip".into()));
+    };
+    // Nothing new is no step to undo.
+    if !changes.is_empty() {
+        let clips = &mut s.edit().clips;
+        for (i, audio, len, offset) in changes {
+            if let Some(clip) = clips.get_mut(i) {
+                (clip.audio, clip.len, clip.offset) = (audio, len, offset);
+            }
+        }
+    }
+    Ok(if many { json!({"clips": audio_clips.iter().map(|(i, ..)| i).collect::<Vec<_>>()}) } else { json!({"clip": i, "audio": audio, "len": len}) })
+}
+
+/// What `clip_props` makes of one audio clip: its properties, length and offset into its sample.
+fn clip_change(s: &Session, p: &Value, clip: &Clip, curve_in: Option<FadeCurve>, curve_out: Option<FadeCurve>) -> (AudioProps, Tick, Tick) {
     let (mut audio, mut len, mut offset) = (clip.audio, clip.len, clip.offset);
     set_f32(p, "gain", &mut audio.gain, CLIP_GAIN_DB.0, CLIP_GAIN_DB.1);
+    // A relative change: each clip goes up or down by as many decibels from where it is.
+    if let Some(by) = num(p, "gain_by").filter(|by| by.is_finite()) {
+        audio.gain = (audio.gain + by as f32).clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1);
+    }
     set_f32(p, "transpose", &mut audio.transpose, -CLIP_TRANSPOSE, CLIP_TRANSPOSE);
     set_f32(p, "fine", &mut audio.fine, -CLIP_FINE, CLIP_FINE);
     // A stretch is asked for as a factor, or as the length the clip is to have (`name`: what the Fit to bars prompt hands over).
@@ -1129,17 +1167,10 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
     for (key, fade) in [("fade_in", &mut audio.fade_in), ("fade_out", &mut audio.fade_out)] {
         *fade = tick(p, key).map_or(*fade, |ticks| ticks.min(len));
     }
-    for (key, shape) in [("curve_in", &mut audio.curve_in), ("curve_out", &mut audio.curve_out)] {
-        *shape = crate::clips::curve(p, key)?.unwrap_or(*shape);
-    }
+    audio.curve_in = curve_in.unwrap_or(audio.curve_in);
+    audio.curve_out = curve_out.unwrap_or(audio.curve_out);
     audio.reversed = flag(p, "reversed").unwrap_or(audio.reversed);
-    // Nothing new is no step to undo.
-    if (audio, len, offset) != (clip.audio, clip.len, clip.offset)
-        && let Some(clip) = s.edit().clips.get_mut(i)
-    {
-        (clip.audio, clip.len, clip.offset) = (audio, len, offset);
-    }
-    Ok(json!({"clip": i, "audio": audio, "len": len}))
+    (audio, len, offset)
 }
 
 #[cfg(test)]
@@ -1337,5 +1368,39 @@ mod tests {
         // A project from before clips had properties loads with none.
         let old: loopcraft_project::Clip = serde_json::from_str(r#"{"track": 0, "start": 0, "len": 96, "source": {"type": "audio", "channel": 1}}"#).unwrap();
         assert_eq!(old.audio, AudioProps::default());
+    }
+
+    #[test]
+    fn gain_is_set_or_offset_across_selected_clips_one_undo_step_each() {
+        let (mut s, _, i) = session("clip-gains");
+        // Three clips of the one sample, and a pattern clip.
+        for (start, gain) in [(0, -9), (384, -3), (768, -1)] {
+            let c = s.execute("playlist.addClip", &json!({"audio": i, "track": 0, "start": start, "len": 384})).unwrap()["clip"].as_u64().unwrap();
+            s.execute("playlist.clipProps", &json!({"clip": c, "gain": gain})).unwrap();
+        }
+        s.execute("playlist.addClip", &json!({"track": 1, "start": 0})).unwrap();
+        let gains = |s: &Session| s.project.clips.iter().take(3).map(|c| c.audio.gain).collect::<Vec<_>>();
+        let steps = s.history().0.len();
+
+        let out = s.execute("playlist.clipProps", &json!({"clips": [0, 1, 3], "gain_by": 2})).unwrap();
+        assert_eq!(out["clips"], json!([0, 1]), "the pattern clip is passed over");
+        assert_eq!(gains(&s), [-7.0, -1.0, -1.0], "the third clip of the sample keeps its gain");
+        s.execute("playlist.clipProps", &json!({"clips": [0, 1], "gain": -6})).unwrap();
+        assert_eq!(gains(&s), [-6.0, -6.0, -1.0]);
+        assert_eq!(s.history().0.len(), steps + 2, "each is one step");
+        // An offset is held to the range; the same again is no step.
+        s.execute("playlist.clipProps", &json!({"clips": [0], "gain_by": 99})).unwrap();
+        assert_eq!(gains(&s)[0], CLIP_GAIN_DB.1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("playlist.clipProps", &json!({"clips": [0, 1], "gain": -6})).unwrap();
+        assert_eq!(s.history().0.len(), steps + 2);
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(gains(&s), [-7.0, -1.0, -1.0]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(gains(&s), [-9.0, -3.0, -1.0]);
+        for bad in [json!({"clips": [3], "gain": 1}), json!({"clips": [], "gain": 1}), json!({"clips": [9], "gain": 1})] {
+            assert!(s.execute("playlist.clipProps", &bad).is_err(), "{bad}");
+        }
     }
 }

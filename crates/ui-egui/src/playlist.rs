@@ -1707,7 +1707,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     let point_menu = app.curves.menu;
     let menu = app.playlist.menu.and_then(|(i, tick)| Some((i, tick, project.clips.get(i)?)));
-    // Mute and duplicate take the whole selection when the clip is part of it.
+    // Mute, duplicate and gain take the whole selection when the clip is part of it.
     let group = menu.map_or(Vec::new(), |(i, ..)| if app.playlist.selected.contains(&i) { app.playlist.selected.clone() } else { vec![i] });
     let playhead = app.transport.tick as u32;
     let mut action: Option<(&str, Value)> = None;
@@ -1775,10 +1775,18 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             if item(ui, "reverse", if audio.reversed { "Play forwards" } else { "Reverse" }, true) {
                 action = Some(("playlist.clipProps", json!({"clip": i, "reversed": !audio.reversed})));
             }
+            // Gain sets, or moves by a decibel, every audio clip of the selection.
+            let gains = || group.iter().filter_map(|&c| project.clips.get(c)).filter(|c| matches!(c.source, ClipSource::Audio { .. })).map(|c| c.audio.gain);
             let gain = widgets::sub_menu(ui, "Gain", |ui| {
                 for db in CLIP_GAINS {
-                    if item(ui, &format!("gain{db}"), &format!("{db:+} dB"), audio.gain != db) {
-                        action = Some(("playlist.clipProps", json!({"clip": i, "gain": db})));
+                    if item(ui, &format!("gain{db}"), &format!("{db:+} dB"), gains().any(|g| g != db)) {
+                        action = Some(("playlist.clipProps", json!({"clips": group, "gain": db, "inSight": true})));
+                    }
+                }
+                ui.separator();
+                for (id, label, by, room) in [("gainUp", "Up 1 dB", 1, CLIP_GAIN_DB.1), ("gainDown", "Down 1 dB", -1, CLIP_GAIN_DB.0)] {
+                    if item(ui, id, label, gains().any(|g| g != room)) {
+                        action = Some(("playlist.clipProps", json!({"clips": group, "gain_by": by, "inSight": true})));
                     }
                 }
             });
