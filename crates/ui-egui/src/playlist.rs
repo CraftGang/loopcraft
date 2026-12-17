@@ -1907,6 +1907,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if item(ui, "selectSource", "Select all of this source", true) {
             alike = Some(&clip.source);
         }
+        for (id, label, command) in [
+            ("selectStacked", "Select stacked clips", "playlist.selectStacked"),
+            ("selectOverlapping", "Select overlapping clips", "playlist.selectOverlapping"),
+        ] {
+            if item(ui, id, label, true) {
+                action = Some((command, json!({})));
+            }
+        }
         for (id, label, entry) in subs {
             widgets::submenu(app, ui, id, label, &entry);
         }
@@ -2054,6 +2062,33 @@ mod tests {
         visible_focus(&rig, "none");
         press(&mut rig, Key::Enter);
         assert_eq!(rig.app().session.project.tracks[0].insert, None);
+    }
+
+    /// A stack of two on the first track, a partial overlap on the second, a pair that only touch on the
+    /// third: the clip menu selects what lies over a lower clip.
+    #[test]
+    fn the_clip_menu_selects_stacked_and_overlapping_clips() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 0), (0, 0), (1, 0), (1, 192), (2, 0), (2, 384), (1, 576)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start, "len": 384}));
+        }
+        rig.run("playlist.muteClips", json!({"clips": [0], "muted": true}));
+        rig.run("playlist.group", json!({"clips": [0, 1]}));
+        assert!(loopcraft_engine::workspace::groups_on());
+        // (The last clip only touches the end of the overlap.)
+        for (item, selected) in [("selectStacked", [1].as_slice()), ("selectOverlapping", &[1, 3])] {
+            rig.click("playlist.clip4.menu");
+            rig.click(&format!("playlist.menu.{item}"));
+            assert_eq!(rig.app().playlist.selected, selected, "{item}");
+        }
+        let lower = rig.app().session.project.clips[0].clone();
+        rig.run("options.groups", json!({"on": false}));
+        rig.send("ui.move", json!({"id": "playlist.clip4"}));
+        rig.key("Delete");
+        rig.run("options.groups", json!({"on": true}));
+        let clips = &rig.app().session.project.clips;
+        assert_eq!(clips.len(), 5);
+        assert_eq!(clips[0], lower);
     }
 
     /// Only the playlist's own keys and drags: the preferences are one per process, and other tests rebind shortcuts.
