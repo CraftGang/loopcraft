@@ -38,7 +38,12 @@ pub fn selection(s: &Session) -> Vec<usize> {
 
 /// The group names in use, sorted.
 pub fn groups(project: &loopcraft_project::Project) -> Vec<&str> {
-    let mut groups: Vec<&str> = project.channels.iter().map(|c| c.group.as_str()).filter(|g| !g.is_empty()).collect();
+    named(project.channels.iter().map(|c| c.group.as_str()))
+}
+
+/// The names of `groups` that are not empty, sorted and each once.
+pub(crate) fn named<'a>(groups: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut groups: Vec<&str> = groups.filter(|g| !g.is_empty()).collect();
     groups.sort_unstable();
     groups.dedup();
     groups

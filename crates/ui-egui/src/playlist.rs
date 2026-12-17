@@ -11,7 +11,7 @@
 //! inside it to slide what it plays under it. Two that are crossed over show an X where they overlap.
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use loopcraft_engine::{Held, PLAYLIST_GRID, prefs};
+use loopcraft_engine::{Held, PLAYLIST_GRID, patterns, prefs};
 use loopcraft_project::{CLIP_GAIN_DB, Channel, ClipSource, FadeCurve, Project, Section, TRACK_H, TRACK_HEIGHTS, Track, TrackGroup};
 use serde_json::{Value, json};
 
@@ -745,8 +745,25 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let item = |row: usize| focus::Cell::at(listed, 0, row).stop(listed);
     p.rect_filled(picker, 0.0, t::INSET());
     let (row_hint, key_hint) = open_hints(prefs::always_piano_roll());
-    for (i, pat) in project.patterns.iter().enumerate() {
-        let row = Rect::from_min_size(picker.min + vec2(6.0, 6.0 + PICK_ROW * i as f32), vec2(picker.width() - 12.0, PICK_ROW - 3.0));
+    // While patterns are filed in groups, a filter over the list shows every pattern or one group's.
+    let groups = patterns::groups(&project);
+    let mut head = 6.0;
+    if !groups.is_empty() {
+        let options: Vec<&str> = std::iter::once("All patterns").chain(groups.iter().copied()).collect();
+        let current = patterns::shown_group(&app.session).and_then(|g| groups.iter().position(|name| *name == g)).map_or(0, |n| n + 1);
+        let filter = Rect::from_min_size(picker.min + vec2(6.0, 6.0), vec2(picker.width() - 12.0, 22.0));
+        let shown_as = options.get(current).copied().unwrap_or_default();
+        if let Some(n) =
+            widgets::dropdown(app, ui, "playlist.patternFilter", filter, shown_as, &options, Some(current), "Pattern group: the patterns the picker lists")
+        {
+            app.exec("pattern.filter", if n == 0 { json!({}) } else { json!({"group": options.get(n)}) });
+        }
+        head += 26.0;
+    }
+    let shown = patterns::shown(&app.session);
+    for (n, &i) in shown.iter().enumerate() {
+        let Some(pat) = project.patterns.get(i) else { continue };
+        let row = Rect::from_min_size(picker.min + vec2(6.0, head + PICK_ROW * n as f32), vec2(picker.width() - 12.0, PICK_ROW - 3.0));
         if row.bottom() > picker.bottom() {
             break;
         }
@@ -754,7 +771,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // double-click does. (Which key pressed it is read before the press spends the key.)
         let enter = ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter));
         let resp = widgets::hit(app, ui, &format!("playlist.pattern{i}"), row, Sense::click(), row_hint);
-        app.focus.cell(ui, resp.id, item(i));
+        app.focus.cell(ui, resp.id, item(n));
         let selected = app.session.pattern == i && app.playlist.source.is_none();
         // To a screen reader the row is the pattern by name, a button that is pressed while the
         // pattern is the one selected for placing (pressing it selects it).
@@ -771,7 +788,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let lit = selected || resp.contains_pointer();
         let open =
             widgets::bare_button(app, ui, &format!("playlist.pattern{i}.open"), key, Icon::Draw, false, if lit { t::TEXT() } else { t::TEXT_DIM() }, key_hint);
-        app.focus.cell(ui, open.id, focus::Cell::at(listed, 1, i).stop(listed));
+        app.focus.cell(ui, open.id, focus::Cell::at(listed, 1, n).stop(listed));
         widgets::access(app, ui, open.id, |node| node.set_label(format!("Open {} for editing", pat.name)));
         let keyed = resp.clicked() && !resp.clicked_by(PointerButton::Primary);
         if resp.double_clicked() || keyed && enter || open.clicked() {
@@ -784,8 +801,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Automation clips follow the patterns in the picker.
     app.playlist.source = app.playlist.source.filter(|i| *i < project.automation.len());
     for (i, auto) in project.automation.iter().enumerate() {
-        let row =
-            Rect::from_min_size(picker.min + vec2(6.0, 14.0 + PICK_ROW * (project.patterns.len() + i) as f32), vec2(picker.width() - 12.0, PICK_ROW - 3.0));
+        let row = Rect::from_min_size(picker.min + vec2(6.0, head + 8.0 + PICK_ROW * (shown.len() + i) as f32), vec2(picker.width() - 12.0, PICK_ROW - 3.0));
         if row.bottom() > picker.bottom() {
             break;
         }
@@ -797,7 +813,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             Sense::click(),
             "Automation clip: click to select it, then click the grid to place it; right-click to delete",
         );
-        app.focus.cell(ui, resp.id, item(project.patterns.len() + i));
+        app.focus.cell(ui, resp.id, item(shown.len() + i));
         let selected = app.playlist.source == Some(i);
         picked(&p, picker, row, selected, resp.hovered(), t::rgb_of(auto.color));
         let mark = Rect::from_min_size(row.min, vec2(4.0, row.height()));
@@ -1921,6 +1937,30 @@ mod tests {
     use super::*;
     use crate::ControlRequest;
     use loopcraft_engine::Session;
+
+    #[test]
+    fn the_picker_filter_lists_one_group_of_patterns() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for name in ["B", "C"] {
+            rig.run("pattern.add", json!({"name": name}));
+        }
+        assert!(!rig.has("playlist.patternFilter"), "no filter while no pattern is in a group");
+        for pattern in [0, 2] {
+            rig.run("pattern.group", json!({"pattern": pattern, "group": "Drums"}));
+        }
+        rig.frames(2);
+        rig.click("playlist.patternFilter");
+        rig.click("playlist.patternFilter.1");
+        assert_eq!(rig.app().session.view.arrange.patterns.as_deref(), Some("Drums"));
+        assert!(rig.has("playlist.pattern0") && rig.has("playlist.pattern2") && !rig.has("playlist.pattern1"));
+        // The members close up in the list, and each is still the one selected for placing.
+        assert_eq!(rig.rect("playlist.pattern2").top() - rig.rect("playlist.pattern0").top(), PICK_ROW);
+        rig.click("playlist.pattern2");
+        assert_eq!(rig.app().session.pattern, 2);
+        rig.click("playlist.patternFilter");
+        rig.click("playlist.patternFilter.0");
+        assert!(rig.app().session.view.arrange.patterns.is_none() && rig.has("playlist.pattern1"));
+    }
 
     #[test]
     fn keyboard_focus_scrolls_the_mixer_track_menu_before_assignment() {

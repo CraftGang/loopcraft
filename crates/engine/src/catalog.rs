@@ -55,6 +55,8 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("Patterns/Quick render as audio clip", "pattern.quickRender"),
     ("Patterns/Render as audio clip", "pattern.render"),
     ("Patterns/Render and replace", "pattern.renderAndReplace"),
+    ("Patterns/Group selected", "pattern.group"),
+    ("Patterns/Ungroup selected", "pattern.ungroup"),
     ("View/Playlist", "view.playlist"),
     ("View/Piano roll", "view.pianoRoll"),
     ("View/Channel rack", "view.channelRack"),
@@ -229,7 +231,7 @@ mod tests {
     use super::*;
 
     /// The floor only ever rises: raise it whenever commands land.
-    const FLOOR: usize = 117;
+    const FLOOR: usize = 119;
 
     #[test]
     fn parity_never_drops() {

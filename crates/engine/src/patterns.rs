@@ -1,15 +1,16 @@
 //! Keeping the list of patterns in order: moving one to another place, merging two and clearing
-//! out the ones nothing uses. (Adding, cloning, deleting, splitting and the rest are in
-//! `commands.rs`; deleting goes through [`relist`] here.)
+//! out the ones nothing uses; filing them in named groups and the picker's filter that shows one.
+//! (Adding, cloning, deleting, splitting and the rest are in `commands.rs`; deleting goes through
+//! [`relist`] here.)
 //!
 //! A playlist clip names its pattern by its place in the list, and so does the session's
 //! selection: whatever moves or removes patterns goes through [`relist`], which renumbers both.
 //! (The playlist's clipboard finds its patterns again by itself: see `arrange::relocate`.)
 
-use loopcraft_project::{ClipSource, MAX_PATTERN_BARS, Pattern};
+use loopcraft_project::{ClipSource, MAX_PATTERN_BARS, Pattern, Project};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, index, missing};
+use crate::commands::{Command, cmd, index, missing, no_history, text};
 use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
@@ -23,7 +24,57 @@ pub const COMMANDS: &[Command] = &[
         merge,
     ),
     cmd("pattern.removeUnused", "Delete unused", "Patterns/Delete unused", "", "", remove_unused),
+    cmd(
+        "pattern.group",
+        "Group selected",
+        "Patterns/Group selected",
+        "",
+        "pattern?, group (a name; a new name makes the group; empty takes it out of its group)",
+        group,
+    ),
+    cmd("pattern.ungroup", "Ungroup selected", "Patterns/Ungroup selected", "", "pattern?", |s, p| group(s, &with_group(p, ""))),
+    no_history(cmd("pattern.filter", "Show pattern group", "", "", "group? (a group's name; every pattern when omitted)", filter)),
 ];
+
+/// The pattern group names in use, sorted.
+pub fn groups(project: &Project) -> Vec<&str> {
+    crate::steps::named(project.patterns.iter().map(|p| p.group.as_str()))
+}
+
+/// The group the playlist's picker shows, while a pattern is in it.
+pub fn shown_group(s: &Session) -> Option<&str> {
+    s.view.arrange.patterns.as_deref().filter(|group| s.project.patterns.iter().any(|p| p.group == *group))
+}
+
+/// The patterns the picker lists, by place: the shown group's, else every one.
+pub fn shown(s: &Session) -> Vec<usize> {
+    let group = shown_group(s);
+    (0..s.project.patterns.len()).filter(|&i| group.is_none_or(|g| s.project.patterns[i].group == g)).collect()
+}
+
+fn with_group(p: &Value, name: &str) -> Value {
+    let mut q = p.as_object().cloned().unwrap_or_default();
+    q.insert("group".into(), json!(name));
+    Value::Object(q)
+}
+
+fn group(s: &mut Session, p: &Value) -> Result<Value> {
+    // `name` is what the menu's prompt hands over.
+    let name = text(p, "group").or_else(|| text(p, "name")).ok_or_else(|| Error::BadParam("'group' (a name; empty is none) is required".into()))?;
+    let name: String = name.trim().chars().take(32).collect();
+    let i = place(s, p, "pattern", s.pattern)?;
+    s.edit().patterns.get_mut(i).ok_or_else(|| missing("pattern", i))?.group.clone_from(&name);
+    Ok(json!({"pattern": i, "group": name}))
+}
+
+fn filter(s: &mut Session, p: &Value) -> Result<Value> {
+    s.view.arrange.patterns = match p.get("group") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if groups(&s.project).contains(&name.as_str()) => Some(name.clone()),
+        Some(other) => return Err(Error::NotFound(format!("pattern group {other}"))),
+    };
+    Ok(json!({"group": s.view.arrange.patterns, "patterns": shown(s)}))
+}
 
 /// Puts the patterns in `order`, each named by the place it has now. One that is left out is
 /// deleted, and its playlist clips with it; the clips of the others and the selection follow
@@ -245,6 +296,48 @@ mod tests {
         assert_eq!(run(&mut empty, "pattern.removeUnused", json!({})), json!({"removed": 1, "patterns": 1}));
         assert_eq!(names(&empty), "Two");
         assert_eq!(run(&mut empty, "pattern.removeUnused", json!({}))["removed"], 0);
+    }
+
+    #[test]
+    fn groups_follow_their_patterns_and_the_filter_shows_one() {
+        let mut s = session();
+        assert_eq!(run(&mut s, "pattern.group", json!({"pattern": 0, "group": " Drums "})), json!({"pattern": 0, "group": "Drums"}));
+        // The menu's prompt hands the name over as `name`; the selected pattern when none is named.
+        run(&mut s, "pattern.select", json!({"pattern": 2}));
+        run(&mut s, "pattern.group", json!({"name": "Drums"}));
+        run(&mut s, "pattern.group", json!({"pattern": 3, "group": "Keys"}));
+        assert_eq!(groups(&s.project), ["Drums", "Keys"]);
+        let filtered = run(&mut s, "pattern.filter", json!({"group": "Drums"}));
+        assert_eq!(filtered, json!({"group": "Drums", "patterns": [0, 2]}));
+        assert_eq!(run(&mut s, "pattern.filter", json!({}))["patterns"], json!([0, 1, 2, 3]), "every pattern again");
+        for bad in [json!({"group": "Nope"}), json!({"group": ""}), json!({"group": 3})] {
+            assert!(s.execute("pattern.filter", &bad).is_err(), "{bad}");
+        }
+        assert!(s.execute("pattern.group", &json!({})).is_err() && s.execute("pattern.group", &json!({"pattern": 9, "group": "X"})).is_err());
+
+        // A pattern made while a group shows joins it.
+        run(&mut s, "pattern.filter", json!({"group": "Drums"}));
+        let made = run(&mut s, "pattern.add", json!({"name": "E"}))["pattern"].as_u64().unwrap_or_default() as usize;
+        assert_eq!(s.project.patterns[made].group, "Drums");
+        run(&mut s, "edit.undo", json!({}));
+
+        // Ungrouping one member, then reordering: each membership stays with its own pattern.
+        run(&mut s, "pattern.ungroup", json!({"pattern": 0}));
+        run(&mut s, "pattern.move", json!({"pattern": 3, "to": 0}));
+        let member = |s: &Session| s.project.patterns.iter().map(|p| format!("{}:{}", p.name, p.group)).collect::<Vec<_>>().join(" ");
+        assert_eq!(member(&s), "D:Keys A: B: C:Drums");
+        assert_eq!(shown(&s), [3]);
+        // Saved and opened again.
+        let json = serde_json::to_string(&*s.project).unwrap_or_default();
+        let reopened = Session::new(serde_json::from_str::<Project>(&json).unwrap_or_default());
+        assert_eq!(member(&reopened), member(&s));
+        // A file from before groups loads with none, and an ungrouped pattern writes no group.
+        assert!(!serde_json::to_string(&s.project.patterns[1]).unwrap_or_default().contains("group"));
+
+        // The last member leaving ends the group: the picker shows every pattern.
+        run(&mut s, "pattern.ungroup", json!({"pattern": 3}));
+        assert_eq!((groups(&s.project), shown(&s)), (vec!["Keys"], vec![0, 1, 2, 3]));
+        assert_eq!(shown_group(&s), None);
     }
 
     /// Split by channel makes the patterns and leaves the playlist as it is.

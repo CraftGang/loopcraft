@@ -1225,6 +1225,12 @@ impl LoopcraftApp {
             self.ask("Rename pattern", &name, "pattern.set", json!({"pattern": pattern}));
             return;
         }
+        if id == "pattern.group" {
+            let pattern = self.session.pattern;
+            let group = self.session.project.patterns.get(pattern).map_or(String::new(), |p| p.group.clone());
+            self.ask("Pattern group", &group, "pattern.group", json!({"pattern": pattern}));
+            return;
+        }
         // Rendering asks how first: the export dialog picks the path once the options are set.
         if export::open(self, id) {
             return;

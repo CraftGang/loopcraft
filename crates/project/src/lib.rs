@@ -145,11 +145,15 @@ pub struct Pattern {
     pub notes: BTreeMap<u32, Vec<Note>>,
     /// The length in bars the pattern is set to; 0 follows the notes (see [`Project::pattern_len`]).
     pub bars: u32,
+    /// The picker group the pattern is filed under; empty is none. Kept on the pattern, so it
+    /// follows the pattern wherever the list moves it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub group: String,
 }
 
 impl Default for Pattern {
     fn default() -> Self {
-        Pattern { name: "Pattern 1".into(), color: [72, 128, 150], notes: BTreeMap::new(), bars: 0 }
+        Pattern { name: "Pattern 1".into(), color: [72, 128, 150], notes: BTreeMap::new(), bars: 0, group: String::new() }
     }
 }
 

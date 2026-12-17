@@ -106,6 +106,12 @@ channel that plays in it), **Clone** (<kbd>Ctrl</kbd>+<kbd>B</kbd>), **Delete**,
 [render commands](files.md#export), **Set time signature** (typed as "3/4"), **Select in playlist**
 and **Open in project browser**.
 
+**Group selected** files the selected pattern under a named group (type a new name to make one), and
+**Ungroup selected** takes it out again. While any pattern is in a group, a filter over the
+playlist's pattern list shows **All patterns** or one group's patterns, each still ready to place.
+A pattern keeps its group when it is moved in the list and when the project is saved. A new pattern
+joins the group on show.
+
 ## Macros and housekeeping
 
 | Tools menu | What it does |

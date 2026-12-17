@@ -36,7 +36,7 @@ pub mod library;
 pub mod midiio;
 pub mod package;
 pub mod pads;
-mod patterns;
+pub mod patterns;
 pub mod perform;
 pub mod pianoroll;
 pub mod prefs;

@@ -30,6 +30,8 @@ pub struct State {
     pub armed: Option<usize>,
     /// What clips snap to here; `None` follows the toolbar's snap ([`crate::View::snap`]).
     pub snap: Option<crate::views::Snap>,
+    /// The pattern group the picker shows (`pattern.filter`); `None` is every pattern.
+    pub patterns: Option<String>,
 }
 
 impl State {

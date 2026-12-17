@@ -699,11 +699,16 @@ fn preview(s: &mut Session, p: &Value, on: bool) -> Result<Value> {
 
 // ---- patterns ----
 
+/// A new pattern joins the group the picker shows, so it does not vanish as it is made.
+fn new_pattern(s: &Session, name: String) -> Pattern {
+    Pattern { name, group: crate::patterns::shown_group(s).unwrap_or_default().to_string(), ..Pattern::default() }
+}
+
 fn pattern_add(s: &mut Session, p: &Value) -> Result<Value> {
-    let project = s.edit();
-    let i = project.patterns.len();
+    let i = s.project.patterns.len();
     let name = text(p, "name").map(str::to_string).unwrap_or_else(|| format!("Pattern {}", i + 1));
-    project.patterns.push(Pattern { name, ..Pattern::default() });
+    let pattern = new_pattern(s, name);
+    s.edit().patterns.push(pattern);
     s.pattern = i;
     Ok(json!({"pattern": i}))
 }
@@ -1137,11 +1142,12 @@ fn pattern_first_empty(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn pattern_insert(s: &mut Session, p: &Value) -> Result<Value> {
     let i = index(p, "pattern", s.pattern)?;
-    let project = s.edit();
-    if i > project.patterns.len() {
+    if i > s.project.patterns.len() {
         return Err(missing("pattern", i));
     }
-    project.patterns.insert(i, Pattern { name: format!("Pattern {}", project.patterns.len() + 1), ..Pattern::default() });
+    let pattern = new_pattern(s, format!("Pattern {}", s.project.patterns.len() + 1));
+    let project = s.edit();
+    project.patterns.insert(i, pattern);
     let shift = |old: usize| if old >= i { old + 1 } else { old };
     remap_clips(project, shift);
     crate::midiio::follow_patterns(s, |old| Some(shift(old)));
@@ -1205,7 +1211,13 @@ fn pattern_split(s: &mut Session, p: &Value) -> Result<Value> {
     let mut made = Vec::new();
     for (id, notes) in source.notes.iter().filter(|(_, notes)| !notes.is_empty()) {
         let name = project.channels.iter().find(|c| c.id == *id).map_or_else(|| source.name.clone(), |c| format!("{} - {}", source.name, c.name));
-        project.patterns.push(Pattern { name, color: source.color, notes: [(*id, notes.clone())].into_iter().collect(), bars: source.bars });
+        project.patterns.push(Pattern {
+            name,
+            color: source.color,
+            notes: [(*id, notes.clone())].into_iter().collect(),
+            bars: source.bars,
+            group: source.group.clone(),
+        });
         made.push(project.patterns.len() - 1);
     }
     Ok(json!({"patterns": made}))

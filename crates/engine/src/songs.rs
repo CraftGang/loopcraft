@@ -86,7 +86,7 @@ fn keys(notes: &[(u32, u32, u8, f32)]) -> Vec<Note> {
 }
 
 pub(crate) fn pattern(name: &str, color: Rgb, notes: Vec<(u32, Vec<Note>)>) -> Pattern {
-    Pattern { name: name.into(), color, notes: notes.into_iter().collect(), bars: 0 }
+    Pattern { name: name.into(), color, notes: notes.into_iter().collect(), ..Pattern::default() }
 }
 
 /// Names and colours the first playlist tracks.
