@@ -1878,12 +1878,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             ui.separator();
             if item(ui, "pitch", "Pitch and stretch…", true) {
-                dialog = Some(("clipPitch", json!({"clip": i, "transpose": audio.transpose, "fine": audio.fine, "stretch": audio.stretch})));
+                dialog = Some((
+                    "clipPitch",
+                    json!({"clip": i, "transpose": audio.transpose, "fine": audio.fine, "stretch": audio.stretch, "keep_length": audio.keep_length}),
+                ));
             }
             if item(ui, "fitBars", "Fit to bars…", true) {
                 dialog = Some(("fitBars", json!({"clip": i, "bars": (clip.len as f32 / bars.at(clip.start).len as f32).round().max(1.0)})));
             }
-            if item(ui, "resetStretch", "Reset stretch", audio.stretched()) {
+            if item(ui, "resetStretch", "Reset stretch", audio.stretch != 1.0) {
                 action = Some(("playlist.clipProps", json!({"clip": i, "stretch": 1})));
             }
             if item(ui, "chop", "Chop at transients…", !audio.reversed) {
@@ -2422,7 +2425,9 @@ mod tests {
         assert!(open, "the pitch and stretch dialog");
         send("ui.click", json!({"id": "piano.dialog.transpose.more"}), "");
         send("ui.click", json!({"id": "piano.dialog.stretch.more"}), "");
+        send("ui.click", json!({"id": "piano.dialog.keep_length"}), "");
         let (clips, _, open) = send("ui.click", json!({"id": "piano.dialog.go"}), "");
         assert!(!open && clips[1].audio.transpose == 1.0 && (clips[1].audio.stretch - 1.05).abs() < 1e-6 && clips[1].len == 806, "{:?}", clips[1]);
+        assert!(clips[1].audio.keep_length && !clips[0].audio.keep_length, "the switch reaches the clip");
     }
 }

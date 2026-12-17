@@ -136,7 +136,7 @@ Its menu adds:
 | Remove fades | |
 | Fade curve | Straight, equal power or S-curve, for both fades |
 | Crossfade | Fades the clip into its neighbours: see [Crossfades](#crossfades) |
-| Pitch and stretch… | The clip's own transpose (±24 semitones), fine pitch (±100 cents) and stretch (0.25 to 4 times as long) |
+| Pitch and stretch… | The clip's own transpose (±24 semitones), fine pitch (±100 cents), stretch (0.25 to 4 times as long) and Keep length (repitch at the same length) |
 | Fit to bars… | Stretches the clip to last that many bars |
 | Reset stretch | Back to the sample's own length |
 | Chop at transients… | Cuts the clip at the hits of its sample. Sensitivity sets how faint a hit still cuts |
@@ -175,7 +175,8 @@ in of the second to the length of the overlap. The two fades show as an X over t
   sampler's **Stretch quality** (Tonal or Rhythmic).
 - A clip's **pitch** on an unstretched clip plays the sample faster or slower, so what the clip
   plays gets shorter or longer. On a stretched clip the pitch changes and the length stays. To
-  repitch without changing the length, set the stretch to something other than 1 (1.01 will do).
+  repitch without changing the length at a stretch of 1, switch on **Keep length** in Pitch and
+  stretch…: the clip then plays a stretched copy at its pitch, as long as the sample.
 
 ## Tracks
 

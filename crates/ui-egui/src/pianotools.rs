@@ -159,6 +159,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             ("transpose", "Transpose (semitones)", Input::Number(-24.0, 24.0, 0.0, 1.0)),
             ("fine", "Fine pitch (cents)", Input::Number(-100.0, 100.0, 0.0, 5.0)),
             ("stretch", "Stretch (times)", Input::Number(0.25, 4.0, 1.0, 0.05)),
+            ("keep_length", "Keep length", Input::Switch),
         ],
     },
     Tool { id: "fitBars", label: "Fit to bars", command: "playlist.clipProps", fields: &[CLIP, ("bars", "Bars", Input::Number(1.0, 64.0, 1.0, 1.0))] },
