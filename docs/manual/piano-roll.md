@@ -27,7 +27,7 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 
 | Tool | What it does |
 |---|---|
-| Draw | Click to add a note. Drag a note to move it, drag its right edge to resize it. Right-click a note to delete it |
+| Draw | Click to add a note. Drag a note to move it, drag its right edge to resize it. Right-click a note to delete it; with any tool, drag with the right button to delete every note you pass over |
 | Paint | Drag to lay down a run of notes on the snap grid |
 | Delete | Click or drag over notes to remove them |
 | Mute | Click a note to silence it or bring it back |
@@ -115,6 +115,11 @@ With neither selection active, they edit every note.
 
 A dialog shows the tool's settings with small buttons to step each value, says what it will act on,
 and has **Apply** (<kbd>Enter</kbd>) and **Close** (<kbd>Esc</kbd>). Apply is one undo step.
+
+**Strum** delays each note of a chord a little more than the one before it. A positive amount
+plays the chord from low to high, a negative amount from high to low. With **Alternate** on,
+each chord goes the other way from the chord before it. Single notes are not chords, so they keep
+their timing and do not change the direction.
 
 ![The Arpeggiate dialog](images/piano-roll-dialog.png)
 

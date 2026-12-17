@@ -829,7 +829,9 @@ fn journey_15_recording_with_its_options() {
     let at = advance(&mut rig, 0.5);
     assert!((140..=148).contains(&at), "the note started the song: {at} {}", rig.app().status);
     rig.key("Space");
-    assert!(taken(&rig).contains(&(0, 67, 96)), "{:?} {}", taken(&rig), rig.app().status);
+    // Under Line the take keeps its played length: up to where the song was half a beat ago.
+    let played = taken(&rig).iter().any(|&(start, key, len)| (start, key) == (0, 67) && len.abs_diff(at - 48) <= 1);
+    assert!(played, "{:?} {at} {}", taken(&rig), rig.app().status);
     by_keys(&mut rig, "options", "menu.options.startOnInput", "S");
     assert!(!options(&rig).start_on_input);
 
