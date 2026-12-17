@@ -27,6 +27,7 @@ mod midi_in;
 mod midi_out;
 mod plugins;
 mod profile_root;
+mod song_clock;
 mod system_settings;
 
 /// Whether LoopCraft draws its own title bar and window buttons: always on Windows, never on macOS
@@ -215,7 +216,8 @@ fn main() -> eframe::Result {
     }
     // The output opens with the first frame, from the saved audio settings; the input when a take starts.
     let input = Arc::new(Mutex::new(String::new()));
-    let audio = audio_out::AudioHost::new(session.renderer.clone(), input.clone());
+    let clock = Arc::new(song_clock::SongClock::default());
+    let audio = audio_out::AudioHost::new(session.renderer.clone(), input.clone()).with_clock(clock.clone());
 
     let chrome = custom_chrome();
     let app_title = if nightly { "LoopCraft Nightly" } else { "LoopCraft" };
@@ -243,7 +245,7 @@ fn main() -> eframe::Result {
             let display = raw_window_handle::HasDisplayHandle::display_handle(cc).ok().map(|handle| handle.as_raw());
             let mut app = LoopcraftApp::new(session)
                 .with_file_picker(Box::new(pick_file))
-                .with_audio_recorder(Box::new(audio_in::CpalIn::new(input).with_waker(move || wake_in.request_repaint())))
+                .with_audio_recorder(Box::new(audio_in::CpalIn::new(input).with_clock(clock).with_waker(move || wake_in.request_repaint())))
                 .with_audio_settings(Box::new(audio.with_waker(move || wake_out.request_repaint())))
                 .with_system_settings(Box::new(system_settings::SystemSettings::new(cc.egui_ctx.clone(), display)))
                 .with_context(&cc.egui_ctx)

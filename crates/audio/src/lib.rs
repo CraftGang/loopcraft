@@ -2541,7 +2541,7 @@ impl Renderer {
         }
         // The monitored input joins its track here, not held back: it is late enough as it is.
         if let Some(buf) = self.monitor.track.and_then(|track| self.mix.bufs.get_mut(if track < inserts { track } else { 0 })) {
-            self.monitor.mix(buf);
+            self.monitor.mix(buf, self.sample_rate);
         }
 
         self.fx.resize_with(inserts, FxChain::default);
