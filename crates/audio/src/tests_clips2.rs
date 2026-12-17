@@ -121,6 +121,53 @@ fn a_clip_that_keeps_its_length_is_raised_an_octave_and_its_sibling_is_not() {
 }
 
 #[test]
+fn a_clip_that_keeps_its_length_is_raised_when_launched_under_a_tempo_ramp() {
+    use loopcraft_project::perform::{LaunchMode, Quantize};
+    use loopcraft_project::{AutoPoint, AutomationClip, TEMPO_RANGE, sampler};
+    // The sampler follows the tempo (stored at its own), and a ramp lies under the clip: it has a copy along the curve too.
+    let up = AudioProps { transpose: 12.0, keep_length: true, ..AudioProps::default() };
+    let (mut project, bank) = song(tone(220.0, 1.0), up);
+    let p = Arc::make_mut(&mut project);
+    let plugin = &mut p.channels.last_mut().unwrap().plugin;
+    assert!(plugin.set(sampler::STRETCH, 1.0) && plugin.set(sampler::TEMPO, 60.0));
+    let value = |bpm: f32| (bpm - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
+    p.automation.push(AutomationClip {
+        target: Target::Tempo,
+        points: vec![AutoPoint::at(0, value(60.0)), AutoPoint::at(PPQ * 4, value(90.0))],
+        ..AutomationClip::default()
+    });
+    p.clips.push(Clip {
+        track: 1,
+        start: 0,
+        len: PPQ * 4,
+        offset: 0,
+        source: ClipSource::Automation { index: 0 },
+        muted: false,
+        group: 0,
+        audio: AudioProps::default(),
+    });
+    p.clips.push(Clip { track: 2, audio: AudioProps::default(), ..p.clips[0].clone() });
+    // Launched alone, each plays from a performance: the raised one an octave up, as long as its sibling.
+    let launched = |clip: usize| {
+        let mut r = Renderer::new(project.clone(), bank.clone(), RATE as f32);
+        r.mode = PlayMode::Song;
+        r.perform(true, 0.0);
+        r.launch(project.clips[clip].track, Some(clip), LaunchMode::Trigger, Quantize::None);
+        r.play();
+        let mut out = Vec::new();
+        let mut block = [0.0f32; 512];
+        for _ in 0..RATE * 2 / 256 {
+            r.render(&mut block);
+            out.extend(block.as_chunks::<2>().0.iter().map(|f| f[0]));
+        }
+        heard(&out)
+    };
+    let ((secs, hz), (sibling_secs, sibling_hz)) = (launched(0), launched(2));
+    assert!((secs / sibling_secs - 1.0).abs() < 0.05 && (hz / 440.0 - 1.0).abs() < 0.03, "raised: {secs} s at {hz} Hz");
+    assert!((sibling_hz / 220.0 - 1.0).abs() < 0.03, "sibling: {sibling_secs} s at {sibling_hz} Hz");
+}
+
+#[test]
 fn a_stretched_clip_starts_as_far_into_its_sample_as_it_is_cut() {
     // The second half of a clip stretched twice is the second half of the sample: a tone, after silence.
     let mut sample = vec![0.0; RATE];

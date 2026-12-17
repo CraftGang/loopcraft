@@ -129,6 +129,28 @@ fn a_clip_repitched_at_its_length_under_a_tempo_ramp_stays_on_the_grid_apart_fro
 }
 
 #[test]
+fn a_sibling_stretched_twice_under_a_tempo_ramp_keeps_its_own_copy() {
+    // Both an octave down where they lie alike: one at its length, one stretched twice and trimmed to the same length.
+    let (mut p, bank) = song(1.0, Some((60.0, 120.0)));
+    p.clips[0].audio = AudioProps { transpose: -12.0, keep_length: true, ..AudioProps::default() };
+    p.clips.push(Clip { track: 2, audio: AudioProps { transpose: -12.0, stretch: 2.0, ..AudioProps::default() }, ..p.clips[0].clone() });
+    let made = Stretched::build(&p, &bank, &Stretched::default());
+    let channel = p.channels.last().unwrap().id;
+    assert!(made.clip(channel, &p.clips[0], 0.0).is_some() && made.clip(channel, &p.clips[2], 0.0).is_none());
+    let alone = |muted: usize| {
+        let mut q = p.clone();
+        q.clips[muted].muted = true;
+        (render_offline(Arc::new(q.clone()), bank.clone(), SR, PlayMode::Song, 0.0), q)
+    };
+    let (out, q) = alone(2);
+    assert!(off_the_grid(&out, &q) < 0.002, "the clip at its length follows the curve");
+    // The stretched one plays the stored tempo's beats twice as far apart, whatever the curve does.
+    let found = clicks(&alone(0).0);
+    let apart = 2.0 * 60.0 / f64::from(sane_tempo(p.tempo));
+    assert!(found.len() >= 4 && found.windows(2).all(|w| (w[1] - w[0] - apart).abs() < 0.01), "{found:?}, {apart} s apart");
+}
+
+#[test]
 fn a_clip_at_a_steady_tempo_plays_the_copy_it_always_did() {
     // No tempo curve, and one that ends where the clip starts: the clip has no copy of its own.
     let (steady, bank) = song(0.0, None);

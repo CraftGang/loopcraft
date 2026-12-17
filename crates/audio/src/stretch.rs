@@ -129,9 +129,7 @@ fn factors(p: &Plugin, tempo: f32) -> Option<Recipe> {
 fn bent(project: &Project, clip: &Clip, channel: u32, p: &Plugin, source: &AudioBuffer) -> Option<Recipe> {
     let (own, pitch, quality) = stretching(p).filter(|(own, ..)| *own > 0.0)?;
     let knots = clip.len.div_ceil(KNOT);
-    // A clip that only keeps its length at a pitch of its own follows the curve at that pitch.
-    let stretched = AudioProps { keep_length: false, ..clip.audio }.stretched();
-    if p.get(sampler::LOOP) >= 0.5 || p.get(sampler::REVERSE) >= 0.5 || clip.audio.reversed || stretched || knots > MAX_KNOTS {
+    if p.get(sampler::LOOP) >= 0.5 || p.get(sampler::REVERSE) >= 0.5 || !follows(&clip.audio) || knots > MAX_KNOTS {
         return None;
     }
     let kept = kept(&clip.audio);
@@ -151,21 +149,30 @@ fn bent(project: &Project, clip: &Clip, channel: u32, p: &Plugin, source: &Audio
     moved.then_some(Recipe { time: 1.0, pitch: pitch * kept, quality, bend: Some(bend) })
 }
 
+/// Whether a clip's own settings let it follow a tempo curve: it plays forwards with no stretch
+/// other than 1 (one that only keeps its length at a pitch of its own follows it at that pitch).
+fn follows(audio: &AudioProps) -> bool {
+    !audio.reversed && !AudioProps { keep_length: false, ..*audio }.stretched()
+}
+
 /// The pitch a clip that keeps its length plays its copy at (1 for any other: its voice is tuned).
 fn kept(audio: &AudioProps) -> f64 {
     if audio.stretched() { audio.pitch() } else { 1.0 }
 }
 
-/// The copies `project` plays: the sample each is made from and how.
+/// The copies `project` plays: the sample each is made from and how. A clip that keeps its length
+/// under a tempo curve has both its copy along the curve and its own (which a performance plays).
 fn wanted<'a>(project: &'a Project, bank: &'a SampleBank) -> impl Iterator<Item = (&'a Arc<AudioBuffer>, Recipe)> {
     let tempo = sane_tempo(project.tempo);
     let whole = project.channels.iter().filter_map(move |ch| Some((bank.get(&ch.plugin.sample)?, factors(&ch.plugin, tempo)?)));
-    let clips = project.clips.iter().filter_map(move |clip| {
-        let ClipSource::Audio { channel } = clip.source else { return None };
-        let plugin = &project.channels.iter().find(|ch| ch.id == channel)?.plugin;
-        let source = bank.get(&plugin.sample)?;
-        Some((source, bent(project, clip, channel, plugin, source).or_else(|| own(plugin, &clip.audio, tempo))?))
+    let clips = project.clips.iter().flat_map(move |clip| {
+        let ClipSource::Audio { channel } = clip.source else { return [None, None] };
+        let Some((plugin, source)) = project.channels.iter().find(|ch| ch.id == channel).and_then(|ch| Some((&ch.plugin, bank.get(&ch.plugin.sample)?))) else {
+            return [None, None];
+        };
+        [bent(project, clip, channel, plugin, source), own(plugin, &clip.audio, tempo)].map(|recipe| Some((source, recipe?)))
     });
+    let clips = clips.flatten();
     whole.chain(clips)
 }
 
@@ -233,6 +240,10 @@ impl Stretched {
     /// gone by at `tick` of the clip; `None` when the clip plays what any note of its channel does.
     /// While the copy for a curve just changed is still being made, this is the old curve's.
     pub(crate) fn clip(&self, channel: u32, clip: &Clip, tick: f64) -> Option<(&Arc<AudioBuffer>, f64)> {
+        // A placement that cannot follow the curve plays its own copy, however like another it lies.
+        if !follows(&clip.audio) {
+            return None;
+        }
         let bends = self.0.iter().filter_map(|e| Some((&e.audio, e.recipe.bend.as_ref()?)));
         let (audio, bend) = bends.into_iter().find(|(_, bend)| bend.clip == (channel, clip.start, clip.len, clip.offset) && bend.kept == kept(&clip.audio))?;
         Some((audio, bend.secs_at(tick)))
