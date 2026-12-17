@@ -9,7 +9,7 @@
 use egui::{Align2, Color32, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use loopcraft_project::perform::Quantize;
 use loopcraft_project::{Marker, MarkerKind, Project};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::tempolane::Place;
 use crate::theme::{self as t, font, line};
@@ -50,9 +50,39 @@ pub(crate) fn color(kind: MarkerKind) -> Color32 {
 
 /// The tab of a marker at `x`, `wide` across its top, in `lane`: its top inset a point, its right
 /// edge leaning out to the foot.
-fn tab(lane: Rect, x: f32, wide: f32) -> Vec<egui::Pos2> {
+fn shape(lane: Rect, x: f32, wide: f32) -> Vec<egui::Pos2> {
     let (top, foot) = (lane.top() + 1.0, lane.bottom());
     vec![pos2(x, top), pos2(x + wide, top), pos2(x + wide + SLANT * lane.height(), foot), pos2(x, foot)]
+}
+
+/// A marker's tab at `x` in `lane`, named `name`, in the colour of what it does: drawn, lit under
+/// the pointer, and its hit area registered under `id`; `None` while it is out of sight.
+pub(crate) fn tab(app: &mut LoopcraftApp, ui: &mut Ui, lane: Rect, x: f32, name: &str, kind: MarkerKind, (id, hint): (&str, &str)) -> Option<egui::Response> {
+    let p = ui.painter().with_clip_rect(lane);
+    let wide = p.layout_no_wrap(name.to_string(), font(12.0), Color32::WHITE).size().x + 2.0 * PAD;
+    let bounds = Rect::from_min_max(pos2(x, lane.top()), pos2(x + wide + SLANT * lane.height(), lane.bottom()));
+    if bounds.right() < lane.left() || x > lane.right() {
+        return None;
+    }
+    let resp = widgets::hit(app, ui, id, bounds.intersect(lane), Sense::click_and_drag(), hint);
+    let (kind, lit) = (color(kind), widgets::hover(&p, &resp));
+    p.add(Shape::convex_polygon(shape(lane, x, wide), widgets::mix(t::RULER(), kind, 0.22 + 0.18 * lit), Stroke::new(1.0, kind.gamma_multiply(0.6))));
+    p.with_clip_rect(bounds.intersect(lane)).text(pos2(x + PAD, lane.center().y + 0.5), Align2::LEFT_CENTER, name, font(12.0), kind);
+    Some(resp)
+}
+
+/// Moves the marker held, the `i`th and now at `at`, to the grid line `snap` gives under the
+/// pointer, by `command` with `params`; its place among the markers then, or `None` once let go.
+pub(crate) fn follow(app: &mut LoopcraftApp, ui: &Ui, (command, mut params): (&str, Value), (i, at): (usize, u32), snap: &dyn Fn(f32) -> u32) -> Option<usize> {
+    let (down, pos) = ui.input(|input| (input.pointer.primary_down(), input.pointer.interact_pos()));
+    let to = snap(pos.filter(|_| down)?.x);
+    if to == at {
+        return Some(i);
+    }
+    params["marker"] = json!(i);
+    params["tick"] = json!(to);
+    params["drag"] = json!(app.drag_key("marker"));
+    Some(app.exec(command, params).and_then(|m| m["marker"].as_u64()).map_or(i, |at| at as usize))
 }
 
 /// The lane in `place.lane`, its markers' lines down to `foot`; `snap` is the grid line nearest a
@@ -68,17 +98,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, place
     let hint = "Time marker: click to jump, drag to move (Alt: off the grid), double-click to rename, right-click for more";
     for (i, marker) in marks.iter().filter_map(|i| Some((*i, project.markers.get(*i)?))) {
         let x = place.x_of(marker.tick as f32);
-        let wide = p.layout_no_wrap(marker.name.clone(), font(12.0), Color32::WHITE).size().x + 2.0 * PAD;
-        let shape = tab(lane, x, wide);
-        let bounds = Rect::from_min_max(pos2(x, lane.top()), pos2(x + wide + SLANT * lane.height(), lane.bottom()));
-        if bounds.right() < lane.left() || x > lane.right() {
-            continue;
-        }
-        let resp = widgets::hit(app, ui, &format!("playlist.marker{i}"), bounds.intersect(lane), Sense::click_and_drag(), hint);
-        let (kind, lit) = (color(marker.kind), widgets::hover(&p, &resp));
-        p.add(Shape::convex_polygon(shape, widgets::mix(t::RULER(), kind, 0.22 + 0.18 * lit), Stroke::new(1.0, kind.gamma_multiply(0.6))));
-        down.line_segment([pos2(x, lane.top()), pos2(x, foot)], Stroke::new(1.0, kind.gamma_multiply(0.45)));
-        p.with_clip_rect(bounds.intersect(lane)).text(pos2(x + PAD, lane.center().y + 0.5), Align2::LEFT_CENTER, &marker.name, font(12.0), kind);
+        let Some(resp) = tab(app, ui, lane, x, &marker.name, marker.kind, (&format!("playlist.marker{i}"), hint)) else { continue };
+        down.line_segment([pos2(x, lane.top()), pos2(x, foot)], Stroke::new(1.0, color(marker.kind).gamma_multiply(0.45)));
         if resp.drag_started_by(egui::PointerButton::Primary) {
             app.playlist.markers.drag = Some(i);
         }
@@ -92,16 +113,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, place
     }
     // The marker held moves with the pointer, whatever place among the others that gives it.
     let Some(i) = app.playlist.markers.drag else { return };
-    let (down, at) = ui.input(|input| (input.pointer.primary_down(), input.pointer.interact_pos()));
-    let (Some(pos), Some(marker), true) = (at, project.markers.get(i), down) else {
-        app.playlist.markers.drag = None;
-        return;
-    };
-    let to = snap(pos.x);
-    if to != marker.tick {
-        let moved = app.exec("marker.set", json!({"marker": i, "tick": to, "drag": app.drag_key("marker")}));
-        app.playlist.markers.drag = moved.as_ref().and_then(|m| m["marker"].as_u64()).map_or(Some(i), |at| Some(at as usize));
-    }
+    app.playlist.markers.drag = project.markers.get(i).and_then(|m| follow(app, ui, ("marker.set", json!({})), (i, m.tick), snap));
 }
 
 /// A marker's right-click menu (`playlist.marker.menu.<kind>`, `….delete`): what the marker does;

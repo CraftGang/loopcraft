@@ -5,8 +5,9 @@
 //! be grabbed), the chord or scale run the draw tool stamps, the view and the note tools. With the
 //! draw tool, click to add a note, drag to move, drag the right edge to resize; double-click or
 //! Alt+click a note for its properties. Right-click deletes a note, or opens the note tools on empty space;
-//! drag on the ruler selects a stretch of time for them. The lane at the bottom edits velocity,
-//! pan or fine pitch. Muted notes are hollow, slide notes carry a ramp, portamento notes a tab
+//! drag on the ruler selects a stretch of time for them, and a right-click on it adds a marker to
+//! the pattern: its tabs on the ruler are the same for every channel of the pattern. The lane at
+//! the bottom edits velocity, pan or fine pitch. Muted notes are hollow, slide notes carry a ramp, portamento notes a tab
 //! in the corner they start at.
 //!
 //! What is switched on here beyond the tool in hand is `Session::view.piano` (so `inspect` shows
@@ -15,12 +16,12 @@
 use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale, stamped};
 use loopcraft_engine::{Held, gridkeys, prefs};
-use loopcraft_project::{MAX_TICK, Note, Project, STEP};
+use loopcraft_project::{MAX_TICK, MarkerKind, Note, Project, STEP};
 use serde_json::{Value, json};
 
 use crate::pianotools::{self, PROPS, PROPS_MANY};
 use crate::theme::{self as t, font, line};
-use crate::{LoopcraftApp, control, focus, snap, widgets};
+use crate::{LoopcraftApp, control, focus, markerlane, snap, widgets};
 
 const KEYS_W: f32 = 64.0;
 const TOOLS_H: f32 = 26.0;
@@ -225,6 +226,9 @@ pub(crate) struct View {
     pub said: Option<(String, Said)>,
     /// The pattern and channel the cursor's Shift range (`anchor`) and `passing` belong to.
     keys_in: (usize, usize),
+    /// The pattern marker being dragged: its pattern and its place among the pattern's markers
+    /// (which a move can change).
+    marker_drag: Option<(usize, usize)>,
 }
 
 /// The project revision, pattern and channel a grid command's words were said in.
@@ -277,6 +281,7 @@ impl Default for View {
             passing: None,
             said: None,
             keys_in: (0, 0),
+            marker_drag: None,
         }
     }
 }
@@ -1059,6 +1064,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         Stroke::NONE,
     ));
     r.line_segment([pos2(end, ruler.top() + 2.0), pos2(end, ruler.bottom())], Stroke::new(1.5, t::TEXT_DIM()));
+    // The pattern's markers run down the grid; their tabs are on the ruler.
+    let mark = markerlane::color(MarkerKind::Plain).gamma_multiply(0.45);
+    for x in pat.into_iter().flat_map(|pat| &pat.markers).map(|m| x_of(m.tick as f32)) {
+        g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], Stroke::new(1.0, mark));
+    }
 
     // Ghost notes (each with the channel it belongs to), then this channel's notes.
     let ghosts: Vec<(usize, &Note)> = pat
@@ -1159,8 +1169,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     // The ruler: a click places the step cursor (where step edit writes the next played note), a
     // drag selects a stretch of time.
-    let hint =
-        "Ruler: click to place the step-edit cursor, drag to select a stretch of time for the note tools and Select all. The flag marks the pattern's end";
+    let hint = "Ruler: click to place the step-edit cursor, drag to select a stretch of time for the note tools and Select all, right-click to add a marker \
+                to the pattern. The flag marks the pattern's end";
     let ruler_resp = widgets::hit(app, ui, "piano.ruler", ruler, Sense::click_and_drag(), hint);
     let origin = ui.input(|i| i.pointer.press_origin());
     if let Some(pos) = ruler_resp.interact_pointer_pos() {
@@ -1172,6 +1182,41 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.session.view.piano.range = (a != b).then_some((a.min(b), a.max(b)));
         }
     }
+    // The pattern's markers: a tab each on the ruler, over the ruler's own clicks. A right-click on
+    // the ruler adds one there.
+    if let Some(pos) = ruler_resp.interact_pointer_pos().filter(|_| ruler_resp.secondary_clicked()) {
+        app.exec("pattern.addMarker", json!({"pattern": pattern, "tick": nearest(pos.x)}));
+    }
+    let hint = "Pattern marker: click to put the step-edit cursor there, drag to move (Alt: off the grid), double-click to rename, right-click for more";
+    for (i, marker) in pat.into_iter().flat_map(|pat| pat.markers.iter().enumerate()) {
+        let Some(resp) = markerlane::tab(app, ui, ruler, x_of(marker.tick as f32), &marker.name, MarkerKind::Plain, (&format!("piano.marker{i}"), hint)) else {
+            continue;
+        };
+        if resp.drag_started_by(PointerButton::Primary) {
+            app.piano.marker_drag = Some((pattern, i));
+        }
+        let this = json!({"pattern": pattern, "marker": i});
+        if resp.double_clicked() {
+            app.ask("Rename marker", &marker.name, "pattern.setMarker", this.clone());
+        } else if resp.clicked() {
+            app.exec("options.stepEdit", json!({"at": marker.tick}));
+            app.session.view.piano.range = None;
+        }
+        // `piano.marker.menu.rename`, `….delete`.
+        resp.context_menu(|ui| {
+            if widgets::menu_item(app, ui, "piano.marker.menu", "rename", "Rename…", true) {
+                app.ask("Rename marker", &marker.name, "pattern.setMarker", this.clone());
+            }
+            if widgets::menu_item(app, ui, "piano.marker.menu", "delete", "Delete", true) {
+                app.exec("pattern.removeMarker", this.clone());
+            }
+        });
+    }
+    // The marker held moves with the pointer, whatever place among the others that gives it.
+    app.piano.marker_drag = app.piano.marker_drag.filter(|(of, _)| *of == pattern).and_then(|(_, i)| {
+        let at = pat?.markers.get(i)?.tick;
+        markerlane::follow(app, ui, ("pattern.setMarker", json!({"pattern": pattern})), (i, at), &nearest).map(|i| (pattern, i))
+    });
     let step_x = x_of(app.session.live.step as f32);
     if app.session.record.step_edit && step_x >= grid.left() {
         p.line_segment([pos2(step_x, ruler.top()), pos2(step_x, grid.bottom())], Stroke::new(2.0, t::RECORD()));

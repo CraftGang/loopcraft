@@ -92,7 +92,8 @@ pub fn project() -> Project {
     let ids: Vec<u32> = p.channels.iter().map(|c| c.id).collect();
     let [kick, clap, hat, open_hat, snare, bass, chords, lead, arp] = ids[..] else { return p };
 
-    let pattern = |name: &str, color: Rgb, notes: Vec<(u32, Vec<Note>)>| Pattern { name: name.into(), color, notes: notes.into_iter().collect(), bars: 0 };
+    let pattern =
+        |name: &str, color: Rgb, notes: Vec<(u32, Vec<Note>)>| Pattern { name: name.into(), color, notes: notes.into_iter().collect(), ..Pattern::default() };
     let hats: Vec<Note> = (0..16).map(|s| note(s, 1, 60, if s % 4 == 2 { 0.8 } else { 0.4 })).collect();
     p.patterns = vec![
         pattern("Drums", RED, vec![(kick, hits(&[0, 4, 8, 12], 0.9)), (clap, hits(&[4, 12], 0.8)), (hat, hats.clone()), (open_hat, hits(&[14], 0.7))]),

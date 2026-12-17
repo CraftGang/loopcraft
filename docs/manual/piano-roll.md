@@ -76,6 +76,20 @@ With a stretch selected on the ruler, open **Tools** and choose a time edit.
 Each edit affects only the displayed channel and takes one undo step. For automation, use
 `pianoRoll.insertSpace` (with `slice: true` to cut held notes) or `pianoRoll.deleteSpace`.
 
+## Pattern markers
+
+A pattern can name places in its own time, such as where a phrase starts. Right-click the ruler to
+add a marker there, on the snap grid. It shows as a tab on the ruler with a line down the grid, for
+every channel you open in that pattern and in no other pattern. The song's
+[time markers](playlist.md#time-markers) are kept apart from these.
+
+- Click a tab to place the step-edit cursor there.
+- Drag a tab to move the marker along the grid; hold <kbd>Alt</kbd> to place it off the grid.
+- Double-click a tab to rename it, or right-click it to rename or delete it.
+
+The markers are saved with the pattern. For automation, use `pattern.addMarker`,
+`pattern.setMarker` and `pattern.removeMarker`.
+
 ## Stamps and scales
 
 Choose a chord from **Stamp**, and the draw tool lays the whole chord down from the key you click.

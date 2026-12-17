@@ -438,7 +438,8 @@ project's clip in the same place is not starred), and starring it is an edit tha
 track's menu key; it and the arm light only on a track 40 points tall or more), `playlist.group<id>.fold`, `.mute` and `.name` (a
 group's header row; its menu `playlist.group<id>.menu.<item>`), `playlist.scroll.x` (the overview over the ruler:
 drag its window to scroll, its edges to zoom), `playlist.marker<n>` (a tab of the marker lane: click, drag, double-click), `piano.grid`,
-`piano.note<n>`, `piano.keys`, `piano.ruler`, `piano.tool.<tool>`, `piano.channel`, `piano.stamp`,
+`piano.note<n>`, `piano.keys`, `piano.ruler` (right-click: a pattern marker there), `piano.marker<n>` (a pattern marker's tab:
+click, drag, double-click; right-click: `piano.marker.menu.rename`, `.delete`), `piano.tool.<tool>`, `piano.channel`, `piano.stamp`,
 `piano.tools` (its entries are `piano.menu.<item>`, a tool's dialog `piano.menu.dialog.<tool>` with
 the controls `piano.dialog.<param>`, `piano.dialog.go`), `piano.view`, `mixer.<insert>.volume`, `mixer.<insert>.mute`,
 `mixer.<insert>.peak` (its value is the peak held, in dB), `mixer.slot<n>`, `mixer.slot<n>.mix`, `mixer.layout`, `mixer.scroll`,

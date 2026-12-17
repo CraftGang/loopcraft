@@ -145,12 +145,24 @@ pub struct Pattern {
     pub notes: BTreeMap<u32, Vec<Note>>,
     /// The length in bars the pattern is set to; 0 follows the notes (see [`Project::pattern_len`]).
     pub bars: u32,
+    /// Named places in the pattern's time, in order, shown on the piano roll's ruler for every
+    /// channel of this pattern; apart from the song's [`Marker`]s.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<PatternMarker>,
 }
 
 impl Default for Pattern {
     fn default() -> Self {
-        Pattern { name: "Pattern 1".into(), color: [72, 128, 150], notes: BTreeMap::new(), bars: 0 }
+        Pattern { name: "Pattern 1".into(), color: [72, 128, 150], notes: BTreeMap::new(), bars: 0, markers: Vec::new() }
     }
+}
+
+/// A named place in a pattern: where a phrase of it starts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PatternMarker {
+    pub tick: Tick,
+    pub name: String,
 }
 
 impl Pattern {

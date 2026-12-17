@@ -1,15 +1,16 @@
 //! Keeping the list of patterns in order: moving one to another place, merging two and clearing
-//! out the ones nothing uses. (Adding, cloning, deleting, splitting and the rest are in
-//! `commands.rs`; deleting goes through [`relist`] here.)
+//! out the ones nothing uses, and a pattern's own markers: named places in its time that its
+//! piano roll shows on the ruler, apart from the song's time markers. (Adding, cloning, deleting,
+//! splitting and the rest are in `commands.rs`; deleting goes through [`relist`] here.)
 //!
 //! A playlist clip names its pattern by its place in the list, and so does the session's
 //! selection: whatever moves or removes patterns goes through [`relist`], which renumbers both.
 //! (The playlist's clipboard finds its patterns again by itself: see `arrange::relocate`.)
 
-use loopcraft_project::{ClipSource, MAX_PATTERN_BARS, Pattern};
+use loopcraft_project::{ClipSource, MAX_PATTERN_BARS, MAX_TICK, Pattern, PatternMarker};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, index, missing};
+use crate::commands::{Command, cmd, index, missing, need, pattern_mut, text, tick};
 use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
@@ -23,6 +24,17 @@ pub const COMMANDS: &[Command] = &[
         merge,
     ),
     cmd("pattern.removeUnused", "Delete unused", "Patterns/Delete unused", "", "", remove_unused),
+    cmd(
+        "pattern.addMarker",
+        "Add pattern marker",
+        "",
+        "",
+        "pattern?, tick? (the start of the piano roll's time selection, else the step-edit cursor), name?: the piano roll shows it on the ruler for every \
+         channel of the pattern",
+        add_marker,
+    ),
+    cmd("pattern.setMarker", "Change pattern marker", "", "", "pattern?, marker, name?, tick?", set_marker),
+    cmd("pattern.removeMarker", "Delete pattern marker", "", "", "pattern?, marker", remove_marker),
 ];
 
 /// Puts the patterns in `order`, each named by the place it has now. One that is left out is
@@ -74,7 +86,8 @@ fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The notes of `with` join the pattern's own, channel by channel; where both have a note in the
-/// same place, both stay. The clips that played `with` play the merged pattern, and `with` goes.
+/// same place, both stay. Its markers join too. The clips that played `with` play the merged
+/// pattern, and `with` goes.
 fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     let into = place(s, p, "pattern", s.pattern)?;
     let with = index(p, "with", into.saturating_add(1))?;
@@ -92,6 +105,9 @@ fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     if pattern.bars > 0 || taken.bars > 0 {
         pattern.bars = longest;
     }
+    for marker in taken.markers {
+        place_marker(&mut pattern.markers, marker);
+    }
     let mut notes = 0;
     for (channel, taken) in taken.notes {
         notes += taken.len();
@@ -105,6 +121,43 @@ fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     s.pattern = into;
     relist(s, &(0..count).filter(|i| *i != with).collect::<Vec<_>>());
     Ok(json!({"pattern": s.pattern, "notes": notes}))
+}
+
+/// Puts `marker` among a pattern's markers in time order, after those at its tick; its place there.
+fn place_marker(markers: &mut Vec<PatternMarker>, marker: PatternMarker) -> usize {
+    let at = markers.partition_point(|m| m.tick <= marker.tick);
+    markers.insert(at, marker);
+    at
+}
+
+fn add_marker(s: &mut Session, p: &Value) -> Result<Value> {
+    let at = tick(p, "tick").or(s.view.piano.range.map(|(start, _)| start)).unwrap_or(s.live.step).min(MAX_TICK);
+    let markers = &mut pattern_mut(s, p)?.markers;
+    let name = text(p, "name").map_or_else(|| format!("Marker {}", markers.len() + 1), |n| n.chars().take(64).collect());
+    Ok(json!({"marker": place_marker(markers, PatternMarker { tick: at, name })}))
+}
+
+/// The addressed pattern's markers, and the place of the one `marker` names among them.
+fn marker_of<'a>(s: &'a mut Session, p: &Value) -> Result<(&'a mut Vec<PatternMarker>, usize)> {
+    let i = need(p, "marker")? as usize;
+    let markers = &mut pattern_mut(s, p)?.markers;
+    if i < markers.len() { Ok((markers, i)) } else { Err(missing("marker", i)) }
+}
+
+fn set_marker(s: &mut Session, p: &Value) -> Result<Value> {
+    let (markers, i) = marker_of(s, p)?;
+    let mut marker = markers.remove(i);
+    if let Some(name) = text(p, "name") {
+        marker.name = name.chars().take(64).collect();
+    }
+    marker.tick = tick(p, "tick").unwrap_or(marker.tick);
+    Ok(json!({"marker": place_marker(markers, marker)}))
+}
+
+fn remove_marker(s: &mut Session, p: &Value) -> Result<Value> {
+    let (markers, i) = marker_of(s, p)?;
+    markers.remove(i);
+    Ok(Value::Null)
 }
 
 /// Deletes every pattern that holds no notes and that no playlist clip plays.
@@ -245,6 +298,59 @@ mod tests {
         assert_eq!(run(&mut empty, "pattern.removeUnused", json!({})), json!({"removed": 1, "patterns": 1}));
         assert_eq!(names(&empty), "Two");
         assert_eq!(run(&mut empty, "pattern.removeUnused", json!({}))["removed"], 0);
+    }
+
+    fn marks(s: &Session, pattern: usize) -> Vec<(u32, &str)> {
+        s.project.patterns[pattern].markers.iter().map(|m| (m.tick, m.name.as_str())).collect()
+    }
+
+    #[test]
+    fn a_pattern_marker_is_the_patterns_own_and_keeps_through_save_and_open() {
+        let mut s = session();
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "Drop"}));
+        assert_eq!(run(&mut s, "pattern.addMarker", json!({"pattern": 0, "tick": 192, "name": "Fill"}))["marker"], 0);
+        // Before the first, in time order; unnamed, it is numbered.
+        assert_eq!(run(&mut s, "pattern.addMarker", json!({"pattern": 0, "tick": 96}))["marker"], 0);
+        assert_eq!(marks(&s, 0), [(96, "Marker 2"), (192, "Fill")]);
+        assert!(marks(&s, 1).is_empty(), "the other patterns have none");
+        // Renamed in place; moved, it goes to its place in time.
+        assert_eq!(run(&mut s, "pattern.setMarker", json!({"pattern": 0, "marker": 1, "name": "Phrase B"}))["marker"], 1);
+        assert_eq!(run(&mut s, "pattern.setMarker", json!({"pattern": 0, "marker": 0, "tick": 384}))["marker"], 1);
+        assert_eq!(marks(&s, 0), [(192, "Phrase B"), (384, "Marker 2")]);
+        // Without a tick: the start of the piano roll's time selection, else the step-edit cursor; the selected pattern.
+        s.live.step = 48;
+        run(&mut s, "pattern.addMarker", json!({"name": "Cursor"}));
+        s.view.piano.range = Some((24, 48));
+        run(&mut s, "pattern.addMarker", json!({"name": "Selection"}));
+        assert_eq!(marks(&s, 1), [(24, "Selection"), (48, "Cursor")]);
+        run(&mut s, "pattern.removeMarker", json!({"marker": 0}));
+        assert_eq!(marks(&s, 1), [(48, "Cursor")]);
+        for (id, bad) in
+            [("pattern.setMarker", json!({"pattern": 0, "marker": 2})), ("pattern.removeMarker", json!({})), ("pattern.addMarker", json!({"pattern": 9}))]
+        {
+            assert!(s.execute(id, &bad).is_err(), "{id} {bad}");
+        }
+        // The song's markers are apart from them.
+        assert_eq!(s.project.markers.iter().map(|m| (m.tick, m.name.as_str())).collect::<Vec<_>>(), [(768, "Drop")]);
+        assert_eq!(loopcraft_project::Project::clone(&s.project).sanitise(), Vec::<String>::new());
+
+        let dir = std::env::temp_dir().join(format!("loopcraft-pattern-markers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = run(&mut s, "file.save", json!({"path": dir.join("markers").to_str().unwrap()}))["path"].as_str().unwrap().to_string();
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(file["patterns"][2].get("markers").is_none(), "a pattern without markers writes none");
+        let saved = s.project.clone();
+        run(&mut s, "file.new", json!({}));
+        run(&mut s, "file.open", json!({"path": path}));
+        assert_eq!(*s.project, *saved);
+        assert_eq!(marks(&s, 0), [(192, "Phrase B"), (384, "Marker 2")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Merged, a pattern takes the other's markers.
+        run(&mut s, "pattern.merge", json!({"pattern": 0, "with": 1}));
+        assert_eq!(marks(&s, 0), [(48, "Cursor"), (192, "Phrase B"), (384, "Marker 2")]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(marks(&s, 0).len(), 2, "one undo step");
     }
 
     /// Split by channel makes the patterns and leaves the playlist as it is.

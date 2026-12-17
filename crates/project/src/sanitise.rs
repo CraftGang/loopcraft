@@ -227,6 +227,13 @@ impl Report {
                 pattern.bars = MAX_PATTERN_BARS;
                 self.say("a pattern length past the longest was shortened to it", 1);
             }
+            for marker in &mut pattern.markers {
+                self.tick(&mut marker.tick, 0, "a marker past the end of time was moved to it");
+            }
+            if !pattern.markers.is_sorted_by_key(|marker| marker.tick) {
+                pattern.markers.sort_by_key(|marker| marker.tick);
+                self.say("markers out of order were sorted", 1);
+            }
             for note in pattern.notes.values_mut().flatten() {
                 self.tick(&mut note.start, 0, "a note past the end of time was moved to it");
                 self.tick(&mut note.len, 1, "a note length out of its range was brought into it");
@@ -418,7 +425,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AutomationClip, Clip, EffectSlot, Note, Target};
+    use crate::{AutomationClip, Clip, EffectSlot, Note, PatternMarker, Target};
 
     #[test]
     fn a_sound_project_is_left_as_it_is_and_an_older_one_only_gets_the_version() {
@@ -453,6 +460,10 @@ mod tests {
         p.channels[2].plugin.params[0] = f32::NAN;
         p.patterns[0].notes.insert(1, vec![Note { vel: f32::NAN, pan: f32::INFINITY, fine: f32::NAN, cutoff: 3.0, resonance: f32::NAN, ..Note::default() }]);
         p.mixer[1].effects.push(EffectSlot { mix: f32::NAN, ..EffectSlot::default() });
+        p.patterns.push(Pattern {
+            markers: vec![PatternMarker { tick: u32::MAX, ..PatternMarker::default() }, PatternMarker { tick: 5, ..PatternMarker::default() }],
+            ..Pattern::default()
+        });
         p.automation.push(AutomationClip { target: Target::EffectMix { insert: 1, slot: 0 }, ..AutomationClip::default() });
         p.automation.push(AutomationClip { target: Target::EffectMix { insert: 1, slot: 5 }, ..AutomationClip::default() });
         p.automation.push(AutomationClip { target: Target::Tempo, ..AutomationClip::default() });
@@ -476,6 +487,7 @@ mod tests {
         assert_eq!(p.master_pitch, 0.0);
         let note = &p.patterns[0].notes[&1][0];
         assert_eq!((note.cutoff, note.resonance), (1.0, 0.0));
+        assert_eq!(p.patterns[1].markers.iter().map(|m| m.tick).collect::<Vec<_>>(), [5, MAX_TICK], "a pattern's markers are in time and in order");
         // The clips of the automation clips that stayed follow them to their new places.
         assert_eq!(p.clips.iter().map(|c| c.source.clone()).collect::<Vec<_>>(), [ClipSource::Automation { index: 0 }, ClipSource::Automation { index: 1 }]);
         assert_eq!(p.automation[1].target, Target::Tempo);

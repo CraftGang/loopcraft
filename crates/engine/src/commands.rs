@@ -1205,7 +1205,13 @@ fn pattern_split(s: &mut Session, p: &Value) -> Result<Value> {
     let mut made = Vec::new();
     for (id, notes) in source.notes.iter().filter(|(_, notes)| !notes.is_empty()) {
         let name = project.channels.iter().find(|c| c.id == *id).map_or_else(|| source.name.clone(), |c| format!("{} - {}", source.name, c.name));
-        project.patterns.push(Pattern { name, color: source.color, notes: [(*id, notes.clone())].into_iter().collect(), bars: source.bars });
+        project.patterns.push(Pattern {
+            name,
+            color: source.color,
+            notes: [(*id, notes.clone())].into_iter().collect(),
+            bars: source.bars,
+            markers: source.markers.clone(),
+        });
         made.push(project.patterns.len() - 1);
     }
     Ok(json!({"patterns": made}))

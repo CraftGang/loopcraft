@@ -143,6 +143,43 @@ fn a_double_click_opens_a_notes_properties_and_maximises_the_window() {
 }
 
 #[test]
+fn a_pattern_marker_is_on_the_ruler_for_every_channel_of_its_pattern_and_only_there() {
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
+    session.execute("marker.add", &json!({"tick": 768, "name": "Drop"})).unwrap();
+    session.execute("pattern.add", &json!({"name": "B"})).unwrap();
+    session.execute("pattern.select", &json!({"pattern": 0})).unwrap();
+    let mut rig = rig(session);
+    let marks = |rig: &Rig, pattern: usize| rig.app().session.project.patterns[pattern].markers.iter().map(|m| (m.tick, m.name.clone())).collect::<Vec<_>>();
+
+    // A right-click on the ruler at beat three (the view starts out a point a tick) marks the pattern there, on the grid.
+    let ruler = rig.rect("piano.ruler");
+    rig.click_at(pos2(ruler.left() + 190.0, ruler.center().y), json!({"button": "secondary"}));
+    assert_eq!(marks(&rig, 0), [(192, "Marker 1".to_string())]);
+    assert!((rig.rect("piano.marker0").left() - ruler.left() - 192.0).abs() < 1.0);
+    // Another channel of the pattern shows it; another pattern does not.
+    rig.run("channel.select", json!({"channel": 1}));
+    assert!(rig.has("piano.marker0"));
+    rig.run("pattern.select", json!({"pattern": 1}));
+    assert!(!rig.has("piano.marker0"));
+    rig.run("pattern.select", json!({"pattern": 0}));
+
+    // A double-click asks for its name; a drag moves it along the grid.
+    rig.double_click("piano.marker0");
+    assert_eq!(rig.app().prompt.as_ref().map(|prompt| prompt.title.as_str()), Some("Rename marker"));
+    rig.text("Phrase");
+    rig.key("Enter");
+    let grip = rig.rect("piano.marker0").left_center() + egui::vec2(2.0, 0.0);
+    rig.drag(grip, grip + egui::vec2(96.0, 0.0));
+    assert_eq!(marks(&rig, 0), [(288, "Phrase".to_string())]);
+    // Its menu deletes it; the song's own markers were never touched.
+    rig.pick(rig.rect("piano.marker0").center(), "piano.marker.menu", "delete");
+    assert!(marks(&rig, 0).is_empty() && marks(&rig, 1).is_empty());
+    let song = &rig.app().session.project.markers;
+    assert_eq!(song.iter().map(|m| (m.tick, m.name.as_str())).collect::<Vec<_>>(), [(768, "Drop")]);
+}
+
+#[test]
 fn the_menus_the_pattern_picker_and_long_lists_are_reached_by_id() {
     let mut session = bare();
     session.execute("pattern.add", &json!({})).unwrap();
