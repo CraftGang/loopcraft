@@ -1721,10 +1721,13 @@ impl LoopcraftApp {
                     let loop_end = self.session.project.pattern_len(self.session.pattern);
                     let end = if tick < start { f64::from(loop_end) } else { tick };
                     // Line snaps edits to the editor's lines but leaves played timing as it was played.
-                    let grid = if self.session.view.snap == Snap::Auto { 1 } else { grid };
-                    // Rounding never carries the note past the loop's end, which would grow the pattern.
-                    let begin = snap(start as f32 + grid as f32 / 2.0, grid).min(loop_end.saturating_sub(grid));
-                    let len = snap((end - start) as f32 + grid as f32 / 2.0, grid).min(loop_end.saturating_sub(begin)).max(grid);
+                    let line = self.session.view.snap == Snap::Auto;
+                    let grid = if line { 1 } else { grid };
+                    // Rounding a Line take never carries it past the loop's end, which would grow the
+                    // pattern; the other snaps keep their notes on their grid.
+                    let bound = if line { loop_end } else { u32::MAX };
+                    let begin = snap(start as f32 + grid as f32 / 2.0, grid).min(bound.saturating_sub(grid));
+                    let len = snap((end - start) as f32 + grid as f32 / 2.0, grid).min(bound.saturating_sub(begin)).max(grid);
                     self.record(json!({"channel": channel, "start": begin, "key": note, "len": len, "vel": vel}));
                 }
             }
@@ -3497,6 +3500,22 @@ mod tests {
         app.play(64, false, None);
         assert_eq!(notes(&app), [(301, 64, bar - 301)]);
         assert_eq!(app.session.project.pattern_len(0), bar, "the loop stays one bar");
+    }
+
+    #[test]
+    fn a_step_take_near_the_end_of_a_short_bar_stays_on_the_step_grid() {
+        let (mut app, _) = app("step-short-bar");
+        app.exec("pattern.timeSignature", json!({"numerator": 5, "denominator": 32}));
+        assert_eq!(app.session.project.pattern_len(0), 60);
+        app.session.view.snap = Snap::Step;
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        // Press at tick 50, let go at tick 55.
+        advance(&mut app, 12500);
+        app.play(60, true, None);
+        advance(&mut app, 1250);
+        app.play(60, false, None);
+        assert_eq!(notes(&app), [(48, 60, STEP)]);
     }
 
     #[test]
