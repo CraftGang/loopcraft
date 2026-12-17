@@ -325,6 +325,12 @@ pub(crate) fn whole(v: &Value) -> Option<usize> {
     v.as_u64().and_then(|n| usize::try_from(n).ok())
 }
 
+/// [`whole`], also taking a whole number written with a fraction part (`0.0`), as clients send.
+fn whole_valued(v: &Value) -> Option<usize> {
+    let float = || v.as_f64().filter(|n| *n >= 0.0 && n.fract() == 0.0 && *n < u64::MAX as f64).and_then(|n| usize::try_from(n as u64).ok());
+    whole(v).or_else(float)
+}
+
 /// An index parameter; the selection when omitted.
 pub(crate) fn index(p: &Value, key: &str, default: usize) -> Result<usize> {
     match p.get(key) {
@@ -885,14 +891,14 @@ fn drag_start<'a>(s: &'a Session, command: &str, p: &Value) -> &'a std::sync::Ar
 }
 
 fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = p.get("clip").and_then(whole).ok_or_else(|| Error::BadParam("'clip' must be a non-negative integer".into()))?;
+    let i = p.get("clip").and_then(whole_valued).ok_or_else(|| Error::BadParam("'clip' must be a non-negative integer".into()))?;
     let mut clip = s.project.clips.get(i).cloned().ok_or_else(|| missing("clip", i))?;
     let track = index(p, "track", clip.track)?;
     if track >= s.project.tracks.len() {
         return Err(missing("track", track));
     }
     if let Some(value) = p.get("pattern") {
-        let pattern = whole(value).ok_or_else(|| Error::BadParam("'pattern' must be a non-negative integer".into()))?;
+        let pattern = whole_valued(value).ok_or_else(|| Error::BadParam("'pattern' must be a non-negative integer".into()))?;
         if pattern >= s.project.patterns.len() {
             return Err(missing("pattern", pattern));
         }

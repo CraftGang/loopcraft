@@ -1563,8 +1563,17 @@ mod tests {
         run(&mut s, "playlist.addClip", json!({"start": 0}));
         run(&mut s, "pattern.add", json!({}));
         s.edit().patterns[1].bars = 2;
+        // A clip index may come written as a whole float, as before; a placement edit takes it.
+        for (clip, start) in [(json!(0), 384), (json!(0.0), 768)] {
+            run(&mut s, "playlist.setClip", json!({"clip": clip, "start": start}));
+            assert_eq!(s.project.clips[0].start, start);
+        }
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "start": 0}));
         for bad in [
             json!({"clip": -1, "pattern": 1}),
+            json!({"clip": 0.5, "start": 96}),
+            json!({"clip": -0.5, "start": 96}),
+            json!({"clip": 1e30, "start": 96}),
             json!({"clip": 0, "preserveTrim": true}),
             json!({"clip": 0, "pattern": 2}),
             json!({"clip": 0, "pattern": 1, "preserveTrim": 1}),
